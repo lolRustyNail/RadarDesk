@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MIT
+#include "ui/dbc_browser.h"
+#include "ui/theme.h"
+#include <QToolButton>
+#include <QMenu>
+#include <QAction>
+#include <QBrush>
+#include <QDebug>
+#include <QApplication>
+#include <QTableView>
+#include <QAbstractItemModel>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QLabel>
+#include <cstdio>
+using namespace rd;
+namespace {
+int failures = 0;
+void check(bool ok, const char *name) {
+    std::fprintf(stderr, "%s %s\n", ok ? "PASS" : "FAIL", name);
+    if (!ok)
+        ++failures;
+}
+const QString source0 =
+    QStringLiteral("VERSION \"Synthetic0\"\nBU_: Demo\n"
+                   "BO_ 291 StandardDemo: 8 Demo\n SG_ Level : 0|8@1+ (0.5,-5) [-5|100] \"%\"\" Demo\n"
+                   "BO_ 2147483939 ExtendedDemo: 8 Demo\n SG_ Selector M : 0|8@1+ (1,0) [0|2] \"\" Demo\n "
+                   "SG_ BranchA m1 : 8|8@1+ (1,0) [0|200] \"u\" Demo\n"
+                   "BO_ 293 DecodeOnlyDemo: 8 Demo\n SG_ CrcSynthetic : 0|8@1+ (1,0) [0|255] \"\" Demo\n"
+                   "BO_ 294 InvalidDemo: 8 Demo\n SG_ Broken : 70|8@1+ (1,0) [0|255] \"\" Demo\n");
+const QString source1 = QStringLiteral("VERSION \"Synthetic1\"\nBU_: Demo\nBO_ 700 OtherBusDemo: 8 Demo\n "
+                                       "SG_ OtherField : 0|8@1+ (1,0) [0|255] \"\" Demo\n");
+} // namespace
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    theme::apply(app, theme::Density::Compact, theme::Appearance::Light);
+    DbcBrowser browser;
+    browser.resize(1200, 700);
+    browser.show();
+    auto *msgs = browser.findChild<QTableView *>("dbcMessages");
+    auto *sigs = browser.findChild<QTableView *>("dbcSignals");
+    auto *search = browser.findChild<QLineEdit *>("dbcMessageSearch");
+    auto *fieldSearch = browser.findChild<QLineEdit *>("dbcSignalSearch");
+    auto *state = browser.findChild<QComboBox *>("dbcStateFilter");
+    auto *watch = browser.findChild<QPushButton *>("dbcWatch");
+    auto *detail = browser.findChild<QLabel *>("dbcDetails");
+    int emitted = 0;
+    QString chan, name;
+    quint32 id = 0;
+    bool ext = false;
+    QObject::connect(&browser, &DbcBrowser::watchRequested, &browser,
+                     [&](const QString &c, quint32 i, bool e, const QString &n) {
+                         ++emitted;
+                         chan = c;
+                         id = i;
+                         ext = e;
+                         name = n;
+                     });
+    check(msgs->model()->rowCount() == 0 && !watch->isEnabled(), "unmapped database empty and watch guarded");
+    DbcDatabase a, b;
+    QString err;
+    auto s = source0;
+    s.replace("\"%\"\"", "\"%\"");
+    check(a.loadText(s, &err), "load synthetic CAN0");
+    if (a.messages().isEmpty()) {
+        std::fprintf(stderr, "%s\n", err.toUtf8().constData());
+        return 2;
+    }
+    check(b.loadText(source1, &err), "load synthetic CAN1");
+    browser.setDatabase("CAN0", &a, "synthetic A");
+    browser.setDatabase("CAN1", &b, "synthetic B");
+    check(msgs->model()->rowCount() == 4 && emitted == 0, "CAN0 rows mapped without implicit watch");
+    browser.setChannel("CAN1");
+    check(msgs->model()->rowCount() == 1 && msgs->model()->index(0, 1).data().toString() == "OtherBusDemo",
+          "CAN1 independent mapping");
+    browser.setChannel("CAN0");
+    search->setText("0x123");
+    check(msgs->model()->rowCount() == 2, "same numeric ID, STD and EXT distinct");
+    search->setText("EXT ExtendedDemo");
+    check(msgs->model()->rowCount() == 1 && msgs->model()->index(0, 0).data().toString().contains("EXT"),
+          "format and name search");
+    msgs->setCurrentIndex(msgs->model()->index(0, 0));
+    check(sigs->model()->rowCount() == 2 && !watch->isEnabled(),
+          "valid mux fields shown, explicit signal selection needed");
+    fieldSearch->setText("BranchA");
+    check(sigs->model()->rowCount() == 1, "signal filter");
+    sigs->setCurrentIndex(sigs->model()->index(0, 0));
+    check(watch->isEnabled() && emitted == 0, "select field no implicit watch");
+    watch->click();
+    check(emitted == 1 && chan == "CAN0" && id == 291 && ext && name == "BranchA",
+          "explicit watch selects exact extended frame and signal");
+    check(detail->text().contains("分支 m1"), "mux information in detail");
+    auto *columns = browser.findChild<QToolButton *>("dbcFieldsColumns");
+    check(columns && columns->menu() && sigs->isColumnHidden(3) && msgs->isColumnHidden(3),
+          "compact fields keep important columns and full details");
+    columns->menu()->actions().at(1)->trigger();
+    check(!sigs->isColumnHidden(3) && !sigs->isColumnHidden(7) && !msgs->isColumnHidden(3),
+          "full fields action reveals scale, branch and count");
+    columns->menu()->actions().at(0)->trigger();
+    check(sigs->isColumnHidden(3) && detail->text().contains("分支 m1"),
+          "compact view retains selected exact detail");
+    browser.resize(qFuzzyCompare(browser.devicePixelRatioF(), 1.0) ? 895 : 790,
+                   qFuzzyCompare(browser.devicePixelRatioF(), 1.0) ? 475 : 440);
+    app.processEvents();
+    check(browser.minimumSizeHint().width() <= 750, "dictionary compact minimum width");
+    qInfo() << "DBC minimum logical / DPR" << browser.minimumSizeHint() << browser.devicePixelRatioF();
+    if (argc > 1)
+        check(browser.grab().save(QString::fromLocal8Bit(argv[1])), "native light dictionary screenshot");
+    const auto lightColor = sigs->model()->index(0, 8).data(Qt::ForegroundRole).value<QBrush>().color();
+    theme::setAppearance(app, theme::Appearance::Dark);
+    browser.refreshTheme();
+    app.processEvents();
+    const auto darkColor = sigs->model()->index(0, 8).data(Qt::ForegroundRole).value<QBrush>().color();
+    check(lightColor != darkColor && darkColor == theme::tokens().successText,
+          "dictionary semantic state recolors on runtime switch");
+    check(watch->isEnabled() && detail->text().contains("分支 m1") && emitted == 1,
+          "theme switch preserves selected field and emits no watch");
+    if (argc > 2)
+        check(browser.grab().save(QString::fromLocal8Bit(argv[2])), "native dark dictionary screenshot");
+    theme::setAppearance(app, theme::Appearance::Light);
+    browser.refreshTheme();
+    search->setText("Level");
+    check(msgs->model()->rowCount() == 1, "message search by signal");
+    search->clear();
+    fieldSearch->clear();
+    state->setCurrentIndex(2);
+    check(msgs->model()->rowCount() == 1, "decode-only filter");
+    msgs->setCurrentIndex(msgs->model()->index(0, 0));
+    sigs->setCurrentIndex(sigs->model()->index(0, 0));
+    check(watch->isEnabled() && detail->text().contains("protocol-owned"),
+          "decode-only diagnosis and watch allowed");
+    state->setCurrentIndex(3);
+    check(msgs->model()->rowCount() == 1, "invalid filter");
+    msgs->setCurrentIndex(msgs->model()->index(0, 0));
+    sigs->setCurrentIndex(sigs->model()->index(0, 0));
+    check(!watch->isEnabled() && detail->text().contains("诊断"),
+          "invalid message watch blocked, diagnosis visible");
+    state->setCurrentIndex(0);
+    a = DbcDatabase();
+    check(msgs->model()->rowCount() == 4, "snapshot owns input copy");
+    browser.setDatabase("CAN0", nullptr);
+    check(msgs->model()->rowCount() == 0 && sigs->model()->rowCount() == 0 && !watch->isEnabled(),
+          "unmap clears rows and selection");
+    browser.setDatabase("CAN0", &a, "empty mapped");
+    check(msgs->model()->rowCount() == 0 &&
+              browser.findChild<QLabel *>("dbcMappingStatus")->text().contains("empty mapped"),
+          "empty mapped distinguished from unmap");
+    browser.setChannel("CAN1");
+    check(msgs->model()->rowCount() == 1, "remapping CAN0 does not alter CAN1");
+    check(emitted == 1, "only explicit click emits watch");
+    return failures ? 1 : 0;
+}

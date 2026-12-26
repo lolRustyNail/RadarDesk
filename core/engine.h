@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <QObject>
+#include <QByteArray>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+#include <QQueue>
+#include <QFile>
+#include <QElapsedTimer>
+#include <QTimer>
+#include <QMetaType>
+#include <QHash>
+#include <QJsonObject>
+#include <memory>
+#include <chrono>
+#include <functional>
+
+namespace rd {
+struct CanPacket {
+    quint32 id = 0;
+    bool fd = true, extended = false, brs = false;
+    QByteArray data;
+    bool esi = false; // RX metadata; valid only on FD frames.
+};
+struct RawEvent {
+    quint64 seq = 0;
+    qint64 monoNs = 0;
+    QString channel;
+    bool serial = false, tx = false;
+    CanPacket can;
+    QByteArray data;
+    QString note;
+    QString sourceKey;
+    quint64 sourceSeq = 0;
+    qint64 deviceTimestampNs = -1;
+    quint64 epoch = 0;
+    quint64 txOwner = 0;
+    qint64 captureMonoNs = -1;
+};
+struct RecoveryResult {
+    quint64 eventCount = 0;
+    qint64 prefixBytes = 0;
+    QString reason;
+};
+struct HealthStats {
+    quint64 accepted = 0, ingressDropped = 0, displayDropped = 0, historyEvicted = 0, recordDropped = 0,
+            txRejected = 0, recorded = 0;
+    quint64 externalCanDropped = 0; // software ingress loss, already included in ingressDropped
+    quint64 lastRecordedSequence = 0; // exact last written, not last displayed
+    qint64 historyBytes = 0, ingressBytes = 0, recordBytes = 0;
+    int ingressDepth = 0, displayDepth = 0, recordDepth = 0, txDepth = 0;
+};
+QString hexBytes(const QByteArray &);
+QString formatId(quint32);
+int dlcForLen(int);
+bool validateCan(const CanPacket &, QString *error = nullptr);
+QVector<QByteArray> fragmentConsole(const QByteArray &);
+
+// Delimiter handling is byte-level, so split CRLF and UTF-8 are safe.
+// If crlf=false, LF is delimiter and terminal CR (if any) is removed.
+// Oversized partial lines produce a visible marker; reconnect/reset can flush partial.
+class LineAssembler {
+  public:
+    explicit LineAssembler(bool crlf = true, int maxBytes = 64 * 1024);
+    QStringList feed(const QByteArray &);
+    QStringList flushPartial();
+    void clear();
+
+  private:
+    bool m_crlf;
+    int m_limit;
+    QByteArray m_partial;
+};
+
+// UI-thread-owned hub; actual transport/SDK remains outside core. Physical TX only after explicit controller authorization.
+class EventHub : public QObject {
+    Q_OBJECT
+  public:
+    explicit EventHub(QObject *parent = nullptr);
+    ~EventHub() override;
+    void startMock();
+    void stopMock();
+    bool isMockRunning() const;
+    bool replayMode() const;
+    bool txArmed() const;
+    void setTxArmed(bool);
+    bool enqueueCan(const QString &channel, const CanPacket &, QString *error = nullptr);
+    bool enqueueConsole(const QString &channel, quint32 id, const QByteArray &command, bool fd = true,
+                        bool extended = false, bool brs = false, QString *error = nullptr);
+    bool enqueueCanOwned(const QString &, const CanPacket &, quint64 owner, QString *error = nullptr);
+    void cancelTxOwner(quint64 owner);
+    // All callbacks must be serialized on the hub/UI thread. Capture steadyNs
+    // shares std::chrono::steady_clock's epoch, not the hardware clock.
+    bool beginExternalCan(const QStringList &channels, QString *error = nullptr);
+    bool beginExternalCan(const QStringList &channels, bool activeBench, QString *error = nullptr);
+    bool externalCanTxMode() const;
+    void setExternalCanTxAuthorized(bool authorized);
+    void completeExternalCanTx(quint64 requestId, const QString &channel, const CanPacket &packet,
+                               bool accepted, qint64 captureSteadyNs, const QString &detail);
+    void endExternalCan();
+    bool externalCanActive() const;
+    QStringList externalCanChannels() const;
+    bool injectExternalCan(const QString &logicalChannel, const CanPacket &, qint64 deviceTimestampNs,
+                           qint64 captureSteadyNs, QString *error = nullptr);
+    void accountExternalCanDrops(quint64 count);
+    QString replayCanMode() const;
+    bool beginExternalSerial(const QString &channel, bool allowTx = false);
+    void endExternalSerial(const QString &channel);
+    bool injectExternalSerial(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
+    bool injectExternalSerialTx(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
+    void stopAllTx();
+    void seedDemo();
+    void injectMock(const RawEvent &);
+    QVector<RawEvent> snapshot() const;
+    bool startRecording(const QString &path, QString *error = nullptr);
+    bool startRecording(const QString &path, const QJsonObject &config, QString *error = nullptr);
+    // Shared upper contract; smaller budgets permit deterministic boundary verification.
+    bool startRecordingBounded(const QString &path, const QJsonObject &config, qint64 maxFileBytes,
+                               quint64 maxEvents, QString *error = nullptr);
+    QJsonObject replayConfig() const;
+    void stopRecording();
+    bool recording() const;
+    static constexpr qint64 ReplayMaxFileBytes = 2LL * 1024 * 1024 * 1024;
+    static constexpr quint64 ReplayMaxEvents = 5000000;
+    struct ReplayArchive;
+    struct PreparedSeek;
+    using ReplayArchivePtr = std::shared_ptr<const ReplayArchive>;
+    using PreparedSeekPtr = std::shared_ptr<const PreparedSeek>;
+    using ReplayCancel = std::function<bool()>;
+    using ReplayProgress = std::function<void(qint64, qint64)>;
+    // Preparation is thread-independent; install/apply only on the hub thread.
+    static ReplayArchivePtr prepareReplay(const QString &, QString *error = nullptr,
+                                          ReplayCancel = {}, ReplayProgress = {});
+    bool installPreparedReplay(const ReplayArchivePtr &, QString *error = nullptr);
+    ReplayArchivePtr replayArchive() const;
+    static PreparedSeekPtr prepareReplaySeek(const ReplayArchivePtr &, qint64 relativeNs,
+                                             QString *error = nullptr, ReplayCancel = {}, ReplayProgress = {});
+    bool applyPreparedReplaySeek(const PreparedSeekPtr &, QString *error = nullptr);
+    void rejectPreparedReplayRead(const ReplayArchivePtr &, const QString &reason);
+    bool loadReplay(const QString &path, QString *error = nullptr);
+    // Explicitly derive a new independently checksummed schema2 file from the
+    // contiguous syntactically valid prefix of an interrupted/corrupt capture.
+    // Original recording is never modified; unknown original losses are labeled.
+    static bool recoverPrefix(const QString &input, const QString &output, RecoveryResult *result = nullptr,
+                              QString *error = nullptr);
+    void leaveReplay();
+    quint64 droppedCount() const;
+    quint64 totalCount() const;
+    HealthStats health() const;
+    void setMockRate(int framesPerSecond);
+    int mockRate() const;
+    void playReplay();
+    void pauseReplay();
+    void seekReplay(qint64 relativeNs);
+    bool replayPlaying() const;
+    qint64 replayDurationNs() const;
+    qint64 replayStartNs() const;
+    qint64 replayPositionNs() const;
+    void setReplaySpeed(double);
+    double replaySpeed() const;
+    bool exportCsv(const QString &path, QString *error = nullptr) const;
+    bool exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
+                      QString *error = nullptr) const;
+  signals:
+    void eventBatch(const QVector<rd::RawEvent> &events);
+    void reset();
+    void stateChanged();
+    void notice(const QString &);
+    void replayPositionChanged(qint64 positionNs, qint64 durationNs);
+    void physicalCanTxRequested(quint64 requestId, const QString &channel, const rd::CanPacket &packet);
+    void physicalTxStopRequested();
+
+  private:
+    struct Producer;
+    struct Recorder;
+    void drain();
+    void drainIngress(int limit = 4096, quint64 *ingressDroppedAtCutoff = nullptr);
+    void publish(RawEvent);
+    void appendRecord(const RawEvent &);
+    void appendScene(const RawEvent &, bool pending = true);
+    void clearScene(bool resetHealth = true);
+    void appendDemoCan(const QString &, quint32, const QByteArray &);
+    void checkRecorder();
+    void recordCounters();
+    void replayTick();
+    void invalidateReplay(const QString &);
+    void commitPreparedSeek(const PreparedSeek &);
+    qint64 nowNs() const;
+    bool rejectTx(QString *error, const QString &reason);
+    std::unique_ptr<Producer> m_producer;
+    std::unique_ptr<Recorder> m_recorder;
+    std::chrono::steady_clock::time_point m_origin;
+    QTimer m_drainTimer, m_replayTimer;
+    QElapsedTimer m_replayWall;
+    QQueue<RawEvent> m_tx, m_pending, m_history;
+    ReplayArchivePtr m_replayArchive;
+    QJsonObject m_replayConfig;
+    QHash<QString, quint64> m_sourceSeq;
+    struct ExternalSource {
+        quint64 epoch = 0, seq = 0, txSeq = 0;
+        bool active = false, explicitLifecycle = false, allowTx = false;
+    };
+    QHash<QString, ExternalSource> m_external;
+    QHash<QString, quint64> m_externalCanSeq;
+    QStringList m_externalCanChannels;
+    QString m_replayCanMode;
+    bool m_physicalCaptureContext = false, m_physicalCaptureActive = false;
+    quint64 m_physicalTxToken = 0, m_physicalTxPending = 0;
+    RawEvent m_physicalTxFrame;
+    quint64 m_externalCanEpoch = 0, m_recordExternalCanStart = 0;
+    quint64 m_recordIngressStart = 0, m_recordDisplayStart = 0;
+    HealthStats m_health;
+    qint64 m_pendingBytes = 0;
+    quint64 m_nextSeq = 1, m_epoch = 0, m_ingressDroppedBase = 0;
+    quint64 m_recordedBase = 0, m_recordDroppedBase = 0, m_lastRecordedSequence = 0;
+    int m_rate = 40;
+    quint64 m_replayIndex = 0;
+    bool m_replay = false, m_armed = false, m_playing = false;
+    double m_speed = 1.0;
+    qint64 m_position = 0, m_duration = 0;
+};
+} // namespace rd
+Q_DECLARE_METATYPE(rd::RawEvent)
+Q_DECLARE_METATYPE(QVector<rd::RawEvent>)

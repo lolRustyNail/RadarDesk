@@ -1,0 +1,1349 @@
+// SPDX-License-Identifier: MIT
+#include <QAction>
+#include <QCheckBox>
+#include "app/mainwindow.h"
+#include "drivers/can_device_panel.h"
+#include "drivers/can_rx_backend.h"
+#include "ui/theme.h"
+#include "ui/channel_stats.h"
+#include "ui/trace_terminal.h"
+#include "ui/tx_panel.h"
+#include "ui/signal_scope.h"
+#include "ui/dbc_browser.h"
+#include "ui/session_manager.h"
+#include "ui/fault_trigger_panel.h"
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QFont>
+#include <QFontDatabase>
+#include <QStyleFactory>
+#include <QTimer>
+#include <QTemporaryDir>
+#include <QFileInfo>
+#include <QDebug>
+#include <QTabWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <QDockWidget>
+#include <QTableView>
+#include <QLabel>
+#include <QComboBox>
+#include <QPushButton>
+#include <QLineEdit>
+#include <QTableWidget>
+#include <QListWidget>
+#include <QJsonObject>
+#include <QMessageBox>
+#include <QInputDialog>
+#include <QTextBrowser>
+#include <QSlider>
+#include <QSpinBox>
+#include <QElapsedTimer>
+#include <QPainter>
+#include <QIcon>
+#include <QPixmap>
+#include <QRegularExpression>
+#include <algorithm>
+#include <QAbstractButton>
+#include <QAbstractItemModel>
+#include <QImage>
+#include <QCoreApplication>
+#include <QWidget>
+#include <QStringList>
+#include <QEventLoop>
+#include <memory>
+#include <QFile>
+#include <QCryptographicHash>
+#include <QSettings>
+#include <QDialog>
+#include <QToolBar>
+#include <QStatusBar>
+#include <QTabBar>
+#include <QScrollArea>
+#include <QScrollBar>
+
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    app.setApplicationName("RadarDesk");
+    app.setOrganizationName("RadarDesk");
+    app.setApplicationVersion(RADARDESK_VERSION);
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QStringLiteral("RadarDesk Native · automotive development workspace: mock CAN / optional ZLG Win64 "
+                       "default listen-only / explicit bench CAN TX / optional UART RX/TX"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    QCommandLineOption smoke("smoke", "Run native GUI smoke checks and exit.");
+    QCommandLineOption captures("screenshot-dir", "Save actual widget screenshots to the directory.", "dir");
+    QCommandLineOption windowSize("window-size", "Window size in WxH pixels for verification.", "WxH");
+    parser.addOption(smoke);
+    parser.addOption(captures);
+    parser.addOption(windowSize);
+    QCommandLineOption fontSize("font-size", "Temporary 9/10/11pt interface font for viewport verification.", "pt");
+    parser.addOption(fontSize);
+    QCommandLineOption acceptanceDir(
+        "acceptance-dir",
+        "Open an isolated synthetic guided acceptance window and create a new child folder here.", "folder");
+    QCommandLineOption acceptanceSmoke("acceptance-smoke",
+                                       "Run actual guided UI acceptance actions and exit; no hardware.");
+    QCommandLineOption acceptanceScreens("acceptance-screens-dir",
+                                         "Save actual guided acceptance screenshots during acceptance-smoke.",
+                                         "dir");
+    parser.addOption(acceptanceDir);
+    parser.addOption(acceptanceSmoke);
+    parser.addOption(acceptanceScreens);
+    QCommandLineOption appearance("theme", "Interface appearance: light or dark (does not persist).", "mode");
+    QCommandLineOption settingsSmoke("settings-smoke",
+                                     "Verify actual native workbench navigation and settings controls.");
+    QCommandLineOption bookmarkSmoke("bookmark-smoke",
+                                     "Verify aged-out early bookmark against strict synthetic replay.");
+    parser.addOption(appearance);
+    parser.addOption(settingsSmoke);
+    parser.addOption(bookmarkSmoke);
+    QCommandLineOption canDeviceSmoke(
+        "can-device-smoke",
+        "Verify the actual ZLG device panel and RX guards without loading any DLL or device.");
+    QCommandLineOption sdkProbeFile(
+        "sdk-probe-file", "Explicit local file-only SDK probe for can-device-smoke; never opens driver.",
+        "path");
+    parser.addOption(canDeviceSmoke);
+    parser.addOption(sdkProbeFile);
+    QCommandLineOption replayFileSmoke("replay-smoke-file",
+                                       "Explicit local synthetic long trace: test cancellation, strict open, rapid seek, screenshots.",
+                                       "jsonl");
+    parser.addOption(replayFileSmoke);
+    parser.process(app);
+    const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
+                          parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
+                          parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke);
+    app.setProperty("radarTestMode", testMode);
+    QSettings uiPreferences;
+    const QString requested = parser.isSet(appearance) ? parser.value(appearance).trimmed().toLower()
+                              : testMode               ? QStringLiteral("dark")
+                                         : uiPreferences.value("ui/appearance", "dark").toString();
+    if (requested != "light" && requested != "dark") {
+        qCritical() << "--theme must be light or dark";
+        return 2;
+    }
+    rd::theme::apply(app, rd::theme::Density::Compact,
+                     requested == "dark" ? rd::theme::Appearance::Dark : rd::theme::Appearance::Light);
+    if (!testMode) {
+        auto font = app.font();
+        font.setPointSize(qBound(9, uiPreferences.value("ui/fontPt", 9).toInt(), 11));
+        app.setFont(font);
+    }
+
+    if (parser.isSet(fontSize)) {
+        bool ok = false;
+        const int pt = parser.value(fontSize).toInt(&ok);
+        if (!ok || pt < 9 || pt > 11) {
+            qCritical() << "--font-size must be 9, 10 or 11";
+            return 2;
+        }
+        auto font = app.font();
+        font.setPointSize(pt);
+        app.setFont(font);
+    }
+    const bool guided = parser.isSet(acceptanceDir) || parser.isSet(acceptanceSmoke);
+    std::unique_ptr<QTemporaryDir> automaticFolder;
+    QString acceptanceBase = parser.value(acceptanceDir);
+    if (guided && acceptanceBase.isEmpty()) {
+        automaticFolder = std::make_unique<QTemporaryDir>();
+        if (!automaticFolder->isValid()) {
+            qCritical() << "Cannot create temporary acceptance directory";
+            return 1;
+        }
+        acceptanceBase = automaticFolder->path();
+    }
+    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke));
+    if (parser.isSet(windowSize)) {
+        const auto m = QRegularExpression("^(\\d+)x(\\d+)$", QRegularExpression::CaseInsensitiveOption)
+                           .match(parser.value(windowSize));
+        if (m.hasMatch())
+            w.resize(qBound(1080, m.captured(1).toInt(), 3840), qBound(610, m.captured(2).toInt(), 2160));
+    }
+    w.show();
+    if (parser.isSet(replayFileSmoke)) {
+        const auto path = parser.value(replayFileSmoke);
+        const auto shots = parser.value(captures);
+        QTimer::singleShot(200, &w, [&w, &app, path, shots] {
+            bool ok = true;
+            const auto check = [&](bool result, const QString &label) {
+                qInfo().noquote() << (result ? "PASS" : "FAIL") << label;
+                ok &= result;
+            };
+            auto wait = [](int ms) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+            };
+            auto *h = w.hub();
+            h->stopMock();
+            QString error;
+            bool cancelClicked = false;
+            if (QFileInfo(path).size() > 64LL * 1024 * 1024) {
+                QTimer::singleShot(35, &w, [&] {
+                    auto *button = w.findChild<QPushButton *>("cancelIndexedReplay");
+                    if (button && button->isVisible()) {
+                        cancelClicked = true;
+                        button->click();
+                    }
+                });
+                check(!w.openReplayAt(path, &error) && cancelClicked && !h->replayMode() && !h->txArmed(),
+                      "Actual native large-file progress Cancel leaves no partial replay or TX authorization");
+            }
+            error.clear();
+            QElapsedTimer elapsed;
+            elapsed.start();
+            const bool loaded = w.openReplayAt(path, &error);
+            const quint64 count = h->totalCount();
+            check(loaded && h->replayMode() && h->replayDurationNs() > 0 && !h->txArmed(),
+                  "Actual native strict background indexed open: " + error);
+            qInfo() << "Long native file" << QFileInfo(path).size() << "bytes" << count << "events"
+                    << "open ms" << elapsed.elapsed();
+            if (loaded) {
+                if (!shots.isEmpty()) {
+                    QDir().mkpath(shots);
+                    check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Long_Replay_End.png")),
+                          "Actual final native long replay EOF screenshot");
+                }
+                auto *scrub = w.findChild<QSlider *>("replayPosition");
+                if (scrub) {
+                    elapsed.restart();
+                    scrub->setValue(1200);
+                    scrub->setValue(8200);
+                    scrub->setValue(5000);
+                    while (elapsed.elapsed() < 10000 &&
+                           qAbs(h->replayPositionNs() - h->replayDurationNs() / 2) > h->replayDurationNs() / 100)
+                        wait(30);
+                    check(qAbs(h->replayPositionNs() - h->replayDurationNs() / 2) <= h->replayDurationNs() / 100 &&
+                              h->totalCount() < count && !h->txArmed(), "Actual rapid seek latest request wins");
+                    qInfo() << "Native rapid seek ms" << elapsed.elapsed() << "midpoint events" << h->totalCount();
+                    if (!shots.isEmpty())
+                        check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Long_Replay_Midpoint.png")),
+                              "Actual final native long replay midpoint screenshot");
+                } else
+                    check(false, "Native replay slider exists");
+                h->leaveReplay();
+            }
+            qInfo().noquote() << (ok ? "RADARDESK LONG NATIVE REPLAY PASS" : "RADARDESK LONG NATIVE REPLAY FAIL");
+            w.close();
+            app.exit(ok ? 0 : 1);
+        });
+        return app.exec();
+    }
+    if (parser.isSet(canDeviceSmoke)) {
+        const QString sdk = parser.value(sdkProbeFile);
+        const QString shots = parser.value(captures);
+        QTimer::singleShot(210, &w, [&w, &app, sdk, shots] {
+            bool ok = true;
+            auto check = [&](bool v, const QString &label) {
+                qInfo().noquote() << (v ? "PASS" : "FAIL") << label;
+                ok &= v;
+            };
+            auto wait = [](int ms) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+            };
+            auto *launcher = w.findChild<QAction *>("canDeviceLauncher");
+            check(launcher != nullptr, "Actual Device menu opens ZLG CAN RX workspace");
+            if (launcher)
+                launcher->trigger();
+            wait(70);
+            auto *dock = w.findChild<QDockWidget *>("canDeviceDock");
+            auto *panel = w.findChild<rd::drivers::CanDevicePanel *>();
+            auto *start = panel ? panel->findChild<QPushButton *>("canStart") : nullptr;
+            auto *probe = panel ? panel->findChild<QPushButton *>("canSdkProbe") : nullptr;
+            auto *path = panel ? panel->findChild<QLineEdit *>("canSdkPath") : nullptr;
+            check(dock && dock->isVisible() && panel && start && probe && path,
+                  "Native panel exposes explicit path and receive-only controls");
+            check(w.hub()->isMockRunning() && !w.hub()->externalCanActive() && start && !start->isEnabled(),
+                  "No implicit physical open and Mock blocks real connection");
+            auto *measurement = w.findChild<QAction *>("measurementToggle");
+            if (measurement)
+                measurement->trigger();
+            wait(50);
+            check(!w.hub()->isMockRunning() && !w.hub()->txArmed() && !w.hub()->externalCanActive(),
+                  "Explicit Stop Mock, no hardware active or TX authorization");
+            QTemporaryDir temp;
+            const QString invalid = temp.filePath("zlgcan.dll");
+            QFile bad(invalid);
+            bool badMade = bad.open(QIODevice::WriteOnly) &&
+                           bad.write("SYNTHETIC NON-DLL TEST") == QByteArray("SYNTHETIC NON-DLL TEST").size();
+            bad.close();
+            if (path)
+                path->setText(invalid);
+            if (probe)
+                probe->click();
+            wait(80);
+            check(badMade && start && !start->isEnabled() && !w.hub()->externalCanActive(),
+                  "Actual invalid SDK file rejected and cannot start");
+            if (!sdk.isEmpty()) {
+                QString detail, why;
+                bool valid = rd::drivers::inspectZlgSdk(sdk, &detail, &why);
+                if (path)
+                    path->setText(sdk);
+                if (probe)
+                    probe->click();
+                wait(100);
+                check(valid && !w.hub()->externalCanActive() && !panel->isBusy() && !w.hub()->txArmed(),
+                      "Actual explicit official SDK file-only probe passes, never loads a DLL: " +
+                          (valid ? detail : why));
+                if (!rd::drivers::zlgBackendBuilt())
+                    check(start && !start->isEnabled(),
+                          "Unavailable platform remains disabled after valid official SDK probe");
+            } else {
+                if (path)
+                    path->clear();
+                wait(30);
+            }
+            check(!panel->isReceiving() && !w.hub()->externalCanActive() && !w.hub()->txArmed(),
+                  "No device or DLL execution in GUI smoke");
+            auto *mode = panel->findChild<QComboBox *>("canBusMode");
+            auto *arm = panel->findChild<QPushButton *>("canPhysicalArm");
+            check(mode && mode->currentIndex() == 0 && arm && !arm->isEnabled(),
+                  "Actual device panel defaults to listen-only, explicit real arm unavailable offline");
+            if (!shots.isEmpty()) {
+                QDir().mkpath(shots);
+                wait(80);
+                check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Device_RX.png")),
+                      "Actual native ZLG read-only configuration screenshot");
+                if (auto *secondary = panel->findChild<QCheckBox *>("canChannel1Enabled"))
+                    secondary->setChecked(
+                        true); // display the explicit dual-channel draft; never click connect
+                if (auto *scroll = panel->findChild<QScrollArea *>()) {
+                    if (auto *ch0 = panel->findChild<QCheckBox *>("canChannel0Enabled")) {
+                        const int y = ch0->mapTo(scroll->widget(), QPoint(0, 0)).y();
+                        scroll->verticalScrollBar()->setValue(qMax(0, y - 42));
+                    }
+                }
+                wait(80);
+                check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Channels.png")),
+                      "Actual dual-channel configuration screenshot; no connection");
+                if (mode) {
+                    mode->setCurrentIndex(1); // draft only; no physical open or authorization
+                    if (auto *scroll = panel->findChild<QScrollArea *>()) {
+                        const int y = mode->mapTo(scroll->widget(), QPoint(0, 0)).y();
+                        scroll->verticalScrollBar()->setValue(qMax(0, y - 70));
+                    }
+                    wait(70);
+                    check(!w.hub()->externalCanActive() && !w.hub()->txArmed() && !panel->physicalTxArmed(),
+                          "Active-bench draft is not device connection or transmit permission");
+                    check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Active_Draft.png")),
+                          "Actual active-mode draft screenshot, no physical connection");
+                    mode->setCurrentIndex(0);
+                }
+                if (auto *serial = w.findChild<QDockWidget *>("serialRxDock")) {
+                    serial->show();
+                    serial->raise();
+                    wait(80);
+                    check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Serial_Disconnected.png")),
+                          "Actual serial configuration screenshot, no physical port");
+                }
+                qInfo() << "Viewport actual" << w.size() << "font" << qApp->font().pointSize();
+            }
+            qInfo().noquote() << (ok ? "RADARDESK ZLG DEVICE UI PASS" : "RADARDESK ZLG DEVICE UI FAIL");
+            w.close();
+            app.exit(ok ? 0 : 1);
+        });
+        return app.exec();
+    }
+    if (parser.isSet(settingsSmoke)) {
+        const auto shots = parser.value(captures);
+        QTimer::singleShot(220, &w, [&w, &app, shots] {
+            bool ok = true;
+            auto check = [&](bool v, const QString &label) {
+                qInfo().noquote() << (v ? "PASS" : "FAIL") << label;
+                ok &= v;
+            };
+            auto wait = [](int ms) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+            };
+            auto *rail = w.findChild<QToolBar *>("activityRail");
+            auto *ex = w.findChild<QAction *>("activityExplorer");
+            auto *ins = w.findChild<QAction *>("activityInspector");
+            auto *project = w.findChild<QDockWidget *>("projectDock");
+            auto *prop = w.findChild<QDockWidget *>("propertyDock");
+            auto *tabs = w.findChild<QTabWidget *>("primaryTabs");
+            check(rail && rail->isVisible() && rail->width() < 52 && rail->width() >= 38 &&
+                      w.toolBarArea(rail) == Qt::LeftToolBarArea,
+                  "Visible fixed narrow native activity rail");
+            check(ex && project && ins && prop && tabs && ex->shortcut() == QKeySequence("Ctrl+B") &&
+                      ins->shortcut() == QKeySequence("Ctrl+Shift+I"),
+                  "Sidebar toggle actions have keyboard access");
+            const bool before = project && project->isVisible();
+            if (ex)
+                ex->trigger();
+            wait(50);
+            check(project && project->isVisible() != before, "Explorer collapse/restore via actual Action");
+            if (ex)
+                ex->trigger();
+            wait(50);
+            check(project && project->isVisible() == before, "Explorer visibility returns to original");
+            const QStringList keys{"trace", "tx", "scope", "dbc", "stats", "sessions"};
+            for (int i = 0; i < keys.size(); ++i) {
+                auto *a = w.findChild<QAction *>("activityView_" + keys.at(i));
+                if (a)
+                    a->trigger();
+                wait(30);
+                check(a && a->isChecked() && tabs && tabs->currentIndex() == i &&
+                          a->shortcut() == QKeySequence(QString("Alt+%1").arg(i + 1)),
+                      "Native activity navigation " + keys.at(i));
+            }
+            w.showTrace();
+            wait(40);
+            if (ins && !ins->isChecked())
+                ins->trigger();
+            if (ins)
+                ins->trigger();
+            wait(50);
+            check(ins && !ins->isChecked() && prop && !prop->isVisible(),
+                  "Collapse entire Inspector sidebar");
+            w.showScope();
+            wait(40);
+            check(ins && !ins->isChecked(), "Focused view honors explicitly collapsed Inspector");
+            if (ins)
+                ins->trigger();
+            wait(40);
+            check(ins && ins->isChecked(), "Restore Inspector group from activity rail");
+            w.showTrace();
+            auto *themeAction = w.findChild<QAction *>("activityTheme");
+            const auto initial = rd::theme::currentAppearance();
+            const auto sourceBefore = w.hub()->replayMode();
+            if (themeAction)
+                themeAction->trigger();
+            wait(80);
+            check(themeAction && rd::theme::currentAppearance() != initial && !w.hub()->txArmed() &&
+                      w.hub()->replayMode() == sourceBefore,
+                  "Actual theme action changes active Qt palette without TX authorization");
+            if (themeAction)
+                themeAction->trigger();
+            wait(70);
+            check(rd::theme::currentAppearance() == initial, "Theme reverts live without project reload");
+            if (!shots.isEmpty())
+                QDir().mkpath(shots);
+            auto *settings = w.findChild<QAction *>("activitySettings");
+            bool modalSeen = false;
+            QTimer::singleShot(120, &w, [&] {
+                for (auto *top : QApplication::topLevelWidgets()) {
+                    auto *dialog = qobject_cast<QDialog *>(top);
+                    if (!dialog || dialog->objectName() != "workbenchSettingsDialog" || !dialog->isVisible())
+                        continue;
+                    modalSeen = true;
+                    auto *mode = dialog->findChild<QComboBox *>("appearanceChoice");
+                    auto *density = dialog->findChild<QComboBox *>("fontDensityChoice");
+                    auto *apply = dialog->findChild<QPushButton *>("applyWorkbenchSettings");
+                    check(mode && density && apply,
+                          "Actual settings dialog provides appearance, font and apply");
+                    if (!shots.isEmpty())
+                        check(dialog->grab().save(QDir(shots).filePath("RadarDesk_V080_Settings.png")),
+                              "Native settings screenshot");
+                    if (mode)
+                        mode->setCurrentIndex(
+                            mode->findData(initial == rd::theme::Appearance::Dark ? "light" : "dark"));
+                    if (density)
+                        density->setCurrentIndex(density->findData(10));
+                    if (apply)
+                        apply->click();
+                    else
+                        dialog->reject();
+                    return;
+                }
+            });
+            if (settings)
+                settings->trigger();
+            wait(70);
+            check(settings && modalSeen && rd::theme::currentAppearance() != initial &&
+                      qApp->font().pointSize() == 10 && !w.hub()->txArmed(),
+                  "Actual preference Apply changes theme/font but no TX authorization");
+            if (!shots.isEmpty())
+                check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Settings_Applied.png")),
+                      "Applied native window screenshot");
+            if (themeAction)
+                themeAction->trigger();
+            wait(60);
+            check(qApp->font().pointSize() == 10 && !w.hub()->txArmed(),
+                  "Theme toggle preserves configured font size and TX lock");
+
+            qInfo().noquote() << (ok ? "RADARDESK SETTINGS PASS" : "RADARDESK SETTINGS FAIL");
+            w.close();
+            app.exit(ok ? 0 : 1);
+        });
+        return app.exec();
+    }
+    if (parser.isSet(bookmarkSmoke)) {
+        QTimer::singleShot(200, &w, [&w, &app] {
+            bool ok = true;
+            auto check = [&](bool v, const QString &label) {
+                qInfo().noquote() << (v ? "PASS" : "FAIL") << label;
+                ok &= v;
+            };
+            auto wait = [](int ms) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+            };
+            auto *h = w.hub();
+            QTemporaryDir dir;
+            QString why;
+            const QString file = dir.filePath("early-bookmark-synthetic.jsonl");
+            check(dir.isValid() && w.startRecordingAt(file, &why), "Start isolated synthetic raw capture");
+            if (!h->recording()) {
+                app.exit(1);
+                return;
+            }
+            rd::RawEvent e;
+            e.channel = "CAN0";
+            e.can.id = 0x321;
+            e.can.fd = true;
+            e.can.brs = true;
+            e.can.data = QByteArray::fromHex("320103E80000000000000000");
+            e.data = e.can.data;
+            e.note = "SYNTHETIC EARLY BOOKMARK";
+            h->injectMock(e);
+            wait(50);
+            const auto early = h->snapshot().first();
+            QMetaObject::invokeMethod(&w, "chooseEvent", Qt::DirectConnection, Q_ARG(quint64, early.seq));
+            w.mark();
+            e.channel = "CAN1";
+            e.can.data = QByteArray::fromHex("640212340000000000000000");
+            e.data = e.can.data;
+            e.note = "SYNTHETIC LATER ID MATCH";
+            QElapsedTimer run;
+            run.start();
+            int injected = 0;
+            constexpr qint64 bookmarkCaptureDeadlineMs = 15000;
+            for (; injected < 26020 && run.elapsed() < bookmarkCaptureDeadlineMs && h->recording();
+                 ++injected) {
+                h->injectMock(e);
+                if (injected % 256 == 255) {
+                    wait(3);
+                    // This smoke verifies the exact retained file and early
+                    // bookmark identity, not overload behavior. Respect the
+                    // finite recorder queue even under concurrent test load.
+                    while (h->health().recordDepth > 4096 && run.elapsed() < bookmarkCaptureDeadlineMs &&
+                           h->recording())
+                        wait(10);
+                }
+            }
+            check(injected == 26020, "Synthetic bookmark producer completed within 15s capture deadline");
+            wait(150);
+            w.stopRecording();
+            const auto capturedHealth = h->health();
+            const auto retained = h->snapshot().size();
+            qInfo().noquote() << "BOOKMARK capture counts injected/accepted/recorded/record-dropped/retained/"
+                                 "history-evicted"
+                              << injected + 1 << h->totalCount() << capturedHealth.recorded
+                              << capturedHealth.recordDropped << retained << capturedHealth.historyEvicted;
+            check(h->totalCount() == 26021 && capturedHealth.recorded == 26021 &&
+                      capturedHealth.recordDropped == 0 && retained == 25000 &&
+                      capturedHealth.historyEvicted >= 1021,
+                  "26021 retained in raw file; first bookmark aged out of 25000-event rolling memory");
+            auto activateBookmark = [&] {
+                auto *tree = w.findChild<QTreeWidget *>("projectTree");
+                for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                    if ((*it)->data(0, Qt::UserRole).toString() == "mark:" + QString::number(early.seq)) {
+                        QMetaObject::invokeMethod(tree, "itemClicked", Qt::DirectConnection,
+                                                  Q_ARG(QTreeWidgetItem *, *it), Q_ARG(int, 0));
+                        return true;
+                    }
+                return false;
+            };
+            check(activateBookmark(), "Actual tree bookmark activation in rolling scene");
+            auto *inspector = w.findChild<QTextBrowser *>("eventInspector");
+            check(w.selectedSeq() == early.seq && inspector &&
+                      inspector->toPlainText().contains(QStringLiteral("不在当前历史")) &&
+                      !inspector->toPlainText().contains(QStringLiteral("64021234")),
+                  "Aged-out bookmark explicitly displays missing identity; no same-ID substitution");
+            check(w.openReplayAt(file, &why) && h->replayMode() && h->totalCount() == 26021,
+                  "Strict replay opens complete retained file");
+            QElapsedTimer seek;
+            seek.start();
+            check(activateBookmark(), "Actual tree bookmark activation on strict replay");
+            const auto delay = seek.elapsed();
+            const auto snap = h->snapshot();
+            check(std::any_of(snap.cbegin(), snap.cend(),
+                              [&](const rd::RawEvent &x) {
+                                  return x.seq == early.seq && x.monoNs == early.monoNs &&
+                                         x.channel == early.channel && x.can.id == early.can.id &&
+                                         x.can.data == early.can.data;
+                              }) &&
+                      w.selectedSeq() == early.seq && inspector &&
+                      inspector->toPlainText().contains("32 01 03 E8") && !h->txArmed(),
+                  "Exact early raw ID/channel/payload/time recovered after strict replay seek");
+            qInfo().noquote() << "BOOKMARK capture ms" << run.elapsed() << "exact tree lookup/seek ms"
+                              << delay << "escaped history " << 1021;
+            qInfo().noquote() << (ok ? "RADARDESK BOOKMARK PASS" : "RADARDESK BOOKMARK FAIL");
+            w.close();
+            app.exit(ok ? 0 : 1);
+        });
+        return app.exec();
+    }
+    if (guided) {
+        const bool verify = parser.isSet(acceptanceSmoke);
+        const auto shots = parser.value(acceptanceScreens);
+        QTimer::singleShot(160, &w, [&w, &app, acceptanceBase, verify, shots] {
+            bool passed = true;
+            auto check = [&](bool ok, const QString &label) {
+                qInfo().noquote() << (ok ? "PASS" : "FAIL") << label;
+                passed &= ok;
+            };
+            auto wait = [](int ms) {
+                QEventLoop loop;
+                QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                loop.exec();
+            };
+            QString why;
+            if (!w.startAcceptanceStory(acceptanceBase, &why)) {
+                qCritical().noquote() << "ACCEPTANCE START FAILED" << why;
+                if (verify)
+                    app.exit(1);
+                else
+                    QMessageBox::warning(&w, QStringLiteral("验收启动失败"), why);
+                return;
+            }
+            if (!verify)
+                return;
+            QElapsedTimer timer;
+            timer.start();
+            while (w.acceptanceRunning() && timer.elapsed() < 12000)
+                wait(25);
+            check(!w.acceptanceRunning() && w.acceptancePassed(),
+                  "Actual isolated native story records and independently verifies all RX events");
+            if (!w.acceptancePassed()) {
+                qInfo() << "RADARDESK ACCEPTANCE FAIL";
+                app.exit(1);
+                return;
+            }
+            auto *h = w.hub();
+            auto *startEvidence = w.findChild<QLabel *>("storyDetail_start");
+            check(startEvidence && startEvidence->text().contains("CAN1"),
+                  "Independent Trace CAN1 filter actually active during recording; all CAN0/CAN1/UART raw "
+                  "events retained");
+            const auto r = w.acceptanceResult();
+            check(r.valid && r.matched == 18 && r.can0Seq != r.can1Seq && r.warnFinalSeq != r.can0Seq,
+                  "18 exact events, same ID independent channels, WARN identity distinct");
+            auto rawFile = w.acceptanceRecordPath(), projectFile = w.acceptanceProjectPath();
+            auto hash = [](const QString &path) {
+                QFile f(path);
+                if (!f.open(QIODevice::ReadOnly))
+                    return QByteArray();
+                return QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256);
+            };
+            const auto originalHash = hash(rawFile);
+            check(QFileInfo(rawFile).size() > 0 && QFileInfo(projectFile).size() > 0 &&
+                      !originalHash.isEmpty(),
+                  "Independent local recording/project created and original recording hash available");
+            check(h->snapshot().size() == 18 && !h->recording() && !h->txArmed() && !h->isMockRunning() &&
+                      h->health().txDepth == 0,
+                  "Fixture ends idle, zero TX, original capture complete");
+            qInfo().noquote() << "ACCEPTANCE actual host WARN to CAN0 delta ms ="
+                              << QString::number(double(r.warnToCan0Ns) / 1e6, 'f', 3)
+                              << "; target window observed =" << r.near100to200ms;
+            if (!shots.isEmpty())
+                QDir().mkpath(shots);
+            auto capture = [&](const QString &name) {
+                if (shots.isEmpty())
+                    return;
+                wait(100);
+                const auto pix = w.grab();
+                check(!pix.isNull() && pix.save(QDir(shots).filePath("RadarDesk_V080_" + name + ".png")),
+                      QStringLiteral("Actual native screenshot: ") + name);
+            };
+            auto action = [&](const QString &key) {
+                auto *button = w.findChild<QPushButton *>("storyAction_" + key);
+                check(button && button->isEnabled(), QStringLiteral("Guide action enabled: ") + key);
+                if (!button || !button->isEnabled())
+                    return false;
+                button->click();
+                wait(80);
+                auto *badge = w.findChild<QLabel *>("storyBadge_" + key);
+                const bool success = badge && badge->property("storyState").toString() == "pass";
+                auto *detail = w.findChild<QLabel *>("storyDetail_" + key);
+                check(success, QStringLiteral("Actual guide action Pass: ") + key +
+                                   (detail ? QStringLiteral(" · ") + detail->text() : QString()));
+                return success;
+            };
+            capture("Story_Overview");
+            action("uart");
+            check(w.selectedSeq() == r.warnFinalSeq,
+                  "UART selected exact raw WARN final fragment; not CAN event");
+            const auto nearby = w.nearbyCanSequences(r.warnFinalSeq);
+            check(nearby.contains(r.can0Seq) && nearby.contains(r.can1Seq),
+                  "Explicit host-time CAN candidate list contains independent exact channels");
+            capture("Story_UART_WARN");
+            // Intentionally restrict display to the other channel; explicit story
+            // reveal must adjust display only, not touch raw capture.
+            w.trace()->focusFilter("CAN1", 0x321, false, true, false);
+            const quint64 acceptedBefore = h->totalCount();
+            action("can0");
+            check(w.selectedSeq() == r.can0Seq && w.trace()->config()["channel"].toString() == "CAN0",
+                  "CAN0 reveal changes only incompatible Trace display filter and selects exact event");
+            check(h->totalCount() == acceptedBefore && hash(rawFile) == originalHash,
+                  "Display reveal never changes raw recording or event count");
+            capture("Story_Nearby_CAN");
+            action("can1");
+            check(w.selectedSeq() == r.can1Seq && w.trace()->config()["channel"].toString() == "CAN1",
+                  "Same ID on CAN1 remains distinct from CAN0");
+            action("log");
+            auto *log = w.findChild<rd::TerminalPanel *>("logDockPanel");
+            rd::TerminalLine logLine;
+            check(log && log->currentLine(&logLine) && logLine.complete && !logLine.uncertain &&
+                      logLine.lastSeq == r.logFinalSeq,
+                  "Independent CAN Log assembled exact recorded source fragments");
+            action("console");
+            auto *console = w.findChild<rd::TerminalPanel *>("consoleDockPanel");
+            rd::TerminalLine consoleLine;
+            check(console && console->currentLine(&consoleLine) && consoleLine.complete &&
+                      !consoleLine.uncertain && consoleLine.lastSeq == r.consoleFinalSeq,
+                  "Independent CAN Console assembled exact recorded source fragments");
+            action("scope");
+            auto *scope = w.findChild<rd::SignalScope *>();
+            check(scope && scope->isVisible() && scope->seriesCount() == 2 &&
+                      scope->retainedSampleCount() >= 8 && w.selectedSeq() == r.can0Seq,
+                  "Two engineering tracks contain actual observed samples and exact CAN0 selected event");
+            capture("Story_Scope");
+            action("dbc");
+            auto *preview = w.findChild<QLabel *>("txHexPreview");
+            auto *channel = w.findChild<QComboBox *>("txChannel");
+            check(preview && preview->text().contains("32 01 03 E8 00 00 00 00 00 00 00 00") && channel &&
+                      channel->currentText() == "CAN1" && !h->txArmed() && h->health().txDepth == 0,
+                  "Actual DBC editor fixture verifies CAN1 12B/DLC9 golden HEX, no hidden TX");
+            capture("Story_DBC_Draft");
+            action("bookmark");
+            check(w.selectedSeq() == r.warnFinalSeq,
+                  "Saved accurate UART bookmark navigates same original event");
+            const auto viewportBefore = w.size();
+            action("reopen");
+            check(w.size() == viewportBefore, "Reopen preserves current viewport/monitor; no forced shrink");
+            check(h->replayMode() && h->snapshot().size() == 18 &&
+                      w.namedWorkspaces().contains(QStringLiteral("五分钟合成验收")) &&
+                      w.selectedSeq() == r.warnFinalSeq && hash(rawFile) == originalHash,
+                  "Real project/strict replay reopen retains exact original recording, named layout, UART "
+                  "bookmark");
+            capture("Story_Replay");
+            // Replay gate is real, not a visual-only indicator.
+            rd::CanPacket p;
+            p.id = 0x321;
+            p.data = QByteArray::fromHex("320103E80000000000000000");
+            h->setTxArmed(true);
+            check(!h->txArmed() && !h->enqueueCan("CAN1", p), "Replay cannot arm or enqueue simulated TX");
+            action("stop");
+            wait(180);
+            check(!h->txArmed() && !h->isMockRunning() && !h->recording() && !h->replayPlaying() &&
+                      h->health().txDepth == 0 && hash(rawFile) == originalHash,
+                  "Final locked idle state, no queued TX and byte-identical recording");
+            // Second isolated run is stopped during asynchronous injection. Verify that
+            // all later callbacks are cancelled and partial capture cannot claim success.
+            QTemporaryDir cancelParent;
+            rd::MainWindow cancelled(nullptr, true);
+            cancelled.resize(w.size());
+            cancelled.show();
+            QString cancelWhy;
+            check(cancelParent.isValid() && cancelled.startAcceptanceStory(cancelParent.path(), &cancelWhy),
+                  "Second isolated acceptance run starts for mid-run cancellation");
+            wait(60);
+            auto *stopEarly = cancelled.findChild<QPushButton *>("storyAction_stop");
+            check(stopEarly && stopEarly->isEnabled(), "Mid-run stop button is available");
+            if (stopEarly && stopEarly->isEnabled())
+                stopEarly->click();
+            const auto cancelledCount = cancelled.hub()->totalCount();
+            wait(1400);
+            rd::EventHub partialReplay;
+            check(cancelledCount < 18 && cancelled.hub()->totalCount() == cancelledCount &&
+                      !cancelled.acceptanceRunning() && !cancelled.acceptancePassed() &&
+                      !cancelled.hub()->recording() && !cancelled.hub()->txArmed() &&
+                      !cancelled.hub()->isMockRunning() && cancelled.hub()->health().txDepth == 0 &&
+                      !QFile::exists(cancelled.acceptanceProjectPath()) &&
+                      partialReplay.loadReplay(cancelled.acceptanceRecordPath(), &cancelWhy) &&
+                      partialReplay.snapshot().size() == int(cancelledCount),
+                  "Mid-run cancellation prevents later injection/TX and preserves only truthful partial raw "
+                  "recording");
+            cancelled.close();
+            qInfo().noquote() << "ACCEPTANCE evidence folder" << w.acceptanceFolder();
+            qInfo().noquote() << (passed ? "RADARDESK ACCEPTANCE PASS" : "RADARDESK ACCEPTANCE FAIL");
+            w.close();
+            app.exit(passed ? 0 : 1);
+        });
+        return app.exec();
+    }
+    if (parser.isSet(smoke) || parser.isSet(captures)) {
+        const auto target = parser.value(captures);
+        QTimer::singleShot(
+            target.isEmpty() ? 650 : 4800, &w, [&w, &app, target, doSmoke = parser.isSet(smoke)] {
+                bool ok = true;
+                auto check = [&ok](bool v, const QString &name) {
+                    qInfo().noquote() << (v ? "PASS" : "FAIL") << name;
+                    ok &= v;
+                };
+                auto *h = w.hub();
+                auto wait = [](int ms) {
+                    QEventLoop loop;
+                    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+                    loop.exec();
+                };
+                check(w.isVisible() && w.findChild<QTabWidget *>("primaryTabs"),
+                      "Native window and tabs visible");
+                check(h->snapshot().size() > 0, "Mock seed events arrived");
+                check(w.findChild<QTableView *>() != nullptr, "Trace uses native model-view QTableView");
+                check(w.findChildren<QDockWidget *>().size() >= 7, "Independent native dock widgets");
+                if (doSmoke) {
+                    auto *timelineAction = w.findChild<QAction *>("toggleTimeline");
+                    auto *timelineWidget = w.findChild<QWidget *>("unifiedTimeline");
+                    if (timelineAction && timelineWidget) {
+                        timelineAction->setChecked(false);
+                        check(timelineWidget->isHidden(),
+                              "Compact timeline can collapse for more Trace rows");
+                        timelineAction->setChecked(true);
+                        check(timelineWidget->isVisible(), "Timeline can restore without data reset");
+                    } else
+                        check(false, "Timeline toggle controls");
+                }
+                if (doSmoke) {
+                    auto *treeSearch = w.findChild<QLineEdit *>("projectSearch");
+                    auto *tree = w.findChild<QTreeWidget *>("projectTree");
+                    if (treeSearch && tree) {
+                        treeSearch->setText("CAN0");
+                        bool can0Visible = false, can1Hidden = false;
+                        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+                            const auto key = (*it)->data(0, Qt::UserRole).toString();
+                            if (key == "can0")
+                                can0Visible = !(*it)->isHidden();
+                            if (key == "can1")
+                                can1Hidden = (*it)->isHidden();
+                        }
+                        check(can0Visible && can1Hidden,
+                              "Explorer search hides unrelated navigation nodes only");
+                        treeSearch->clear();
+                    } else
+                        check(false, "Explorer search controls");
+                    w.showStats();
+                    wait(300);
+                    auto *stats = w.findChild<QTableWidget *>("channelStatsTable");
+                    auto *hot = w.findChild<QTableWidget *>("channelStatsTalkers");
+                    check(stats && stats->isVisible() && stats->rowCount() >= 2,
+                          "Native measurement stats shows independent mock channels");
+                    const auto before = w.trace()->config();
+                    if (hot && hot->rowCount() > 0 && hot->item(0, 0)) {
+                        const auto ch = hot->item(0, 0)->data(Qt::UserRole).toString();
+                        QMetaObject::invokeMethod(hot, "cellDoubleClicked", Qt::DirectConnection,
+                                                  Q_ARG(int, 0), Q_ARG(int, 0));
+                        check(w.trace()->isVisible() && w.trace()->config()["channel"].toString() == ch &&
+                                  !w.trace()->config()["id"].toString().isEmpty() && !h->txArmed(),
+                              "Stats double-click opens exact CAN ID/channel Trace filter, no sending");
+                    } else
+                        check(false, "Stats top talker drill-down");
+                    w.trace()->applyConfig(before);
+                    w.showStats();
+                    check(w.saveNamedWorkspace("Bench measurement") &&
+                              !w.saveNamedWorkspace("Bench measurement") &&
+                              w.namedWorkspaces().contains("Bench measurement"),
+                          "Named workspace saves bounded view/layout and prevents accidental overwrite");
+                    w.showTrace();
+                    check(w.applyNamedWorkspace("Bench measurement") && stats && stats->isVisible() &&
+                              !h->txArmed(),
+                          "Named workspace restores the primary view without authorization");
+                    w.showTrace();
+                }
+                check(w.findChild<QDockWidget *>("healthDock") && w.findChild<QDockWidget *>("watchDock"),
+                      "Health and DBC Signal Watch docks built");
+#ifdef RADARDESK_HAVE_SERIALPORT
+                check(w.findChild<QWidget *>("realSerialReceiver") != nullptr,
+                      "Optional explicit RX/TX serial panel available (not opened)");
+#endif
+                const auto *preview = w.findChild<QLabel *>("txHexPreview");
+                check(preview && preview->text().contains("32 01 03 E8"),
+                      "Native DBC physical-value preview");
+                auto *mode = w.findChild<QComboBox *>("txMode");
+                auto *raw = w.findChild<QLineEdit *>("txRawHex");
+                auto *save = w.findChild<QPushButton *>("txAddJob");
+                if (doSmoke && mode && raw && save) {
+                    mode->setCurrentIndex(1);
+                    raw->setText("00 01 02 03 04 05 06 07 08");
+                    check(!save->isEnabled(), "Native invalid FD length rejected");
+                    raw->setText("01 02 03 04");
+                    check(save->isEnabled(), "Native valid raw frame accepted");
+                    auto *jobTable = w.findChild<QTableWidget *>("txJobs");
+                    const int n = jobTable ? jobTable->rowCount() : 0;
+                    const auto count = h->totalCount();
+                    save->click();
+                    check(jobTable && jobTable->rowCount() == n + 1 && h->totalCount() == count,
+                          "Native Save draft creates job without sending");
+                    mode->setCurrentIndex(0);
+                }
+                if (!target.isEmpty()) {
+                    QDir().mkpath(target);
+                    w.showTrace();
+                    QCoreApplication::processEvents();
+                    auto capture = [&](const QString &name) {
+                        QCoreApplication::processEvents();
+                        auto pix = w.grab();
+                        check(!pix.isNull() && pix.save(QDir(target).filePath(name)), name);
+                    };
+                    if (!doSmoke) {
+                        const auto events = h->snapshot();
+                        for (auto it = events.crbegin(); it != events.crend(); ++it)
+                            if (!it->serial && it->can.id == 0x100 && it->can.data.contains("WARN")) {
+                                QMetaObject::invokeMethod(&w, "chooseEvent", Qt::DirectConnection,
+                                                          Q_ARG(quint64, it->seq));
+                                break;
+                            }
+                    }
+                    if (auto *props = w.findChild<QDockWidget *>("propertyDock")) {
+                        props->show();
+                        props->raise();
+                    }
+                    capture("RadarDesk_V080_Native_Workbench.png");
+                    if (!doSmoke) {
+                        auto before = w.trace()->config();
+                        w.trace()->showAggregate(true);
+                        wait(120);
+                        capture("RadarDesk_V080_Native_Trace_Period.png");
+                        w.trace()->applyConfig(before);
+                    }
+                    w.showTx();
+                    wait(80);
+                    capture("RadarDesk_V080_Native_CAN_TX.png");
+                    w.showTrace();
+                    wait(80);
+                    if (!doSmoke) {
+                        if (auto *follow = w.findChild<QCheckBox *>("traceFollow"))
+                            follow->setChecked(true);
+                        QTemporaryDir captureSession;
+                        QString e;
+                        const auto rec = captureSession.filePath("synthetic.jsonl");
+                        auto *hd = w.findChild<QDockWidget *>("healthDock");
+                        if (hd) {
+                            hd->show();
+                            hd->raise();
+                        }
+                        if (auto *rate = w.findChild<QSpinBox *>("mockRateControl"))
+                            rate->setValue(1200);
+                        h->setMockRate(1200);
+                        check(w.startRecordingAt(rec, &e), "Synthetic capture session opened");
+                        wait(1350);
+                        capture("RadarDesk_V080_Native_Health.png");
+                        check(w.addWatch("CAN0", 0x321, false, "DemoLevel"), "Scope DemoLevel");
+                        check(w.addWatch("CAN0", 0x321, false, "DemoValue"), "Scope DemoValue");
+                        check(w.addWatch("CAN0", 0x321, false, "Mode"), "Scope Mode");
+                        w.showScope();
+                        auto *scope = w.findChild<rd::SignalScope *>();
+                        if (scope) {
+                            scope->setWindowSeconds(10);
+                            scope->setFollow(true);
+                        }
+                        wait(1800);
+                        check(scope && scope->retainedSampleCount() > 12, "Scope plots synthetic RX history");
+                        capture("RadarDesk_V080_Native_Signal_Scope.png");
+                        w.showDbcBrowser();
+                        if (auto *m = w.findChild<QTableView *>("dbcMessages"))
+                            if (m->model()->rowCount())
+                                m->selectRow(0);
+                        if (auto *v = w.findChild<QTableView *>("dbcSignals"))
+                            if (v->model()->rowCount())
+                                v->selectRow(0);
+                        wait(80);
+                        capture("RadarDesk_V080_Native_DBC_Dictionary.png");
+                        w.showStats();
+                        wait(450);
+                        capture("RadarDesk_V080_Native_Measurement_Stats.png");
+                        w.showTrace();
+                        if (auto *d = w.findChild<QDockWidget *>("faultTriggerDock")) {
+                            d->show();
+                            d->raise();
+                        }
+                        if (auto *b = w.findChild<QPushButton *>("faultTriggerArm"))
+                            b->click();
+                        wait(1800);
+                        capture("RadarDesk_V080_Native_Fault_Bookmarks.png");
+                        h->stopMock();
+                        w.stopRecording();
+                        wait(90);
+                        check(w.openReplayAt(rec, &e), "Synthetic capture session replayed");
+                        w.showSessions();
+                        if (auto *v = w.findChild<QTableView *>("sessionTable"))
+                            if (v->model()->rowCount())
+                                v->selectRow(0);
+                        wait(80);
+                        capture("RadarDesk_V080_Native_Session_Center.png");
+                        w.showTrace();
+                        if (auto *props = w.findChild<QDockWidget *>("propertyDock")) {
+                            props->show();
+                            props->raise();
+                        }
+                        h->seekReplay(h->replayDurationNs() * 2 / 3);
+                        h->pauseReplay();
+                        wait(100);
+                        w.mark();
+                        capture("RadarDesk_V080_Native_Replay.png");
+                        h->leaveReplay();
+                    }
+                }
+                if (doSmoke) {
+                    h->stopMock();
+                    wait(120);
+                    auto *routingLogPanel = w.findChild<rd::TerminalPanel *>("logDockPanel");
+                    auto *timelineWidget = w.findChild<QWidget *>("unifiedTimeline");
+                    if (routingLogPanel && timelineWidget) {
+                        const auto old = routingLogPanel->config();
+                        auto cfg = old;
+                        cfg["channel"] = "CAN1";
+                        cfg["rx"] = "0x312";
+                        cfg["rxIdFormat"] = 2;    // extended
+                        cfg["rxFrameFormat"] = 2; // CAN FD
+                        routingLogPanel->applyConfig(cfg);
+                        rd::RawEvent event;
+                        event.channel = "CAN1";
+                        event.can.id = 0x312;
+                        event.can.data = "A";
+                        event.can.extended = false;
+                        event.can.fd = true;
+                        h->injectMock(event);
+                        auto standardSeq = h->snapshot().last().seq;
+                        event.can.extended = true;
+                        h->injectMock(event);
+                        auto extendedSeq = h->snapshot().last().seq;
+                        event.can.fd = false;
+                        h->injectMock(event);
+                        auto classicSeq = h->snapshot().last().seq;
+                        wait(100);
+                        auto lane = [&](quint64 seq) {
+                            int result = -1;
+                            QMetaObject::invokeMethod(timelineWidget, "lanesForSequence",
+                                                      Qt::DirectConnection, Q_RETURN_ARG(int, result),
+                                                      Q_ARG(quint64, seq));
+                            return result;
+                        };
+                        check(
+                            lane(standardSeq) == 1 && lane(extendedSeq) == 3 && lane(classicSeq) == 1,
+                            "Timeline raw CAN always visible; Log lane follows independent RX subscription");
+                        routingLogPanel->applyConfig(old);
+                        check(lane(extendedSeq) == 1,
+                              "Timeline updates existing events when Log subscription changes");
+                    } else
+                        check(false, "Timeline subscription controls");
+                    auto *nativeTrace = w.trace()->findChild<QTableView *>("traceTable");
+                    bool decoded = false;
+                    if (nativeTrace && nativeTrace->model()) {
+                        for (int i = 0; i < nativeTrace->model()->rowCount(); ++i) {
+                            auto *m = nativeTrace->model();
+                            if (m->index(i, 1).data().toString() == "CAN0" &&
+                                m->index(i, 3).data().toString() == "0x321") {
+                                nativeTrace->setCurrentIndex(m->index(i, 0));
+                                decoded = true;
+                                break;
+                            }
+                        }
+                    }
+                    auto *inspector = w.findChild<QTextBrowser *>("eventInspector");
+                    check(decoded && inspector && inspector->toPlainText().contains("DemoLevel"),
+                          "Native DBC inspector decodes selected frame");
+                    if (decoded) {
+                        auto *pin = w.findChild<QPushButton *>("pinSignalWatch");
+                        if (pin) {
+                            QTimer::singleShot(60, [] {
+                                for (auto *q : QApplication::topLevelWidgets())
+                                    if (auto *d = qobject_cast<QInputDialog *>(q)) {
+                                        if (d->isVisible()) {
+                                            d->setTextValue("DemoLevel");
+                                            d->accept();
+                                        }
+                                    }
+                            });
+                            pin->click();
+                        }
+                        auto *watch = w.findChild<QTableWidget *>("signalWatchTable");
+                        check(watch && watch->rowCount() == 1, "Native pin signal watch");
+                        rd::RawEvent watchEvent;
+                        watchEvent.channel = "CAN0";
+                        watchEvent.can.id = 0x321;
+                        watchEvent.can.fd = true;
+                        watchEvent.can.data = QByteArray::fromHex("3C0103E80000000000000000");
+                        watchEvent.data = watchEvent.can.data;
+                        h->injectMock(watchEvent);
+                        // The view updates on a coalesced timer. Wait for the
+                        // specific engineering value rather than assume a
+                        // fixed GUI scheduling interval under CPU contention.
+                        auto hasExpectedValue = [&] {
+                            return watch && watch->item(0, 1) &&
+                                   watch->item(0, 1)->text() == QStringLiteral("30 %");
+                        };
+                        for (int attempt = 0; attempt < 12 && !hasExpectedValue(); ++attempt)
+                            wait(80);
+                        check(hasExpectedValue(),
+                              "Native Signal Watch updates engineering value from raw frame");
+                    }
+                    auto *scope = w.findChild<rd::SignalScope *>();
+                    check(scope && scope->seriesCount() == 1 && scope->retainedSampleCount() > 0,
+                          "Watch automatically creates native plotted RX series");
+                    if (scope) {
+                        const auto count = scope->retainedSampleCount();
+                        for (int i = 0; i < 3; ++i) {
+                            rd::RawEvent sample;
+                            sample.channel = "CAN0";
+                            sample.can.id = 0x321;
+                            sample.can.fd = true;
+                            sample.can.data = QByteArray::fromHex("3C0103E80000000000000000");
+                            sample.data = sample.can.data;
+                            h->injectMock(sample);
+                        }
+                        wait(100);
+                        const auto last = h->snapshot().last();
+                        check(scope->retainedSampleCount() >= count + 3,
+                              "Scope consumes every accepted signal sample in a batch");
+                        w.showScope();
+                        check(scope->isVisible() && !w.findChild<QDockWidget *>("logDock")->isVisible(),
+                              "Scope focus provides full central workspace");
+                        check(scope->selectNearest(last.monoNs, "CAN0", "DemoLevel") == last.seq,
+                              "Scope cursor maps to exact raw event");
+                        w.showTrace();
+                        check(w.findChild<QDockWidget *>("logDock")->isVisible(),
+                              "Returning to trace restores terminal dock layout");
+                        w.showDbcBrowser();
+                        auto *dict = w.findChild<rd::DbcBrowser *>();
+                        check(dict && dict->isVisible() &&
+                                  w.findChild<QTableView *>("dbcMessages")->model()->rowCount() > 0,
+                              "DBC dictionary shows channel-specific mapping");
+                        w.showTrace();
+                    }
+                    auto *logDock = w.findChild<QDockWidget *>("logDock");
+                    auto *logPanel = logDock ? qobject_cast<rd::TerminalPanel *>(logDock->widget()) : nullptr;
+                    auto *logList = logPanel ? logPanel->findChild<QListWidget *>("terminalLines") : nullptr;
+                    bool fragmentLinked = false;
+                    if (logList && logPanel)
+                        for (int i = 0; i < logList->count(); ++i) {
+                            auto *item = logList->item(i);
+                            if (item->text().contains("cycle overrun")) {
+                                const auto refs = item->data(Qt::UserRole + 1).toList();
+                                if (refs.size() >= 2) {
+                                    logPanel->selectSeq(refs.first().toULongLong());
+                                    fragmentLinked = logList->currentItem() == item;
+                                }
+                                break;
+                            }
+                        }
+                    check(fragmentLinked, "Reassembled CAN Log line linked to original fragment sequences");
+                    // Rebuild a just-created view while its raw event is still pending in the hub.
+                    if (logPanel && logList) {
+                        rd::RawEvent pending;
+                        pending.channel = "CAN0";
+                        pending.can.id = 0x100;
+                        pending.can.data = QByteArray("DEDUP\r\n");
+                        pending.data = pending.can.data;
+                        h->injectMock(pending);
+                        logPanel->applyConfig(logPanel->config());
+                        w.trace()->setFrozen(true);
+                        w.trace()->setFrozen(false);
+                        auto *table = w.trace()->findChild<QTableView *>("traceTable");
+                        const int rows = table && table->model() ? table->model()->rowCount() : -1;
+                        QEventLoop wait;
+                        QTimer::singleShot(90, &wait, &QEventLoop::quit);
+                        wait.exec();
+                        int count = 0;
+                        for (int i = 0; i < logList->count(); ++i)
+                            if (logList->item(i)->text().contains("DEDUP"))
+                                ++count;
+                        check(count == 1 && rows >= 0 && table->model()->rowCount() == rows,
+                              "Pending events not duplicated after rebuilding independent views");
+                    }
+                    rd::CanPacket p;
+                    p.id = 0x321;
+                    p.fd = true;
+                    p.data = QByteArray::fromHex("320103e80000000000000000");
+                    QString err;
+                    h->setTxArmed(false);
+                    check(!h->enqueueCan("CAN0", p, &err), "TX denied while locked");
+                    h->startMock();
+                    h->setTxArmed(true);
+                    check(h->enqueueCan("CAN0", p, &err), "Explicitly allowed mock TX enqueue");
+                    w.showTx();
+                    QCoreApplication::processEvents();
+                    auto *jobs = w.findChild<QTableWidget *>("txJobs");
+                    check(jobs && jobs->rowCount() >= 2, "Native TX task table");
+                    if (jobs && jobs->rowCount() >= 2) {
+                        auto *cell = jobs->cellWidget(1, 7);
+                        auto *start = cell ? cell->findChild<QPushButton *>("txStartJob") : nullptr;
+                        if (start && start->isEnabled()) {
+                            // This confirmation is deliberately accepted only by the synthetic smoke harness.
+                            QTimer::singleShot(60, [] {
+                                for (auto *q : QApplication::topLevelWidgets())
+                                    if (auto *b = qobject_cast<QMessageBox *>(q)) {
+                                        if (auto *yes = b->button(QMessageBox::Yes))
+                                            yes->click();
+                                    }
+                            });
+                            start->click();
+                            QEventLoop run;
+                            QTimer::singleShot(380, &run, &QEventLoop::quit);
+                            run.exec();
+                            const auto n = jobs->item(1, 5)
+                                               ? jobs->item(1, 5)->text().section('/', 0, 0).trimmed().toInt()
+                                               : 0;
+                            qInfo() << "Periodic GUI queued frames:" << n
+                                    << ", status:" << jobs->item(1, 6)->text();
+                            check(n >= 2, "Native periodic task enqueues repeatedly");
+                            w.txPanel()->stopAll();
+                            const auto before = h->snapshot();
+                            QEventLoop stop;
+                            QTimer::singleShot(250, &stop, &QEventLoop::quit);
+                            stop.exec();
+                            const auto after = h->snapshot();
+                            int txBefore = 0, txAfter = 0;
+                            for (const auto &e : before)
+                                if (e.tx)
+                                    ++txBefore;
+                            for (const auto &e : after)
+                                if (e.tx)
+                                    ++txAfter;
+                            check(txBefore == txAfter && !h->txArmed(),
+                                  "Global TX stop cancels periodic scheduling");
+                        } else
+                            check(false, "Native periodic start control enabled when authorized");
+                    }
+                    w.showTrace();
+                    h->stopAllTx();
+                    h->setTxArmed(false);
+                    h->stopMock();
+                    w.addLogWindow();
+                    w.addConsoleWindow();
+                    check(w.findChildren<QDockWidget *>().size() >= 9,
+                          "Multiple independent terminal windows");
+                    if (auto *custom = w.findChild<QDockWidget *>("logDock2"))
+                        custom->setWindowTitle("Synthetic named log");
+                    QTemporaryDir tmp;
+                    check(tmp.isValid(), "Test temporary directory");
+                    const QString rec = tmp.filePath("demo.jsonl"), project = tmp.filePath("demo.rdp");
+                    if (auto *rate = w.findChild<QSpinBox *>("mockRateControl"))
+                        rate->setValue(1200);
+                    if (auto *apply = w.findChild<QPushButton *>("applyMockRate"))
+                        apply->click();
+                    check(h->mockRate() == 1200, "Native mock health rate control");
+                    h->startMock();
+                    check(w.startRecordingAt(rec, &err), "Raw recording starts through session workflow");
+                    rd::RawEvent e;
+                    e.channel = "CAN0";
+                    e.can.id = 0x100;
+                    e.can.data = QByteArray("DEMO\r\n");
+                    e.data = e.can.data;
+                    h->injectMock(e);
+                    auto *armTrigger = w.findChild<QPushButton *>("faultTriggerArm");
+                    auto *hitTable = w.findChild<QTableWidget *>("faultHitsTable");
+                    if (armTrigger)
+                        armTrigger->click();
+                    rd::RawEvent warn;
+                    warn.channel = "CAN0";
+                    warn.can.id = 0x100;
+                    warn.can.fd = true;
+                    warn.can.data = "[WARN]!\r";
+                    warn.data = warn.can.data;
+                    h->injectMock(warn);
+                    warn.can.data = "\n";
+                    warn.data = warn.can.data;
+                    h->injectMock(warn);
+                    wait(100);
+                    check(hitTable && hitTable->rowCount() == 1,
+                          "Passive trigger matches complete RX Log text, deduplicates overlapping windows");
+                    const auto acceptedStart = h->health().accepted;
+                    QElapsedTimer sample;
+                    sample.start();
+                    qint64 lastMs = 0;
+                    QVector<qint64> delays;
+                    QTimer probe;
+                    probe.setInterval(20);
+                    QObject::connect(&probe, &QTimer::timeout, &w, [&] {
+                        auto n = sample.elapsed();
+                        delays.append(n - lastMs);
+                        lastMs = n;
+                    });
+                    probe.start();
+                    wait(1000);
+                    probe.stop();
+                    const auto acceptedDelta = h->health().accepted - acceptedStart;
+                    std::sort(delays.begin(), delays.end());
+                    qInfo() << "Full GUI Mock rate target" << h->mockRate() << ", accepted delta"
+                            << acceptedDelta << ", probe ticks" << delays.size()
+                            << ", approximate p95 timer ms"
+                            << (delays.isEmpty()
+                                    ? 0
+                                    : delays.at(qMin(int(delays.size() - 1), int(delays.size() * 0.95))));
+                    check(acceptedDelta > 300 && delays.size() >= 10,
+                          "Native GUI remains responsive during synthetic load");
+                    h->stopMock();
+                    w.stopRecording();
+                    check(QFileInfo(rec).size() > 0, "Raw recording file populated");
+                    check(w.openReplayAt(rec, &err) && h->replayMode() && h->replayDurationNs() > 0,
+                          "Replay file opened with duration through session workflow");
+                    check(!h->replayConfig().value("workspace").toString().isEmpty(),
+                          "Replay restores recorded workspace metadata without activation");
+                    w.showSessions();
+                    auto *sessionView = w.findChild<QTableView *>("sessionTable");
+                    check(sessionView && sessionView->isVisible() && sessionView->model()->rowCount() >= 1,
+                          "Session center lists verified recording");
+                    w.showTrace();
+                    check(armTrigger && armTrigger->text().contains(QStringLiteral("开启")),
+                          "Replay automatically disarms passive text rules");
+                    h->setTxArmed(true);
+                    check(!h->txArmed() && !h->enqueueCan("CAN0", p, &err), "Replay denies TX");
+                    auto *play = w.findChild<QPushButton *>("replayPlayPause");
+                    auto *scrub = w.findChild<QSlider *>("replayPosition");
+                    check(play && scrub && play->isVisible(), "Native replay transport visible");
+                    if (play && scrub) {
+                        scrub->setValue(1800);
+                        scrub->setValue(6900);
+                        scrub->setValue(3000);
+                        const auto sought = [&] {
+                            return h->replayPositionNs() >= h->replayDurationNs() * 29 / 100 &&
+                                   h->replayPositionNs() <= h->replayDurationNs() * 31 / 100;
+                        };
+                        QElapsedTimer seekWait;
+                        seekWait.start();
+                        while (!sought() && seekWait.elapsed() < 3500)
+                            wait(30);
+                        check(sought() && play->isEnabled() && !h->txArmed(),
+                              "Native replay slider coalesces rapid requests and seeks latest relative time");
+                        play->click();
+                        wait(160);
+                        if (h->replayPlaying())
+                            play->click();
+                        check(!h->replayPlaying() && h->replayPositionNs() > h->replayDurationNs() * 3 / 10,
+                              "Native replay play/pause advances time");
+                    }
+                    check(h->exportCsv(tmp.filePath("demo.csv"), &err) &&
+                              QFileInfo(tmp.filePath("demo.csv")).size() > 0,
+                          "Replay exports CSV without TX");
+                    const auto playback = h->snapshot();
+                    check(!playback.isEmpty() &&
+                              h->exportWindow(tmp.filePath("fault.jsonl"), playback.first().monoNs,
+                                              5000000000LL, 3000000000LL, &err) &&
+                              QFileInfo(tmp.filePath("fault.jsonl")).size() > 0,
+                          "Fault window exports raw replay data");
+                    h->leaveReplay();
+                    check(!h->replayMode(), "Leave replay");
+                    w.trace()->setChannelFilter("CAN1");
+                    w.trace()->showAggregate(true);
+                    check(w.saveProject(project, &err), "Project layout and filters saved");
+                    w.trace()->setChannelFilter("CAN0");
+                    w.trace()->showAggregate(false);
+                    check(w.openProject(project, &err), "Project layout loaded, no implicit TX");
+                    check(w.namedWorkspaces().contains("Bench measurement"),
+                          "Project v4 restores named layouts");
+                    check(w.trace()->config().value("channel").toString() == "CAN1" &&
+                              w.trace()->config().value("aggregate").toBool() && !h->txArmed(),
+                          "Project filter restored, authorization not restored");
+                    auto *savedWatch = w.findChild<QTableWidget *>("signalWatchTable");
+                    check(savedWatch && savedWatch->rowCount() == 1, "Project restores signal watch");
+                    const auto *custom = w.findChild<QDockWidget *>("logDock2");
+                    check(custom && custom->windowTitle() == "Synthetic named log",
+                          "Project restores custom panel title");
+                }
+                qInfo().noquote() << (ok ? "RADARDESK SMOKE PASS" : "RADARDESK SMOKE FAIL");
+                w.close();
+                app.exit(ok ? 0 : 1);
+            });
+    }
+    return app.exec();
+}

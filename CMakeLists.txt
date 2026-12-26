@@ -1,0 +1,141 @@
+cmake_minimum_required(VERSION 3.21)
+project(RadarDesk VERSION 0.8.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets)
+find_package(Threads REQUIRED)
+option(RADARDESK_ENABLE_SERIALPORT "Build optional explicit RX/TX Qt SerialPort adapter" ON)
+if(RADARDESK_ENABLE_SERIALPORT)
+    find_package(Qt6 QUIET COMPONENTS SerialPort)
+endif()
+
+if(MSVC)
+    add_compile_options(/utf-8 /W4)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+add_library(radardesk_core STATIC core/engine.cpp core/engine.h dbc/dbc.cpp dbc/dbc.h
+            core/fault_trigger.cpp core/fault_trigger.h core/session_catalog.cpp core/session_catalog.h core/demo_story.cpp core/demo_story.h)
+target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
+add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h
+            ui/signal_scope.cpp ui/signal_scope.h ui/dbc_browser.cpp ui/dbc_browser.h
+            ui/session_manager.cpp ui/session_manager.h ui/fault_trigger_panel.cpp ui/fault_trigger_panel.h
+            ui/channel_stats.cpp ui/channel_stats.h ui/theme.cpp ui/theme.h ui/demo_story_panel.cpp ui/demo_story_panel.h)
+target_link_libraries(radardesk_ui PUBLIC radardesk_core Qt6::Widgets)
+
+# Optional ZLG 200U adapter: default listen-only; active bench separately authorized. The vendor package is NOT bundled,
+# not downloaded at configure time, and no vendor import library is linked.
+option(RADARDESK_ENABLE_ZLG_RX "Compile verified official ZLG Win64 adapter (legacy option name; default listen-only)" OFF)
+set(RADARDESK_ZLG_SDK_ROOT "" CACHE PATH "User-provided official CAN_lib.zip extracted zlgcan_x64 directory")
+add_library(radardesk_can_rx STATIC drivers/can_rx_backend.h drivers/zlg_adapter.cpp
+    drivers/zlg_rx_policy.cpp drivers/zlg_rx_policy.h
+    drivers/can_rx_controller.cpp drivers/can_rx_controller.h
+    drivers/can_device_panel.cpp drivers/can_device_panel.h)
+target_link_libraries(radardesk_can_rx PUBLIC radardesk_ui Qt6::Widgets)
+if(RADARDESK_ENABLE_ZLG_RX)
+    if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "ZLG adapter requires a Windows x64 Qt build; Linux and x86 use explicit unavailable backend.")
+    endif()
+    if(NOT RADARDESK_ZLG_SDK_ROOT)
+        message(FATAL_ERROR "Set RADARDESK_ZLG_SDK_ROOT to the official extracted zlgcan_x64 directory.")
+    endif()
+    set(_zlg_files zlgcan.h canframe.h config.h typedef.h zlgcan.dll)
+    set(_zlg_hashes
+        f6c5a4cbc392c081660a1156f0e7d56025a3affbc3400e284bf2d053f0aca609
+        69d2eabaa0f5a9f01f59e5f3d5e104d3bcb629113b1162ffbc3dfcd8cdbee8b2
+        c54a2de183d47ee2511691f3c412ece7be4637d37ca3a717c52ff86995bb0b8e
+        c9e63b6ed634815eb1dae365d3b9c0a1d1d154ff4f2447a519ade7eab44472ac
+        ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c)
+    foreach(_i RANGE 0 4)
+        list(GET _zlg_files ${_i} _file)
+        list(GET _zlg_hashes ${_i} _expected)
+        if(NOT EXISTS "${RADARDESK_ZLG_SDK_ROOT}/${_file}")
+            message(FATAL_ERROR "Missing official SDK file ${_file}")
+        endif()
+        file(SHA256 "${RADARDESK_ZLG_SDK_ROOT}/${_file}" _actual)
+        if(NOT _actual STREQUAL _expected)
+            message(FATAL_ERROR "Official SDK hash mismatch: ${_file}. This preview validates only the verified 2025-08-06 x64 SDK; do not substitute a guessed ABI.")
+        endif()
+    endforeach()
+    target_sources(radardesk_can_rx PRIVATE drivers/zlg_win.cpp)
+    target_include_directories(radardesk_can_rx PRIVATE "${RADARDESK_ZLG_SDK_ROOT}")
+    target_compile_definitions(radardesk_can_rx PRIVATE RADARDESK_HAVE_ZLG_RX=1 WIN32 NOMINMAX WIN32_LEAN_AND_MEAN)
+    message(STATUS "RadarDesk: ZLG Win64 official SDK header fingerprints verified (default listen-only) (physical hardware not certified)")
+else()
+    message(STATUS "RadarDesk: ZLG SDK adapter disabled; real CAN connection unavailable (file-only probe remains available)")
+endif()
+
+add_executable(RadarDesk WIN32 app/main.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/mainwindow.h)
+target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
+target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${PROJECT_VERSION}")
+
+if(RADARDESK_ENABLE_SERIALPORT AND TARGET Qt6::SerialPort)
+    message(STATUS "RadarDesk: optional explicit RX/TX Qt SerialPort enabled")
+    add_library(radardesk_serial STATIC drivers/serial_receiver.cpp drivers/serial_receiver.h
+                                       drivers/serial_panel.cpp drivers/serial_panel.h)
+    target_link_libraries(radardesk_serial PUBLIC radardesk_core Qt6::SerialPort Qt6::Widgets)
+    target_link_libraries(RadarDesk PRIVATE radardesk_serial)
+    target_compile_definitions(RadarDesk PRIVATE RADARDESK_HAVE_SERIALPORT=1)
+else()
+    message(STATUS "RadarDesk: Qt SerialPort not available/disabled; Mock UART remains usable")
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive external_can capture_contract)
+        add_executable(${test}_tests tests/${test}_test.cpp)
+        target_link_libraries(${test}_tests PRIVATE radardesk_core)
+        add_test(NAME ${test}_tests COMMAND ${test}_tests)
+        set_tests_properties(${test}_tests PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 40)
+    endforeach()
+
+    set_tests_properties(replay_archive_tests capture_contract_tests PROPERTIES TIMEOUT 180)
+
+    foreach(test IN ITEMS ui_panel tx_panel signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link)
+        add_executable(${test}_tests tests/${test}_test.cpp)
+        target_link_libraries(${test}_tests PRIVATE radardesk_ui)
+        add_test(NAME ${test}_tests COMMAND ${test}_tests)
+        set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+    endforeach()
+
+    foreach(test IN ITEMS zlg_adapter can_rx_controller can_device_panel)
+        add_executable(${test}_tests tests/${test}_test.cpp)
+        target_link_libraries(${test}_tests PRIVATE radardesk_can_rx)
+        add_test(NAME ${test}_tests COMMAND ${test}_tests)
+        set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 40)
+    endforeach()
+    if(TARGET radardesk_serial AND UNIX AND NOT APPLE)
+        add_executable(serial_tests tests/serial_test.cpp)
+        target_link_libraries(serial_tests PRIVATE radardesk_serial util)
+        add_test(NAME serial_tests COMMAND serial_tests)
+        set_tests_properties(serial_tests PROPERTIES TIMEOUT 15)
+    endif()
+
+    add_test(NAME gui_smoke COMMAND RadarDesk --smoke)
+    add_test(NAME acceptance_gui_smoke COMMAND RadarDesk --acceptance-smoke --window-size 1366x768)
+    add_test(NAME settings_gui_smoke COMMAND RadarDesk --settings-smoke --window-size 1366x768)
+    add_test(NAME bookmark_gui_smoke COMMAND RadarDesk --bookmark-smoke --window-size 1366x768)
+    add_test(NAME can_device_gui_smoke COMMAND RadarDesk --can-device-smoke --window-size 1366x768)
+    set_tests_properties(gui_smoke acceptance_gui_smoke settings_gui_smoke bookmark_gui_smoke can_device_gui_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+endif()
+# Opt-in sustained native workload. Never runs by default or on physical CAN.
+option(RADARDESK_BUILD_STRESS_TEST "Build opt-in synthetic native GUI stress test" OFF)
+if(RADARDESK_BUILD_STRESS_TEST AND UNIX AND NOT APPLE)
+    add_executable(radardesk_burn_in tests/burn_in.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/mainwindow.h)
+    target_link_libraries(radardesk_burn_in PRIVATE radardesk_ui radardesk_can_rx)
+    target_compile_definitions(radardesk_burn_in PRIVATE RADARDESK_VERSION="${PROJECT_VERSION}")
+    if(TARGET radardesk_serial)
+        target_link_libraries(radardesk_burn_in PRIVATE radardesk_serial)
+        target_compile_definitions(radardesk_burn_in PRIVATE RADARDESK_HAVE_SERIALPORT=1)
+    endif()
+endif()
+install(TARGETS RadarDesk RUNTIME DESTINATION bin)
+install(DIRECTORY examples/ DESTINATION examples)
+install(FILES README.md README_zh.md LICENSE THIRD_PARTY_NOTICES.md RELEASE_NOTES.md DESTINATION share/RadarDesk)

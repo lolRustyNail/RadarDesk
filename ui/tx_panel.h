@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <QWidget>
+#include <QVector>
+#include <QMap>
+#include <QJsonObject>
+#include "core/engine.h"
+#include "dbc/dbc.h"
+
+class QComboBox;
+class QLineEdit;
+class QCheckBox;
+class QSpinBox;
+class QTableWidget;
+class QStackedWidget;
+class QLabel;
+class QPushButton;
+class QTimer;
+class QEvent;
+
+namespace rd {
+class TxPanel : public QWidget {
+    Q_OBJECT
+  public:
+    explicit TxPanel(EventHub *hub, QWidget *parent = nullptr);
+    ~TxPanel() override;
+    void stopAll();
+    void refreshTheme();
+    bool loadDbc(const QString &path, QString *error = nullptr);
+    bool loadDbc(const QString &channel, const QString &path, QString *error = nullptr);
+    const DbcDatabase &database() const {
+        return databases_[0];
+    }
+    const DbcDatabase &database(const QString &channel) const {
+        return databases_[channel == QStringLiteral("CAN1") ? 1 : 0];
+    }
+    QString dbcPath() const {
+        return paths_[0];
+    }
+    QString dbcPath(const QString &channel) const {
+        return paths_[channel == QStringLiteral("CAN1") ? 1 : 0];
+    }
+    const DbcDatabase *databaseForChannel(const QString &channel) const {
+        if (channel != QStringLiteral("CAN0") && channel != QStringLiteral("CAN1"))
+            return nullptr;
+        const auto &db = database(channel);
+        return db.messages().isEmpty() ? nullptr : &db;
+    }
+    QString dbcPathForChannel(const QString &channel) const {
+        if (channel != QStringLiteral("CAN0") && channel != QStringLiteral("CAN1"))
+            return {};
+        return dbcPath(channel);
+    }
+    // Prefill a fresh editor draft only; values are physical DBC values.
+    // Does not save, overwrite a task, authorize, schedule or send.
+    bool prepareDbcDraft(const QString &channel, quint32 id, bool extended, bool fd, bool brs,
+                         const QMap<QString, double> &values, const QString &name = QString(),
+                         QString *error = nullptr, CanPacket *outPacket = nullptr);
+    QJsonObject config() const;
+    void applyConfig(const QJsonObject &);
+  signals:
+    void dbcChanged(const QString &path);
+    void dbcMappingChanged(const QString &channel, const QString &path);
+
+  protected:
+    void changeEvent(QEvent *event) override;
+
+  private:
+    struct Job {
+        quint64 key = 0;
+        QString channel;
+        QString name;
+        CanPacket packet;
+        bool periodic = false, sequence = false, dbcDraft = false;
+        QByteArray dbcRevision;
+        bool dbcSnapshotValid = false;
+        int offset = 0;
+        int interval = 100;
+        quint64 queued = 0, published = 0;
+        QString status = QStringLiteral("待命");
+        QTimer *timer = nullptr;
+    };
+    bool readDraft(CanPacket &packet, QString &channel, QString &name, QString &error) const;
+    void setMode();
+    void refreshMessages();
+    void rebuildSignalEditors();
+    void refreshPreview();
+    void refreshGate();
+    void refreshJobs();
+    void stopJob(quint64 key);
+    void startJob(quint64 key);
+    void queueJob(quint64 key);
+    void removeJob(quint64 key);
+    void addJob();
+    void editJob(quint64 key);
+    void copyJob(quint64 key);
+    void runSequence();
+    void cancelSequence();
+    void clearEditing();
+    quint64 selectedKey() const;
+    void refreshSelection();
+    void refreshSummary();
+    bool conflicts(const QString &, const CanPacket &, quint64 ignore = 0) const;
+    bool active(const Job &) const;
+    bool dbcReady(const Job &) const;
+    bool checkDbcSnapshot(const Job &) const;
+    int currentDbIndex() const;
+    void refreshMuxEditors();
+    bool fieldValue(const QString &, double &) const;
+    Job *findJob(quint64 key);
+    void cancelTimers();
+    EventHub *hub_;
+    bool themeReady_ = false, refreshingTheme_ = false;
+    DbcDatabase databases_[2];
+    QString labels_[2], paths_[2];
+    quint64 nextKey_ = 1, editingKey_ = 0;
+    QVector<Job> jobs_;
+    QComboBox *mode_, *channel_, *frame_, *idFormat_, *message_, *trigger_;
+    QLineEdit *id_, *rawHex_, *name_;
+    QCheckBox *brs_;
+    QSpinBox *interval_, *offset_;
+    QStackedWidget *page_;
+    QTableWidget *signalTable_, *jobsTable_;
+    QLabel *gate_, *validation_, *preview_, *dbInfo_, *notice_, *summary_, *selection_;
+    QPushButton *arm_, *add_, *single_, *stop_, *sequenceRun_, *sequenceStop_, *cancelEdit_;
+    QPushButton *selectedStart_, *selectedStop_, *selectedEdit_, *selectedCopy_, *selectedDelete_;
+    QMap<QString, QWidget *> signalEditors_;
+};
+} // namespace rd

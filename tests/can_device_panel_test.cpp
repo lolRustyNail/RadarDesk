@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MIT
+#include "drivers/can_device_panel.h"
+#include "core/engine.h"
+#include "ui/theme.h"
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDebug>
+#include <QDir>
+#include <QFont>
+#include <QPixmap>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTemporaryDir>
+namespace {
+int failures=0;
+void check(bool ok,const char *name){if(ok)qInfo()<<"PASS"<<name;else{qCritical()<<"FAIL"<<name;++failures;}}
+}
+int main(int argc,char **argv){
+    QApplication app(argc,argv);rd::theme::apply(app);
+    rd::EventHub hub;
+    rd::drivers::CanDevicePanel panel(&hub);panel.resize(375,700);panel.show();app.processEvents();
+    auto *path=panel.findChild<QLineEdit*>("canSdkPath");
+    auto *probe=panel.findChild<QPushButton*>("canSdkProbe");
+    auto *start=panel.findChild<QPushButton*>("canStart");
+    auto *stop=panel.findChild<QPushButton*>("canStop");
+    auto *status=panel.findChild<QLabel*>("canSdkStatus");
+    auto *build=panel.findChild<QLabel*>("canBuildStatus");
+    auto *c0=panel.findChild<QCheckBox*>("canChannel0Enabled"),*c1=panel.findChild<QCheckBox*>("canChannel1Enabled");
+    auto *t0=panel.findChild<QComboBox*>("canTermination0"),*t1=panel.findChild<QComboBox*>("canTermination1");
+    auto *a0=panel.findChild<QComboBox*>("canArb0"),*d0=panel.findChild<QComboBox*>("canData0");
+    auto *a1=panel.findChild<QComboBox*>("canArb1"),*d1=panel.findChild<QComboBox*>("canData1");
+    auto *index=panel.findChild<QSpinBox*>("canDeviceIndex");
+    auto *mode=panel.findChild<QComboBox*>("canBusMode");
+    auto *arm=panel.findChild<QPushButton*>("canPhysicalArm");
+    auto *disarm=panel.findChild<QPushButton*>("canPhysicalDisarm");
+    auto *armStatus=panel.findChild<QLabel*>("canPhysicalArmStatus");
+    auto *modeWarning=panel.findChild<QLabel*>("canModeWarning");
+    auto *counters=panel.findChild<QLabel*>("canCounters");
+    check(path&&probe&&start&&stop&&status&&build&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&arm&&disarm&&armStatus&&modeWarning&&counters,"native CAN device controls");
+    if(failures)return 1;
+    check(!panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive(),"starts disconnected, no physical access");
+    check(!start->isEnabled()&&!stop->isEnabled()&&!probe->isEnabled(),"initial no connection or probe");
+    check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed()&&!panel.isActiveBench(),"default Listen-only and physical TX locked");
+    check(!arm->isEnabled()&&!disarm->isEnabled()&&armStatus->text().contains(QStringLiteral("锁定")),"disconnected arm controls fail closed");
+    check(counters->text().contains(QStringLiteral("SDK 接受不等于"))&&counters->text().contains(QStringLiteral("ACK")),"SDK accepted is never labeled wire/ACK delivery");
+    mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
+    app.processEvents();
+    check(modeWarning->text().contains(QStringLiteral("ACK"))&&!start->isEnabled()&&!panel.physicalTxArmed(),"choosing active mode warns electrical participation but does not connect or arm");
+    check(modeWarning->hasHeightForWidth()&&modeWarning->height()>=modeWarning->heightForWidth(modeWarning->width()),"active warning wraps without clipping");
+    check(!panel.requestPhysicalArm()&&!panel.physicalTxArmed()&&!hub.txArmed(),"explicit physical arm refuses disconnected mode");
+    if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);check(panel.grab().save(dir+"/can_active_selection_light.png"),"actual unconnected active-mode panel image");}
+    panel.resetSafetyState();
+    check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed(),"restore safety resets active selection and arm");
+    panel.disarmPhysicalTx();check(!panel.physicalTxArmed()&&!hub.txArmed(),"disarm is safe while disconnected");
+    check(c0->isChecked()&&!c1->isChecked()&&a0->isEnabled()&&!a1->isEnabled(),"independent physical channel defaults");
+    check(t0->currentData().toInt()==int(rd::drivers::RxTermination::Preserve)&&t1->currentData().toInt()==int(rd::drivers::RxTermination::Preserve),"both termination defaults preserve");
+    check(index->minimum()==0&&index->maximum()==31,"explicit device index bound");
+    check(a0->findData(50000)>=0&&a0->findData(800000)>=0&&a0->findData(10000000)<0&&d0->findData(5000000)>=0&&d0->findData(8000000)<0,"documented exact bitrate options");
+    c1->setChecked(true);c0->setChecked(false);check(!a0->isEnabled()&&a1->isEnabled()&&d1->isEnabled(),"channels independently enabled");
+    c0->setChecked(true);a1->setCurrentIndex(a1->findData(250000));check(a0->currentData().toUInt()==500000&&a1->currentData().toUInt()==250000,"independent bitrate configuration");
+    path->setText(QStringLiteral("zlgcan.dll"));check(probe->isEnabled()&&!start->isEnabled(),"relative path allows only file check");
+    probe->click();check(status->text().contains(QStringLiteral("绝对路径"))&&status->property("rdState")=="danger","relative path rejected without loading");
+    QTemporaryDir tmp;check(tmp.isValid(),"temporary synthetic file directory");
+    const QString synthetic=tmp.filePath("zlgcan.dll");
+    QFile f(synthetic);if(!f.open(QIODevice::WriteOnly))return 1;f.write("not a vendor DLL");f.close();
+    path->setText(synthetic);probe->click();app.processEvents();
+    check(status->text().contains(QStringLiteral("未通过"))&&status->text().contains(QStringLiteral("DLL SHA-256"))&&status->property("rdState")=="danger","invalid file probe shows fingerprint and failure");
+    check(!start->isEnabled()&&!panel.isBusy()&&!hub.externalCanActive(),"rejected file never activates hardware");
+    path->setText(tmp.filePath("other.dll"));check(status->text().contains(QStringLiteral("重新执行")),"path change invalidates previous file check");
+    hub.startMock();app.processEvents();check(!start->isEnabled()&&!panel.isBusy(),"mock does not open physical CAN");hub.stopMock();
+#if !defined(Q_OS_WIN) || !defined(Q_PROCESSOR_X86_64)
+    check(build->text().contains(QStringLiteral("不能打开真实 CAN"))&&!start->isEnabled(),"Linux/non-Win64 build clearly unavailable while probe remains usable");
+#endif
+    panel.requestStop();check(!panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive(),"stop while disconnected is safe");
+    rd::theme::setAppearance(app,rd::theme::Appearance::Dark);app.processEvents();check(panel.width()>=350&&panel.width()<=400,"compact dark pane width remains bounded");
+    check(!panel.findChild<QPushButton*>("canSend"),"no direct CAN TX action exposed");
+    mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
+    panel.requestStop();check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly),"stop restores passive mode even when no device connected");
+    path->clear();QFont large=app.font();large.setPointSizeF(12);app.setFont(large);panel.resize(365,610);app.processEvents();
+    auto fits=[&panel](QWidget *w){const QPoint p=w->mapTo(&panel,QPoint(0,0));return w->isVisible()&&p.x()>=0&&p.y()>=0&&p.x()+w->width()<=panel.width()&&p.y()+w->height()<=panel.height();};
+    check(panel.height()<=610&&panel.width()<=430&&fits(start)&&fits(stop)&&fits(arm)&&fits(disarm),"large-font compact 610-height pane keeps connection and arm/stop controls visible");
+    if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);check(panel.grab().save(dir+"/can_passive_compact_dark.png"),"actual compact dark panel image");}
+    return failures?1:0;
+}

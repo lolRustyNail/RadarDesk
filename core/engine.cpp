@@ -1,0 +1,2156 @@
+// SPDX-License-Identifier: MIT
+#include "engine.h"
+#include <QDateTime>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QRegularExpression>
+#include <QtGlobal>
+#include <limits>
+#include <QCryptographicHash>
+#include <QTextStream>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <cmath>
+#include <algorithm>
+
+namespace rd {
+namespace {
+constexpr int PendingLimit = 4096;
+constexpr int TxLimit = 1024;
+constexpr int HistoryLimit = 25000;
+constexpr int IngressLimit = 8192;
+constexpr int RecordLimit = 16384;
+constexpr qint64 IngressByteLimit = 8 * 1024 * 1024;
+constexpr qint64 PendingByteLimit = 4 * 1024 * 1024;
+constexpr qint64 HistoryByteLimit = 24 * 1024 * 1024;
+constexpr qint64 RecordByteLimit = 16 * 1024 * 1024;
+qint64 eventBytes(const RawEvent &e) {
+    return 256 + e.data.size() + (e.can.data == e.data ? 0 : e.can.data.size()) +
+           2LL * (e.sourceKey.size() + e.channel.size() + e.note.size());
+}
+qint64 elapsedNs(const std::chrono::steady_clock::time_point &origin) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - origin)
+        .count();
+}
+constexpr int BatchLimit = 256;
+constexpr int MaxTraceLine = 1024 * 1024;
+constexpr int MaxConfigBytes = 64 * 1024;
+constexpr int MaxSerialChunk = 64 * 1024;
+// Session-relative host monotonic times are bounded to ten years so imported
+// timestamps cannot overflow timeline padding, replay increments, or UI conversions.
+constexpr qint64 MaxHostTimeNs = 10LL * 366 * 24 * 60 * 60 * 1000000000;
+bool fail(QString *e, const QString &s) {
+    if (e)
+        *e = s;
+    return false;
+}
+bool localTracePath(const QString &path) {
+    QString normalized = path;
+    normalized.replace('\\', '/');
+    return !normalized.isEmpty() && !normalized.startsWith("//") && !normalized.startsWith(":/") &&
+           !normalized.contains("://") && !normalized.contains(QChar(0));
+}
+bool validCanChannel(const QString &s) {
+    return s == QStringLiteral("CAN0") || s == QStringLiteral("CAN1");
+}
+QString physicalCanKey(const QString &channel, bool tx = false) {
+    return QStringLiteral("physical/") + channel + (tx ? QStringLiteral("/tx") : QStringLiteral("/rx"));
+}
+bool activeTraceHeader(const QJsonObject &h) {
+    return h["schema"].toInt(-1) == 2 && h["source"].toString() == "mixed" &&
+           h["canMode"].toString() == "physical-active";
+}
+bool physicalTraceHeader(const QJsonObject &h) {
+    return h["schema"].toInt(-1) == 2 && h["source"].toString() == "mixed" &&
+           (h["canMode"].toString() == "physical-rx" || activeTraceHeader(h));
+}
+bool validTraceHeaderMode(const QJsonObject &h, int schema) {
+    const auto source = h["source"].toString(), mode = h["canMode"].toString();
+    return (source == "mock" && (mode.isEmpty() || mode == "mock")) ||
+           (schema == 2 && source == "mixed" && (mode == "mock" || mode == "physical-rx" || mode == "physical-active"));
+}
+bool validEventMode(const RawEvent &e, bool physical, bool active = false) {
+    if (e.sourceKey.startsWith("serialtx/"))
+        return e.serial && e.tx && !e.txOwner && e.epoch && e.sourceKey == "serialtx/" + e.channel;
+    if (!physical)
+        return !e.sourceKey.startsWith("physical/");
+    if (!e.epoch)
+        return false;
+    if (e.serial)
+        return !e.tx && !e.txOwner && e.sourceKey == "serial/" + e.channel;
+    if (e.tx)
+        return active && !e.can.esi && e.deviceTimestampNs == -1 && e.sourceKey == physicalCanKey(e.channel, true);
+    return !e.txOwner && e.sourceKey == physicalCanKey(e.channel);
+}
+// Imported physical sessions cannot disguise mock traffic or regress source
+// sequence/epoch within one observed channel. First retained event may start at
+// any seq; gaps are legitimate and independently reported.
+bool validPhysicalOrder(const RawEvent &e, QHash<QString, QPair<quint64, quint64>> &seen) {
+    if (!seen.contains(e.sourceKey) && seen.size() >= 516)
+        return false;
+    const auto old = seen.value(e.sourceKey);
+    if (e.epoch < old.first || (e.epoch == old.first && e.sourceSeq <= old.second))
+        return false;
+    if (!e.serial && old.first && e.epoch != old.first)
+        return false;
+    seen[e.sourceKey] = qMakePair(e.epoch, e.sourceSeq);
+    return true;
+}
+bool validExternalChannel(const QString &s) {
+    if (s.isEmpty() || s.size() > 128 || s != s.trimmed())
+        return false;
+    for (const QChar c : s)
+        if (c.category() == QChar::Other_Control)
+            return false;
+    return true;
+}
+bool parseUnsignedString(const QJsonValue &v, quint64 *result) {
+    if (!v.isString())
+        return false;
+    const QString s = v.toString();
+    if (s.isEmpty() || s.size() > 20)
+        return false;
+    for (QChar c : s)
+        if (c < QLatin1Char('0') || c > QLatin1Char('9'))
+            return false;
+    bool ok = false;
+    *result = s.toULongLong(&ok);
+    return ok;
+}
+quint64 deltaCounter(quint64 value, quint64 baseline) {
+    return value >= baseline ? value - baseline : 0;
+}
+QByteArray jsonLine(const QJsonObject &obj) {
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
+}
+QJsonObject eventJson(const RawEvent &e) {
+    QJsonObject o;
+    o["type"] = "event";
+    o["seq"] = QString::number(e.seq);
+    o["monoNs"] = QString::number(e.monoNs);
+    o["channel"] = e.channel;
+    o["serial"] = e.serial;
+    o["tx"] = e.tx;
+    o["data64"] = QString::fromLatin1(e.data.toBase64());
+    o["note"] = e.note;
+    o["sourceKey"] = e.sourceKey;
+    o["sourceSeq"] = QString::number(e.sourceSeq);
+    o["deviceTimestampNs"] = QString::number(e.deviceTimestampNs);
+    o["captureMonoNs"] = QString::number(e.captureMonoNs);
+    o["epoch"] = QString::number(e.epoch);
+    o["txOwner"] = QString::number(e.txOwner);
+    if (!e.serial) {
+        o["id"] = static_cast<int>(e.can.id);
+        o["fd"] = e.can.fd;
+        o["extended"] = e.can.extended;
+        o["brs"] = e.can.brs;
+        if (e.can.esi)
+            o["esi"] = true;
+    }
+    return o;
+}
+bool parseEvent(const QJsonObject &o, RawEvent *event, int schema) {
+    const auto stringField = [&](const char *k) { return o.value(QLatin1String(k)).isString(); };
+    const auto boolField = [&](const char *k) { return o.value(QLatin1String(k)).isBool(); };
+    if (o["type"].toString() != "event" || !stringField("seq") || !stringField("monoNs") ||
+        !stringField("channel") || !stringField("data64") || !stringField("note") || !boolField("serial") ||
+        !boolField("tx"))
+        return false;
+    RawEvent e;
+    bool seqOk = false, timeOk = false;
+    e.seq = o["seq"].toString().toULongLong(&seqOk);
+    e.monoNs = o["monoNs"].toString().toLongLong(&timeOk);
+    if (!seqOk || e.seq == 0 || !timeOk || e.monoNs < 0 || e.monoNs > MaxHostTimeNs)
+        return false;
+    e.channel = o["channel"].toString();
+    e.serial = o["serial"].toBool();
+    e.tx = o["tx"].toBool();
+    const QByteArray encoded = o["data64"].toString().toLatin1();
+    e.data = QByteArray::fromBase64(encoded);
+    if (e.data.toBase64() != encoded || e.data.size() > MaxSerialChunk)
+        return false;
+    e.note = o["note"].toString();
+    if (schema == 2) {
+        bool a = false, b = false, c = false, d = false, f = false;
+        if (!stringField("sourceKey") || !stringField("sourceSeq") || !stringField("deviceTimestampNs") ||
+            !stringField("captureMonoNs") || !stringField("epoch") || !stringField("txOwner"))
+            return false;
+        e.sourceKey = o["sourceKey"].toString();
+        e.sourceSeq = o["sourceSeq"].toString().toULongLong(&a);
+        e.deviceTimestampNs = o["deviceTimestampNs"].toString().toLongLong(&b);
+        e.captureMonoNs = o["captureMonoNs"].toString().toLongLong(&c);
+        e.epoch = o["epoch"].toString().toULongLong(&d);
+        e.txOwner = o["txOwner"].toString().toULongLong(&f);
+        if (!a || !b || !c || !d || !f || e.sourceKey.isEmpty() || e.sourceKey.size() > 256 || !e.sourceSeq ||
+            e.captureMonoNs < 0 || e.captureMonoNs > e.monoNs || e.deviceTimestampNs < -1)
+            return false;
+    } else {
+        e.sourceKey = e.channel;
+        e.sourceSeq = e.seq;
+        e.captureMonoNs = e.monoNs;
+    }
+    if (e.serial) {
+        if (e.channel.isEmpty() || e.channel.size() > 128)
+            return false;
+    } else {
+        if (!validCanChannel(e.channel) || !o["id"].isDouble() || !boolField("fd") ||
+            !boolField("extended") || !boolField("brs"))
+            return false;
+        const double id = o["id"].toDouble(-1);
+        if (id < 0 || id > 0x1fffffff || id != static_cast<quint32>(id))
+            return false;
+        e.can.id = static_cast<quint32>(id);
+        e.can.fd = o["fd"].toBool();
+        e.can.extended = o["extended"].toBool();
+        e.can.brs = o["brs"].toBool();
+        e.can.data = e.data;
+        if (o.contains("esi") && !boolField("esi"))
+            return false;
+        e.can.esi = o["esi"].toBool(false);
+        if (!validateCan(e.can))
+            return false;
+    }
+    *event = std::move(e);
+    return true;
+}
+} // namespace
+QString hexBytes(const QByteArray &b) {
+    return QString::fromLatin1(b.toHex(' ').toUpper());
+}
+QString formatId(quint32 id) {
+    return QStringLiteral("0x") +
+           QStringLiteral("%1").arg(id, id <= 0x7ff ? 3 : 8, 16, QLatin1Char('0')).toUpper();
+}
+int dlcForLen(int n) {
+    if (n >= 0 && n <= 8)
+        return n;
+    switch (n) {
+    case 12:
+        return 9;
+    case 16:
+        return 10;
+    case 20:
+        return 11;
+    case 24:
+        return 12;
+    case 32:
+        return 13;
+    case 48:
+        return 14;
+    case 64:
+        return 15;
+    default:
+        return -1;
+    }
+}
+bool validateCan(const CanPacket &p, QString *error) {
+    if (error)
+        error->clear();
+    if (p.id > (p.extended ? 0x1fffffffu : 0x7ffu))
+        return fail(error, QStringLiteral("ID out of range for selected frame format"));
+    if ((p.brs || p.esi) && !p.fd)
+        return fail(error, QStringLiteral("BRS/ESI requires CAN FD"));
+    if (dlcForLen(p.data.size()) < 0 || (!p.fd && p.data.size() > 8))
+        return fail(error, QStringLiteral("Invalid CAN payload length; no implicit padding"));
+    return true;
+}
+QVector<QByteArray> fragmentConsole(const QByteArray &command) {
+    QVector<QByteArray> result;
+    QByteArray bytes = command;
+    if (!bytes.endsWith("\r\n"))
+        bytes.append("\r\n");
+    for (int i = 0; i < bytes.size(); i += 8)
+        result.push_back(bytes.mid(i, 8));
+    return result;
+}
+LineAssembler::LineAssembler(bool crlf, int maxBytes)
+    : m_crlf(crlf), m_limit(qBound(2, maxBytes, 1024 * 1024)) {}
+QStringList LineAssembler::feed(const QByteArray &data) {
+    QStringList result;
+    for (const char b : data) {
+        m_partial.append(b);
+        const bool end = m_crlf ? m_partial.endsWith("\r\n") : b == '\n';
+        if (end) {
+            m_partial.chop(m_crlf ? 2 : 1);
+            if (!m_crlf && m_partial.endsWith('\r'))
+                m_partial.chop(1);
+            result.push_back(QString::fromUtf8(m_partial));
+            m_partial.clear();
+        } else if (m_partial.size() > m_limit) {
+            // Retain any terminal CR so CRLF detection can continue at the next byte.
+            const bool keepCr = m_crlf && m_partial.endsWith('\r');
+            QByteArray exposed = m_partial;
+            if (keepCr)
+                exposed.chop(1);
+            result.push_back(QStringLiteral("[partial / overflow] ") + QString::fromUtf8(exposed));
+            m_partial = keepCr ? QByteArray("\r") : QByteArray();
+        }
+    }
+    return result;
+}
+QStringList LineAssembler::flushPartial() {
+    if (m_partial.isEmpty())
+        return {};
+    QStringList result{QStringLiteral("[partial] ") + QString::fromUtf8(m_partial)};
+    m_partial.clear();
+    return result;
+}
+void LineAssembler::clear() {
+    m_partial.clear();
+}
+
+struct EventHub::Producer {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread thread;
+    QQueue<RawEvent> mailbox;
+    qint64 bytes = 0;
+    quint64 dropped = 0;
+    bool running = false;
+    int rate = 40;
+    quint64 epoch = 0, counter = 0;
+    QHash<QString, quint64> sourceSeq;
+    std::chrono::steady_clock::time_point origin;
+    void generate() {
+        std::unique_lock<std::mutex> lock(mutex);
+        auto last = std::chrono::steady_clock::now();
+        double budget = 0;
+        while (running) {
+            wake.wait_for(lock, std::chrono::milliseconds(10), [&] { return !running; });
+            if (!running)
+                break;
+            const auto t = std::chrono::steady_clock::now();
+            budget += std::chrono::duration<double>(t - last).count() * rate;
+            last = t;
+            int count = std::min(2000, int(budget));
+            budget -= count;
+            while (count-- > 0) {
+                RawEvent e;
+                ++counter;
+                e.epoch = epoch;
+                e.captureMonoNs = elapsedNs(origin);
+                e.note = QStringLiteral("SIM RX");
+                const bool textSlot =
+                    counter % 60 == 2 || counter % 60 == 3 || counter % 60 == 10 || counter % 60 == 11;
+                // Synthetic fragments must not be silently replaced by UART samples.
+                if (counter % 29 == 0 && !textSlot) {
+                    e.serial = true;
+                    e.channel = "COM7";
+                    e.data = QByteArray("[WARN] synthetic sample ") + QByteArray::number(counter) + "\r\n";
+                    e.note = "SIM UART";
+                } else {
+                    e.channel = counter % 4 == 0 ? "CAN1" : "CAN0";
+                    e.can.id = e.channel == "CAN1" ? 0x330 : 0x210;
+                    e.can.data = QByteArray(8, '\0');
+                    e.can.data[0] = char(counter & 255);
+                    e.can.data[1] = char((counter >> 8) & 255);
+                    if (counter % 60 == 2) {
+                        e.channel = "CAN0";
+                        e.can.id = 0x100;
+                        e.can.data = counter % 180 == 2 ? QByteArray("[WARN]!\r") : QByteArray("INFO ok\r");
+                    } else if (counter % 60 == 3) {
+                        e.channel = "CAN0";
+                        e.can.id = 0x100;
+                        e.can.data = "\n";
+                    } else if (counter % 60 == 10) {
+                        e.channel = "CAN0";
+                        e.can.id = 0x580;
+                        e.can.data = "DEMO OK\r";
+                    } else if (counter % 60 == 11) {
+                        e.channel = "CAN0";
+                        e.can.id = 0x580;
+                        e.can.data = "\n";
+                    } else if (counter % 17 == 0) {
+                        // Continuous synthetic DBC examples for the native trend
+                        // workbench; no real vehicle message or protocol.
+                        e.channel = counter % 2 == 0 ? "CAN1" : "CAN0";
+                        e.can.id = 0x321;
+                        e.can.fd = true;
+                        e.can.brs = true;
+                        e.can.data = QByteArray(12, '\0');
+                        const quint64 phase = (counter / 17) % 200;
+                        const quint64 triangular = phase <= 100 ? phase : 200 - phase;
+                        e.can.data[0] = char(20 + triangular * 160 / 100);
+                        e.can.data[1] = char((counter / 85) % 3);
+                        const quint16 value = quint16(900 + triangular * 16);
+                        e.can.data[2] = char(value >> 8);
+                        e.can.data[3] = char(value & 255);
+                    }
+                    e.data = e.can.data;
+                }
+                e.sourceKey = QStringLiteral("mock/") + e.channel + QStringLiteral("/rx");
+                // Source sequence is assigned before ingress limiting: a later accepted
+                // frame exposes an actual per-channel drop gap in the same epoch.
+                e.sourceSeq = ++sourceSeq[e.sourceKey];
+                const qint64 n = eventBytes(e);
+                if (mailbox.size() >= IngressLimit || bytes + n > IngressByteLimit) {
+                    ++dropped;
+                    continue;
+                }
+                mailbox.enqueue(std::move(e));
+                bytes += n;
+            }
+        }
+    }
+    void stop() {
+        {
+            std::lock_guard<std::mutex> g(mutex);
+            running = false;
+        }
+        wake.notify_all();
+        if (thread.joinable())
+            thread.join();
+    }
+    ~Producer() {
+        stop();
+    }
+};
+struct EventHub::Recorder {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::thread thread;
+    QQueue<RawEvent> queue;
+    QString path, error;
+    bool physical = false, activeMode = false, limitReached = false;
+    qint64 maxFileBytes = 0;
+    quint64 maxEvents = 0, lastRecordedSeq = 0;
+    QJsonObject metadata;
+    bool started = false, accepting = false, stopping = false;
+    qint64 bytes = 0;
+    quint64 recorded = 0, dropped = 0, ingressDropped = 0, displayDropped = 0, externalCanDropped = 0;
+    void run() {
+        QFile out(path);
+        QJsonObject h;
+        h["type"] = "radardesk";
+        h["schema"] = 2;
+        h["source"] = "mixed";
+        h["canMode"] = activeMode ? "physical-active" : physical ? "physical-rx" : "mock";
+        h["timebase"] = "monotonic_ns";
+        h["createdUtc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+        h["metadataKind"] = metadata.isEmpty() ? "unspecified" : "user-supplied";
+        h["config"] = metadata;
+        const QByteArray head = jsonLine(h);
+        const bool ok = out.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+                        out.write(head) == head.size() && out.flush();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            started = true;
+            accepting = ok;
+            if (!ok)
+                error = out.errorString();
+        }
+        wake.notify_all();
+        if (!ok)
+            return;
+        QCryptographicHash checksum(QCryptographicHash::Sha256);
+        constexpr qint64 footerReserve = 4096;
+        qint64 writtenBytes = head.size();
+        QHash<QString, QPair<quint64, quint64>> sourceOrder;
+        quint64 writtenEvents = 0;
+        for (;;) {
+            QVector<RawEvent> batch;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait(lock, [&] { return stopping || !queue.isEmpty(); });
+                if (queue.isEmpty() && stopping)
+                    break;
+                while (!queue.isEmpty() && batch.size() < 512) {
+                    bytes -= eventBytes(queue.head());
+                    batch.push_back(queue.dequeue());
+                }
+            }
+            QByteArray block;
+            quint64 blockCount = 0, blockLastSeq = 0, skipped = 0;
+            bool hitLimit = false;
+            for (qsizetype i = 0; i < batch.size(); ++i) {
+                const auto &e = batch.at(i);
+                const QJsonObject json = eventJson(e);
+                const QByteArray line = jsonLine(json);
+                if (writtenEvents + blockCount >= maxEvents ||
+                    line.size() > maxFileBytes - footerReserve - writtenBytes - block.size()) {
+                    skipped += quint64(batch.size() - i);
+                    hitLimit = true;
+                    break;
+                }
+                RawEvent checked;
+                if (line.size() >= MaxTraceLine || !parseEvent(json, &checked, 2) ||
+                    !validEventMode(checked, physical, activeMode) ||
+                    (physical && !validPhysicalOrder(checked, sourceOrder))) {
+                    ++skipped; // Never emit an unreadable event; retain explicit loss.
+                    continue;
+                }
+                block += line;
+                ++blockCount;
+                blockLastSeq = e.seq;
+            }
+            if (!block.isEmpty() && (out.write(block) != block.size() || !out.flush())) {
+                std::lock_guard<std::mutex> lock(mutex);
+                error = out.errorString();
+                accepting = false;
+                dropped += quint64(queue.size()) + blockCount + skipped;
+                queue.clear();
+                bytes = 0;
+                return;
+            }
+            checksum.addData(block);
+            writtenBytes += block.size();
+            writtenEvents += blockCount;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                recorded += blockCount;
+                dropped += skipped;
+                if (blockCount)
+                    lastRecordedSeq = blockLastSeq;
+                if (hitLimit) {
+                    accepting = false;
+                    limitReached = true;
+                    dropped += quint64(queue.size());
+                    queue.clear();
+                    bytes = 0;
+                    // GUI observes inactive and joins via normal stopRecording;
+                    // wait for its real upstream cutoffs before committing footer.
+                    wake.wait(lock, [&] { return stopping; });
+                    break;
+                }
+            }
+        }
+        QJsonObject footer;
+        footer["type"] = "footer";
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            footer["count"] = QString::number(recorded);
+            footer["dropped"] = QString::number(dropped);
+            footer["ingressDropped"] = QString::number(ingressDropped);
+            footer["displayDropped"] = QString::number(displayDropped);
+            if (physical)
+                footer["externalCanDropped"] = QString::number(externalCanDropped);
+            if (limitReached)
+                footer["terminationReason"] = "file-or-event-budget";
+            accepting = false;
+        }
+        footer["sha256"] = QString::fromLatin1(checksum.result().toHex());
+        const QByteArray tail = jsonLine(footer);
+        if (out.write(tail) != tail.size() || !out.flush()) {
+            std::lock_guard<std::mutex> lock(mutex);
+            error = out.errorString();
+        }
+        out.close();
+    }
+    bool start(const QString &p, const QJsonObject &config, QString *e, bool physicalCapture,
+               bool activeCapture, qint64 fileBudget, quint64 eventBudget) {
+        physical = physicalCapture;
+        activeMode = activeCapture;
+        maxFileBytes = fileBudget;
+        maxEvents = eventBudget;
+        path = p;
+        metadata = config;
+        thread = std::thread([this] { run(); });
+        std::unique_lock<std::mutex> lock(mutex);
+        wake.wait(lock, [&] { return started; });
+        if (!accepting) {
+            if (e)
+                *e = error;
+            return false;
+        }
+        return true;
+    }
+    void offer(const RawEvent &e) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const qint64 n = eventBytes(e);
+        if (!accepting || queue.size() >= RecordLimit || bytes + n > RecordByteLimit) {
+            ++dropped;
+            return;
+        }
+        queue.enqueue(e);
+        bytes += n;
+        wake.notify_one();
+    }
+    bool active() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return accepting;
+    }
+    void stop(quint64 ingress = 0, quint64 display = 0, quint64 external = 0) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!stopping) {
+                ingressDropped = ingress;
+                displayDropped = display;
+                externalCanDropped = external;
+                stopping = true;
+            }
+        }
+        wake.notify_all();
+        if (thread.joinable())
+            thread.join();
+    }
+    ~Recorder() {
+        stop();
+    }
+};
+
+EventHub::EventHub(QObject *parent) : QObject(parent), m_origin(std::chrono::steady_clock::now()) {
+    qRegisterMetaType<QVector<rd::RawEvent>>();
+    m_drainTimer.setInterval(30);
+    connect(&m_drainTimer, &QTimer::timeout, this, &EventHub::drain);
+    m_drainTimer.start();
+    m_replayTimer.setInterval(15);
+    connect(&m_replayTimer, &QTimer::timeout, this, &EventHub::replayTick);
+}
+EventHub::~EventHub() {
+    m_drainTimer.stop();
+    m_replayTimer.stop();
+    if (m_producer)
+        m_producer->stop();
+    quint64 ingressCutoff = 0;
+    drainIngress(IngressLimit, &ingressCutoff);
+    if (m_recorder)
+        m_recorder->stop(deltaCounter(ingressCutoff, m_recordIngressStart),
+                         deltaCounter(m_health.displayDropped, m_recordDisplayStart),
+                         deltaCounter(m_health.externalCanDropped, m_recordExternalCanStart));
+}
+qint64 EventHub::nowNs() const {
+    return elapsedNs(m_origin);
+}
+void EventHub::startMock() {
+    if (m_replay) {
+        emit notice("Leave replay before starting mock");
+        return;
+    }
+    if (externalCanActive() || (m_recorder && m_physicalCaptureContext)) {
+        emit notice("Stop physical CAN RX and its recording before starting Mock");
+        return;
+    }
+    if (m_producer)
+        return;
+    if (m_physicalCaptureContext) {
+        m_physicalCaptureContext = false;
+        m_physicalCaptureActive = false;
+        clearScene();
+    }
+    m_producer = std::make_unique<Producer>();
+    m_producer->origin = m_origin;
+    m_producer->rate = m_rate;
+    m_producer->epoch = ++m_epoch;
+    m_producer->running = true;
+    for (auto it = m_sourceSeq.begin(); it != m_sourceSeq.end();) {
+        if (it.key().startsWith("local/"))
+            it = m_sourceSeq.erase(it);
+        else
+            ++it;
+    }
+    auto *w = m_producer.get();
+    w->thread = std::thread([w] { w->generate(); });
+    emit stateChanged();
+}
+void EventHub::stopMock() {
+    const bool changed = bool(m_producer) || m_armed;
+    if (m_producer) {
+        m_producer->stop();
+        drainIngress(IngressLimit);
+        {
+            std::lock_guard<std::mutex> g(m_producer->mutex);
+            m_ingressDroppedBase += m_producer->dropped;
+        }
+        m_producer.reset();
+    }
+    m_tx.clear();
+    m_armed = false;
+    if (changed)
+        emit stateChanged();
+}
+bool EventHub::isMockRunning() const {
+    return bool(m_producer);
+}
+bool EventHub::replayMode() const {
+    return m_replay;
+}
+bool EventHub::txArmed() const {
+    return m_armed;
+}
+void EventHub::setMockRate(int n) {
+    m_rate = qBound(1, n, 50000);
+    if (m_producer) {
+        std::lock_guard<std::mutex> g(m_producer->mutex);
+        m_producer->rate = m_rate;
+    }
+}
+int EventHub::mockRate() const {
+    return m_rate;
+}
+void EventHub::setTxArmed(bool on) {
+    if (on && (m_replay || externalCanActive() || !isMockRunning())) {
+        emit notice("TX requires running mock mode, not replay");
+        return;
+    }
+    if (!on) {
+        m_tx.clear();
+        if (externalCanActive())
+            emit physicalTxStopRequested();
+    }
+    if (m_armed == on)
+        return;
+    m_armed = on;
+    emit stateChanged();
+}
+bool EventHub::rejectTx(QString *e, const QString &why) {
+    ++m_health.txRejected;
+    return fail(e, why);
+}
+bool EventHub::enqueueCan(const QString &c, const CanPacket &p, QString *e) {
+    return enqueueCanOwned(c, p, 0, e);
+}
+bool EventHub::enqueueCanOwned(const QString &c, const CanPacket &p, quint64 owner, QString *e) {
+    if (e)
+        e->clear();
+    if (m_replay || !m_armed || (!isMockRunning() && !externalCanTxMode()))
+        return rejectTx(e, "TX is not explicitly armed for current mode");
+    if (!validCanChannel(c) || (externalCanActive() && !m_externalCanChannels.contains(c)))
+        return rejectTx(e, "CAN channel is not open");
+    QString why;
+    if (!validateCan(p, &why))
+        return rejectTx(e, why);
+    if (p.esi)
+        return rejectTx(e, "ESI is RX metadata, not a user TX option");
+    if (m_tx.size() >= TxLimit)
+        return rejectTx(e, "TX queue full");
+    RawEvent r;
+    r.channel = c;
+    r.tx = true;
+    r.can = p;
+    r.data = p.data;
+    r.txOwner = owner;
+    r.note = externalCanActive() ? "Physical CAN TX queued" : "SIMULATED TX";
+    m_tx.enqueue(r);
+    return true;
+}
+void EventHub::cancelTxOwner(quint64 owner) {
+    if (!owner)
+        return;
+    QQueue<RawEvent> kept;
+    while (!m_tx.isEmpty()) {
+        auto e = m_tx.dequeue();
+        if (e.txOwner != owner)
+            kept.enqueue(e);
+    }
+    m_tx = std::move(kept);
+}
+bool EventHub::enqueueConsole(const QString &c, quint32 id, const QByteArray &command, bool fd, bool extended,
+                              bool brs, QString *error) {
+    if (error)
+        error->clear();
+    if (m_replay || !m_armed || (!isMockRunning() && !externalCanTxMode()))
+        return rejectTx(error, "TX is not explicitly armed for current mode");
+    if (!validCanChannel(c) || (externalCanActive() && !m_externalCanChannels.contains(c)) ||
+        command.size() > TxLimit * 8 - 2)
+        return rejectTx(error, "Invalid channel or console command exceeds queue capacity");
+    auto fragments = fragmentConsole(command);
+    if (fragments.size() > TxLimit - m_tx.size())
+        return rejectTx(error, "TX queue cannot fit entire command");
+    QVector<RawEvent> staged;
+    for (const auto &data : fragments) {
+        CanPacket p;
+        p.id = id;
+        p.fd = fd;
+        p.extended = extended;
+        p.brs = brs;
+        p.data = data;
+        QString why;
+        if (!validateCan(p, &why))
+            return rejectTx(error, why);
+        RawEvent r;
+        r.channel = c;
+        r.tx = true;
+        r.can = p;
+        r.data = data;
+        r.note = externalCanActive() ? "Physical CAN console TX queued" : "SIMULATED CONSOLE TX";
+        staged.push_back(r);
+    }
+    for (const auto &r : staged)
+        m_tx.enqueue(r);
+    return true;
+}
+void EventHub::stopAllTx() {
+    bool armed = m_armed;
+    m_armed = false;
+    const int n = m_tx.size();
+    m_tx.clear();
+    if (externalCanActive())
+        emit physicalTxStopRequested();
+    if (n)
+        emit notice(QStringLiteral("Cancelled %1 queued TX fragments (already handed-off bytes cannot be recalled)").arg(n));
+    if (armed)
+        emit stateChanged();
+}
+void EventHub::appendRecord(const RawEvent &e) {
+    if (m_recorder)
+        m_recorder->offer(e);
+}
+void EventHub::appendScene(const RawEvent &e, bool pending) {
+    qint64 n = eventBytes(e);
+    m_history.enqueue(e);
+    m_health.historyBytes += n;
+    while (!m_history.isEmpty() &&
+           (m_history.size() > HistoryLimit || m_health.historyBytes > HistoryByteLimit)) {
+        m_health.historyBytes -= eventBytes(m_history.dequeue());
+        ++m_health.historyEvicted;
+    }
+    if (!pending)
+        return;
+    while (!m_pending.isEmpty() &&
+           (m_pending.size() >= PendingLimit || m_pendingBytes + n > PendingByteLimit)) {
+        m_pendingBytes -= eventBytes(m_pending.dequeue());
+        ++m_health.displayDropped;
+    }
+    if (n > PendingByteLimit) {
+        ++m_health.displayDropped;
+        return;
+    }
+    m_pending.enqueue(e);
+    m_pendingBytes += n;
+}
+void EventHub::publish(RawEvent e) {
+    e.seq = m_nextSeq++;
+    e.monoNs = nowNs();
+    if (e.captureMonoNs < 0)
+        e.captureMonoNs = e.monoNs;
+    if (!e.serial)
+        e.data = e.can.data;
+    if (e.sourceKey.isEmpty())
+        e.sourceKey = QStringLiteral("local/") + e.channel + (e.tx ? "/tx" : "/rx");
+    if (!e.sourceSeq)
+        e.sourceSeq = ++m_sourceSeq[e.sourceKey];
+    if (!e.epoch && !e.sourceKey.startsWith("serial/"))
+        e.epoch = m_epoch;
+    ++m_health.accepted;
+    appendRecord(e);
+    appendScene(e);
+}
+void EventHub::injectMock(const RawEvent &e) {
+    if (m_replay)
+        return;
+    if (externalCanActive() || (m_recorder && m_physicalCaptureContext) ||
+        (e.sourceKey.startsWith("physical/") || e.sourceKey.startsWith("serialtx/"))) {
+        emit notice("Mock injection is blocked during physical capture or for reserved physical source keys");
+        return;
+    }
+    if (e.tx) {
+        emit notice("Injection cannot bypass simulated TX authorization");
+        return;
+    }
+    RawEvent c = e;
+    if (c.serial) {
+        if (c.channel != "COM7" || c.data.size() > MaxSerialChunk) {
+            ++m_health.ingressDropped;
+            emit notice("Invalid mock serial event");
+            return;
+        }
+    } else {
+        if (c.can.data.isEmpty() && !c.data.isEmpty())
+            c.can.data = c.data;
+        if (!validCanChannel(c.channel) || !validateCan(c.can)) {
+            ++m_health.ingressDropped;
+            emit notice("Invalid mock CAN event");
+            return;
+        }
+    }
+    if (m_physicalCaptureContext) {
+        m_physicalCaptureContext = false;
+        m_physicalCaptureActive = false;
+        clearScene();
+    }
+    publish(c);
+}
+bool EventHub::beginExternalCan(const QStringList &channels, QString *error) {
+    return beginExternalCan(channels, false, error);
+}
+bool EventHub::beginExternalCan(const QStringList &channels, bool activeBench, QString *error) {
+    if (error)
+        error->clear();
+    if (m_replay || externalCanActive() || m_producer || m_recorder || m_armed || !m_tx.isEmpty())
+        return fail(error, "Physical CAN requires idle mode; stop Mock, replay and recording first");
+    if (channels.isEmpty() || channels.size() > 2)
+        return fail(error, "Select one or both physical CAN channels");
+    QStringList checked;
+    for (const QString &channel : channels) {
+        if (!validCanChannel(channel) || checked.contains(channel))
+            return fail(error, "Unknown or duplicate physical CAN channel");
+        checked.push_back(channel);
+    }
+    // New physical acquisition is an explicit new scene. Keep independent
+    // serial sessions open, including their per-source epoch/sequence.
+    m_physicalCaptureContext = true;
+    m_physicalCaptureActive = activeBench;
+    m_physicalTxPending = 0;
+    m_physicalTxFrame = {};
+    m_externalCanChannels = checked;
+    ++m_externalCanEpoch;
+    m_externalCanSeq.clear();
+    clearScene();
+    emit stateChanged();
+    return true;
+}
+void EventHub::endExternalCan() {
+    if (!externalCanActive())
+        return;
+    m_armed = false;
+    m_tx.clear();
+    m_physicalTxPending = 0;
+    m_physicalTxFrame = {};
+    m_externalCanChannels.clear();
+    m_externalCanSeq.clear();
+    emit stateChanged();
+}
+bool EventHub::externalCanActive() const {
+    return !m_externalCanChannels.isEmpty();
+}
+QStringList EventHub::externalCanChannels() const {
+    return m_externalCanChannels;
+}
+bool EventHub::externalCanTxMode() const {
+    return !m_replay && externalCanActive() && m_physicalCaptureActive;
+}
+void EventHub::setExternalCanTxAuthorized(bool authorized) {
+    if (!externalCanActive())
+        return;
+    authorized = authorized && externalCanTxMode();
+    if (!authorized)
+        m_tx.clear();
+    if (m_armed != authorized) {
+        m_armed = authorized;
+        emit stateChanged();
+    }
+}
+void EventHub::completeExternalCanTx(quint64 requestId, const QString &channel, const CanPacket &packet,
+                                     bool accepted, qint64 captureSteadyNs, const QString &detail) {
+    if (!requestId || requestId != m_physicalTxPending)
+        return;
+    RawEvent event = m_physicalTxFrame;
+    m_physicalTxPending = 0;
+    m_physicalTxFrame = {};
+    const auto origin = std::chrono::duration_cast<std::chrono::nanoseconds>(m_origin.time_since_epoch()).count();
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool exact = event.channel == channel && event.can.id == packet.id &&
+        event.can.fd == packet.fd && event.can.extended == packet.extended && event.can.brs == packet.brs &&
+        event.can.esi == packet.esi && event.can.data == packet.data && captureSteadyNs >= origin &&
+        captureSteadyNs <= now;
+    if (accepted && exact && externalCanTxMode()) {
+        event.note = "Physical CAN TX accepted by SDK (not wire confirmation)";
+        event.sourceKey = physicalCanKey(channel, true);
+        event.sourceSeq = ++m_externalCanSeq[event.sourceKey];
+        event.epoch = m_externalCanEpoch;
+        event.captureMonoNs = captureSteadyNs - origin;
+        event.deviceTimestampNs = -1;
+        publish(event);
+    } else {
+        ++m_health.txRejected;
+        stopAllTx();
+        emit notice(detail.isEmpty() ? QStringLiteral("Physical CAN TX not confirmed; queue stopped") : detail);
+    }
+}
+void EventHub::accountExternalCanDrops(quint64 count) {
+    if (!externalCanActive())
+        return;
+    // Saturate in case a driver reports an implausible amount. Do not count a
+    // vendor hardware counter unless its definition is verified (worker duty).
+    const auto room = std::min(std::numeric_limits<quint64>::max() - m_health.externalCanDropped,
+                               std::numeric_limits<quint64>::max() - m_health.ingressDropped);
+    count = std::min(count, room);
+    m_health.externalCanDropped += count;
+    m_health.ingressDropped += count;
+}
+bool EventHub::injectExternalCan(const QString &channel, const CanPacket &packet, qint64 deviceTimestampNs,
+                                 qint64 captureSteadyNs, QString *error) {
+    if (error)
+        error->clear();
+    if (m_replay || !externalCanActive())
+        return fail(error, "Physical CAN RX is not open");
+    if (!m_externalCanChannels.contains(channel)) {
+        accountExternalCanDrops(1);
+        return fail(error, "Physical CAN channel is not open");
+    }
+    const auto sourceSeq = ++m_externalCanSeq[channel];
+    QString why;
+    const auto origin = std::chrono::duration_cast<std::chrono::nanoseconds>(m_origin.time_since_epoch()).count();
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!validateCan(packet, &why) || deviceTimestampNs < -1 ||
+        captureSteadyNs < origin || captureSteadyNs > now) {
+        accountExternalCanDrops(1);
+        return fail(error, why.isEmpty() ? QStringLiteral("Invalid physical RX timestamp") : why);
+    }
+    RawEvent e;
+    e.channel = channel;
+    e.can = packet;
+    e.data = packet.data;
+    e.sourceKey = physicalCanKey(channel);
+    e.note = "Physical CAN RX";
+    e.sourceSeq = sourceSeq;
+    e.epoch = m_externalCanEpoch;
+    e.deviceTimestampNs = deviceTimestampNs;
+    e.captureMonoNs = captureSteadyNs - origin;
+    publish(e);
+    return true;
+}
+QString EventHub::replayCanMode() const {
+    return m_replayCanMode;
+}
+bool EventHub::beginExternalSerial(const QString &channel, bool allowTx) {
+    if (m_replay || !validExternalChannel(channel) ||
+        (!m_external.contains(channel) && m_external.size() >= 256)) {
+        emit notice(QStringLiteral("Cannot begin external serial session"));
+        return false;
+    }
+    auto &state = m_external[channel];
+    ++state.epoch;
+    state.seq = state.txSeq = 0;
+    state.active = true;
+    state.explicitLifecycle = true;
+    state.allowTx = allowTx;
+    return true;
+}
+void EventHub::endExternalSerial(const QString &channel) {
+    if (!validExternalChannel(channel))
+        return;
+    auto it = m_external.find(channel);
+    if (it != m_external.end()) {
+        it->active = false;
+        it->explicitLifecycle = true;
+        it->allowTx = false;
+    }
+}
+bool EventHub::injectExternalSerial(const QString &channel, const QByteArray &bytes, QString *error) {
+    if (error)
+        error->clear();
+    if (m_replay)
+        return fail(error, "External RX disabled in replay");
+    if (!validExternalChannel(channel) || (!m_external.contains(channel) && m_external.size() >= 256)) {
+        ++m_health.ingressDropped;
+        return fail(error, "Invalid external serial channel");
+    }
+    auto &state = m_external[channel];
+    if (!state.active) {
+        if (state.explicitLifecycle) {
+            ++m_health.ingressDropped;
+            return fail(error, "External serial session is closed");
+        }
+        // Legacy/mock direct ingress remains available without opening a device.
+        ++state.epoch;
+        state.seq = 0;
+        state.active = true;
+    }
+    const quint64 sourceSeq = ++state.seq;
+    if (bytes.size() > MaxSerialChunk) {
+        ++m_health.ingressDropped;
+        return fail(error, "Invalid external serial chunk");
+    }
+    RawEvent e;
+    e.serial = true;
+    e.channel = channel;
+    e.data = bytes;
+    e.sourceKey = "serial/" + channel;
+    e.note = "External UART RX";
+    e.epoch = state.epoch;
+    e.sourceSeq = sourceSeq;
+    publish(e);
+    return true;
+}
+bool EventHub::injectExternalSerialTx(const QString &channel, const QByteArray &bytes, QString *error) {
+    const auto state = m_external.find(channel);
+    if (m_replay || state == m_external.end() || !state->active || !state->explicitLifecycle ||
+        !state->allowTx || bytes.isEmpty() || bytes.size() > MaxSerialChunk) {
+        ++m_health.txRejected;
+        return fail(error, "UART TX completion rejected outside authorized open port lifecycle");
+    }
+    RawEvent e;
+    e.serial = e.tx = true;
+    e.channel = channel;
+    e.data = bytes;
+    e.sourceKey = "serialtx/" + channel;
+    e.note = "Physical UART TX bytes accepted by Qt driver (not wire confirmation)";
+    e.epoch = state->epoch;
+    e.sourceSeq = ++state->txSeq;
+    publish(e);
+    return true;
+}
+void EventHub::appendDemoCan(const QString &c, quint32 id, const QByteArray &data) {
+    RawEvent e;
+    e.channel = c;
+    e.can.id = id;
+    e.can.data = data;
+    e.data = data;
+    e.note = "SIM RX";
+    injectMock(e);
+}
+void EventHub::seedDemo() {
+    if (m_replay || externalCanActive() || (m_recorder && m_physicalCaptureContext))
+        return;
+    appendDemoCan("CAN0", 0x210, QByteArray::fromHex("0102030405060708"));
+    appendDemoCan("CAN0", 0x100, "INFO ok\r");
+    appendDemoCan("CAN0", 0x100, "\n");
+    appendDemoCan("CAN0", 0x580, "OK_1234\r");
+    appendDemoCan("CAN0", 0x580, "\n");
+    appendDemoCan("CAN1", 0x321, QByteArray::fromHex("AA55"));
+    RawEvent e;
+    e.channel = "COM7";
+    e.serial = true;
+    e.data = "[WARN] mock diagnostics\r\n";
+    e.note = "SIM UART";
+    injectMock(e);
+    drain();
+}
+void EventHub::drainIngress(int limit, quint64 *ingressDroppedAtCutoff) {
+    if (ingressDroppedAtCutoff)
+        *ingressDroppedAtCutoff = m_health.ingressDropped + m_ingressDroppedBase;
+    if (!m_producer)
+        return;
+    QVector<RawEvent> batch;
+    {
+        std::lock_guard<std::mutex> g(m_producer->mutex);
+        if (ingressDroppedAtCutoff)
+            *ingressDroppedAtCutoff += m_producer->dropped;
+        while (!m_producer->mailbox.isEmpty() && batch.size() < limit) {
+            m_producer->bytes -= eventBytes(m_producer->mailbox.head());
+            batch.push_back(m_producer->mailbox.dequeue());
+        }
+    }
+    for (auto &e : batch)
+        publish(e);
+}
+void EventHub::drain() {
+    if (!m_replay) {
+        drainIngress();
+        if (m_armed && isMockRunning()) {
+            for (int n = 0; n < 64 && !m_tx.isEmpty(); ++n)
+                publish(m_tx.dequeue());
+        } else if (m_armed && externalCanTxMode() && !m_physicalTxPending && !m_tx.isEmpty()) {
+            // Existing central owner queue remains authoritative. At most one
+            // request in flight, at most one handoff per 30 ms UI drain, no retry.
+            m_physicalTxFrame = m_tx.dequeue();
+            m_physicalTxPending = ++m_physicalTxToken;
+            const RawEvent request = m_physicalTxFrame; // stable references even on synchronous rejection
+            emit physicalCanTxRequested(m_physicalTxPending, request.channel, request.can);
+        }
+    }
+    checkRecorder();
+    if (m_pending.isEmpty())
+        return;
+    // Under a temporary UI stall, amortize model/view notifications with
+    // bounded catch-up batches. Normal live and replay animation stay at 256;
+    // a high-water backlog can drain 512 or 1024 in one transaction.
+    const auto depth = m_pending.size();
+    const int budget = m_replay ? BatchLimit : depth > 768 ? 1024 : depth > 384 ? 512 : BatchLimit;
+    QVector<RawEvent> batch;
+    batch.reserve(qMin(int(depth), budget));
+    while (!m_pending.isEmpty() && batch.size() < budget) {
+        m_pendingBytes -= eventBytes(m_pending.head());
+        batch.push_back(m_pending.dequeue());
+    }
+    emit eventBatch(batch);
+}
+QVector<RawEvent> EventHub::snapshot() const {
+    QVector<RawEvent> out;
+    out.reserve(m_history.size());
+    for (const auto &e : m_history)
+        out.push_back(e);
+    return out;
+}
+bool EventHub::startRecording(const QString &path, QString *error) {
+    return startRecording(path, QJsonObject{}, error);
+}
+bool EventHub::startRecording(const QString &path, const QJsonObject &config, QString *error) {
+    return startRecordingBounded(path, config, ReplayMaxFileBytes, ReplayMaxEvents, error);
+}
+bool EventHub::startRecordingBounded(const QString &path, const QJsonObject &config, qint64 maxFileBytes,
+                                      quint64 maxEvents, QString *error) {
+    if (error)
+        error->clear();
+    const QFileInfo target(path);
+    if (m_replay || m_recorder || !localTracePath(path) || target.exists() || target.isSymLink())
+        return fail(error, "Recording requires a new ordinary local file and idle replay state");
+    if (QJsonDocument(config).toJson(QJsonDocument::Compact).size() > MaxConfigBytes)
+        return fail(error, "Recording metadata exceeds 64 KiB");
+    if (maxFileBytes < 2 * MaxConfigBytes || maxFileBytes > ReplayMaxFileBytes ||
+        !maxEvents || maxEvents > ReplayMaxEvents)
+        return fail(error, "Recording file/event budget outside replay contract");
+    // Drain pre-start events and snapshot counters at a single producer-mailbox cutoff.
+    drainIngress(IngressLimit, &m_recordIngressStart);
+    m_recordDisplayStart = m_health.displayDropped;
+    m_recordExternalCanStart = m_health.externalCanDropped;
+    auto r = std::make_unique<Recorder>();
+    if (!r->start(path, config, error, m_physicalCaptureContext, m_physicalCaptureActive,
+                  maxFileBytes, maxEvents))
+        return false;
+    m_lastRecordedSequence = 0;
+    m_recorder = std::move(r);
+    emit stateChanged();
+    return true;
+}
+void EventHub::recordCounters() {
+    if (!m_recorder)
+        return;
+    std::lock_guard<std::mutex> g(m_recorder->mutex);
+    m_recordedBase += m_recorder->recorded;
+    m_recordDroppedBase += m_recorder->dropped;
+    m_lastRecordedSequence = m_recorder->lastRecordedSeq;
+}
+void EventHub::stopRecording() {
+    if (!m_recorder)
+        return;
+    quint64 ingressCutoff = 0;
+    drainIngress(IngressLimit, &ingressCutoff);
+    m_recorder->stop(deltaCounter(ingressCutoff, m_recordIngressStart),
+                     deltaCounter(m_health.displayDropped, m_recordDisplayStart),
+                         deltaCounter(m_health.externalCanDropped, m_recordExternalCanStart));
+    recordCounters();
+    const QString err = m_recorder->error;
+    const bool limit = m_recorder->limitReached;
+    m_recorder.reset();
+    if (!err.isEmpty())
+        emit notice("Recording stopped: " + err);
+    else if (limit)
+        emit notice("Recording reached the verified file/event budget; complete footer written, later events not recorded");
+    emit stateChanged();
+}
+void EventHub::checkRecorder() {
+    if (m_recorder && !m_recorder->active())
+        stopRecording();
+}
+bool EventHub::recording() const {
+    return m_recorder && m_recorder->active();
+}
+void EventHub::clearScene(bool resetHealth) {
+    m_pending.clear();
+    m_history.clear();
+    m_pendingBytes = 0;
+    m_health.historyBytes = 0;
+    m_nextSeq = 1;
+    m_sourceSeq.clear();
+    if (resetHealth) {
+        m_health = HealthStats{};
+        m_ingressDroppedBase = 0;
+        m_recordedBase = 0;
+        m_recordDroppedBase = 0;
+        m_lastRecordedSequence = 0;
+    }
+    emit reset();
+}
+
+bool EventHub::recoverPrefix(const QString &input, const QString &output, RecoveryResult *result,
+                             QString *error) {
+    if (error)
+        error->clear();
+    if (result)
+        *result = RecoveryResult{};
+    const QFileInfo info(input), dest(output);
+    if (!localTracePath(input) || !localTracePath(output) || !info.isFile() || info.isSymLink() ||
+        dest.exists() || dest.isSymLink())
+        return fail(error, "Recovery requires an ordinary local input and a new local output file");
+    QFile source(input);
+    if (!source.open(QIODevice::ReadOnly))
+        return fail(error, source.errorString());
+    const qint64 sourceSize = source.size();
+    if (sourceSize <= 0 || sourceSize > ReplayMaxFileBytes)
+        return fail(error, "Recovery supports ordinary schema2 files up to 2 GiB");
+    const QByteArray originalHeader = source.readLine(MaxTraceLine);
+    QJsonParseError pe{};
+    const auto originalDoc = QJsonDocument::fromJson(originalHeader, &pe);
+    const auto original = originalDoc.object();
+    if (originalHeader.size() >= MaxTraceLine || !originalHeader.endsWith('\n') ||
+        pe.error != QJsonParseError::NoError || !originalDoc.isObject() ||
+        original["type"].toString() != "radardesk" || original["schema"].toInt(-1) != 2 ||
+        !validTraceHeaderMode(original, 2))
+        return fail(error, "Recovery requires a valid RadarDesk schema2 header");
+    if (original.contains("config") &&
+        (!original["config"].isObject() ||
+         QJsonDocument(original["config"].toObject()).toJson(QJsonDocument::Compact).size() > MaxConfigBytes))
+        return fail(error, "Invalid/oversized original metadata");
+    qint64 prefixBytes = 0;
+    const qint64 startOffset = source.pos();
+    // Bound both retained prefix file bytes and decoded replay memory. Leave space
+    // for a replacement header/footer so the derived file can actually be reopened.
+    QCryptographicHash checksum(QCryptographicHash::Sha256);
+    quint64 count = 0, prev = 0;
+    QHash<QString, QPair<quint64, quint64>> sourceOrder;
+    qint64 prevTime = -1;
+    QString reason = QStringLiteral("Incomplete capture: missing terminal footer");
+    while (!source.atEnd()) {
+        const QByteArray line = source.readLine(MaxTraceLine);
+        if (!line.endsWith('\n') || line.size() >= MaxTraceLine) {
+            reason = QStringLiteral("Stopped before incomplete or oversized line");
+            break;
+        }
+        const auto doc = QJsonDocument::fromJson(line, &pe);
+        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            reason = QStringLiteral("Stopped before malformed JSON record");
+            break;
+        }
+        auto o = doc.object();
+        if (o["type"].toString() == "footer") {
+            quint64 expected = 0, dropped = 0, ingress = 0, display = 0, ext = 0;
+            const bool valid =
+                parseUnsignedString(o["count"], &expected) && parseUnsignedString(o["dropped"], &dropped) &&
+                (!o.contains("ingressDropped") || parseUnsignedString(o["ingressDropped"], &ingress)) &&
+                (!o.contains("displayDropped") || parseUnsignedString(o["displayDropped"], &display)) &&
+                (!o.contains("externalCanDropped") ||
+                 (physicalTraceHeader(original) && parseUnsignedString(o["externalCanDropped"], &ext) &&
+                  ext <= ingress)) &&
+                expected == count && o["sha256"].toString() == QString::fromLatin1(checksum.result().toHex());
+            if (valid && source.atEnd() && source.error() == QFileDevice::NoError)
+                return fail(error, "The original recording already has a valid complete footer");
+            reason = valid ? QStringLiteral("Stopped at valid footer followed by extra data")
+                           : QStringLiteral("Original footer invalid or checksum mismatch");
+            break;
+        }
+        RawEvent event;
+        if (!parseEvent(o, &event, 2) ||
+            !validEventMode(event, physicalTraceHeader(original), activeTraceHeader(original)) ||
+            (physicalTraceHeader(original) && !validPhysicalOrder(event, sourceOrder)) || event.seq <= prev ||
+            event.monoNs < prevTime) {
+            reason = QStringLiteral("Stopped before invalid or non-monotonic event");
+            break;
+        }
+        if (count >= ReplayMaxEvents ||
+            prefixBytes + line.size() > ReplayMaxFileBytes - 2LL * MaxConfigBytes) {
+            reason = QStringLiteral("Stopped at bounded replay capacity; remaining source not processed");
+            break;
+        }
+        prev = event.seq;
+        prevTime = event.monoNs;
+        prefixBytes += line.size();
+        checksum.addData(line);
+        ++count;
+    }
+    if (source.error() != QFileDevice::NoError)
+        reason = QStringLiteral("Stopped after a source read error");
+    if (!count)
+        return fail(error, "No contiguous valid event prefix to recover");
+    const QString digest = QString::fromLatin1(checksum.result().toHex());
+    // The new digest certifies the preserved prefix bytes only. It cannot
+    // establish the integrity/authenticity, event count or loss of the original.
+    QJsonObject recovery{{"reason", reason},
+                         {"originalName", info.fileName().left(256)},
+                         {"originalSizeAtOpen", QString::number(sourceSize)},
+                         {"prefixEventCount", QString::number(count)},
+                         {"prefixBytes", QString::number(prefixBytes)},
+                         {"prefixSha256", digest},
+                         {"originalLossUnknown", true},
+                         {"originalIntegrityUnverified", true}};
+    auto config = original["config"].toObject();
+    config["recovery"] = recovery;
+    if (QJsonDocument(config).toJson(QJsonDocument::Compact).size() > MaxConfigBytes)
+        config = QJsonObject{{"recovery", recovery}, {"originalMetadataOmitted", true}};
+    QJsonObject header{{"type", "radardesk"},
+                       {"schema", 2},
+                       {"source", original["source"]},
+                       {"canMode", activeTraceHeader(original)     ? "physical-active"
+                                   : physicalTraceHeader(original) ? "physical-rx"
+                                                                   : "mock"},
+                       {"timebase", "monotonic_ns"},
+                       {"metadataKind", "recovery-prefix"},
+                       {"createdUtc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+                       {"config", config}};
+    QJsonObject footer{
+        {"type", "footer"}, {"count", QString::number(count)}, {"dropped", "0"}, {"sha256", digest}};
+    const QByteArray headerBytes = jsonLine(header), footerBytes = jsonLine(footer);
+    if (prefixBytes + headerBytes.size() + footerBytes.size() > ReplayMaxFileBytes)
+        return fail(error, "Recovered data exceeds replay limit");
+    QFile out(output);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return fail(error, out.errorString());
+    // Second pass copies exact validated prefix bytes with a fresh checksum,
+    // never buffering the complete prefix, and removes only our new output on
+    // any source mutation or output failure.
+    QCryptographicHash copied(QCryptographicHash::Sha256);
+    bool written = source.seek(0) && source.read(originalHeader.size()) == originalHeader &&
+                   source.seek(startOffset) && out.write(headerBytes) == headerBytes.size();
+    qint64 left = prefixBytes;
+    while (written && left > 0) {
+        const QByteArray chunk = source.read(qMin(left, 1024LL * 1024));
+        if (chunk.isEmpty()) {
+            written = false;
+            break;
+        }
+        copied.addData(chunk);
+        written = out.write(chunk) == chunk.size();
+        left -= chunk.size();
+    }
+    written = written && left == 0 && QString::fromLatin1(copied.result().toHex()) == digest &&
+              source.size() == sourceSize && out.write(footerBytes) == footerBytes.size() && out.flush();
+    if (!written) {
+        out.close();
+        out.remove();
+        return fail(error, "Recovered prefix copy failed or source changed");
+    }
+    out.close();
+    if (result)
+        *result = RecoveryResult{count, prefixBytes, reason};
+    return true;
+}
+struct EventHub::ReplayArchive {
+    struct Block {
+        qint64 offset = 0, bytes = 0, firstNs = 0, lastNs = 0;
+        quint64 firstIndex = 0;
+        int count = 0;
+        QByteArray digest;
+    };
+    QString path;
+    qint64 size = 0;
+    QDateTime modified;
+    int schema = 0;
+    bool physical = false, active = false;
+    QJsonObject config;
+    QVector<Block> blocks;
+    QByteArray header, footer;
+    qint64 footerOffset = 0, firstNs = 0, lastNs = 0;
+    quint64 count = 0, dropped = 0, ingress = 0, display = 0, external = 0;
+    QVector<RawEvent> tail;
+    qint64 tailBytes = 0;
+
+    bool open(QFile &f, QString *error) const {
+        const QFileInfo info(path);
+        if (!localTracePath(path) || !info.isFile() || info.isSymLink() || info.size() != size ||
+            info.lastModified() != modified)
+            return fail(error, "Replay source changed; reopen and validate the original file");
+        f.setFileName(path);
+        if (!f.open(QIODevice::ReadOnly) || f.size() != size)
+            return fail(error, "Replay source is no longer accessible");
+        if (f.read(header.size()) != header ||
+            (!footer.isEmpty() && (!f.seek(footerOffset) || f.read(footer.size()) != footer)))
+            return fail(error, "Replay header/footer changed; reopen and validate");
+        return true;
+    }
+    bool checkBlock(QFile &f, int n, QByteArray &bytes, QString *error) const {
+        if (n < 0 || n >= blocks.size())
+            return fail(error, "Replay index is outside validated bounds");
+        const auto &b = blocks[n];
+        if (!f.seek(b.offset))
+            return fail(error, "Replay block seek failed");
+        bytes = f.read(b.bytes);
+        if (bytes.size() != b.bytes ||
+            QCryptographicHash::hash(bytes, QCryptographicHash::Sha256) != b.digest)
+            return fail(error, "Replay block changed or truncated; reopen and validate");
+        return true;
+    }
+    bool readBlock(QFile &f, int n, QVector<RawEvent> &out, QString *error) const {
+        QByteArray bytes;
+        if (!checkBlock(f, n, bytes, error))
+            return false;
+        const auto &b = blocks[n];
+        out.clear();
+        out.reserve(b.count);
+        qsizetype start = 0;
+        while (start < bytes.size()) {
+            const auto newline = bytes.indexOf('\n', start);
+            if (newline < start || newline - start + 1 >= MaxTraceLine)
+                return fail(error, "Invalid indexed replay record");
+            QJsonParseError pe{};
+            const auto doc = QJsonDocument::fromJson(bytes.mid(start, newline - start + 1), &pe);
+            RawEvent e;
+            if (pe.error != QJsonParseError::NoError || !doc.isObject() ||
+                !parseEvent(doc.object(), &e, schema) || !validEventMode(e, physical, active))
+                return fail(error, "Invalid indexed replay record");
+            out.append(std::move(e));
+            start = newline + 1;
+        }
+        if (out.size() != b.count || out.isEmpty() || out.first().monoNs != b.firstNs ||
+            out.last().monoNs != b.lastNs)
+            return fail(error, "Replay block index verification failed");
+        return true;
+    }
+    int blockForIndex(quint64 index) const {
+        if (index >= count)
+            return -1;
+        const auto it = std::upper_bound(blocks.cbegin(), blocks.cend(), index,
+                                         [](quint64 i, const Block &b) { return i < b.firstIndex; });
+        return int(it - blocks.cbegin()) - 1;
+    }
+    bool verifySuffix(quint64 begin, quint64 end, QString *error) const {
+        QFile f;
+        if (!open(f, error))
+            return false;
+        if (begin == end)
+            return true;
+        const int lo = blockForIndex(begin), hi = blockForIndex(end - 1);
+        QByteArray bytes;
+        for (int i = lo; i <= hi; ++i)
+            if (!checkBlock(f, i, bytes, error))
+                return false;
+        return true;
+    }
+    // Locate exact global index of first time >= (or >) cutoff. Nondecreasing
+    // times include equal-time records across block boundaries.
+    bool timeIndex(QFile &f, qint64 cutoff, bool upper, quint64 &index, QString *error) const {
+        const auto it =
+            std::lower_bound(blocks.cbegin(), blocks.cend(), cutoff, [upper](const Block &b, qint64 t) {
+                return upper ? b.lastNs <= t : b.lastNs < t;
+            });
+        if (it == blocks.cend()) {
+            index = count;
+            return true;
+        }
+        QVector<RawEvent> events;
+        if (!readBlock(f, int(it - blocks.cbegin()), events, error))
+            return false;
+        const auto e =
+            std::lower_bound(events.cbegin(), events.cend(), cutoff, [upper](const RawEvent &row, qint64 t) {
+                return upper ? row.monoNs <= t : row.monoNs < t;
+            });
+        index = it->firstIndex + quint64(e - events.cbegin());
+        return true;
+    }
+    bool visit(QFile &f, quint64 begin, quint64 end, const std::function<bool(const RawEvent &)> &fn,
+               QString *error) const {
+        if (begin > end || end > count)
+            return fail(error, "Invalid indexed replay range");
+        if (begin == end)
+            return true;
+        QVector<RawEvent> rows;
+        for (int n = blockForIndex(begin); n <= blockForIndex(end - 1); ++n) {
+            if (!readBlock(f, n, rows, error))
+                return false;
+            const auto offset = blocks[n].firstIndex;
+            const auto lo = qMax(begin, offset) - offset;
+            const auto hi = qMin(end, offset + quint64(rows.size())) - offset;
+            for (quint64 j = lo; j < hi; ++j)
+                if (!fn(rows.at(qsizetype(j))))
+                    return false;
+        }
+        return true;
+    }
+};
+struct EventHub::PreparedSeek {
+    ReplayArchivePtr archive;
+    qint64 position = 0, bytes = 0;
+    quint64 index = 0;
+    QVector<RawEvent> rows;
+};
+
+EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString *error, ReplayCancel cancel,
+                                                   ReplayProgress progress) {
+    if (error)
+        error->clear();
+    const QFileInfo info(path);
+    if (!localTracePath(path) || !info.isFile() || info.isSymLink()) {
+        fail(error, "Trace must be an ordinary local file (not a symbolic link)");
+        return {};
+    }
+    auto a = std::make_shared<ReplayArchive>();
+    a->path = info.absoluteFilePath();
+    a->size = info.size();
+    a->modified = info.lastModified();
+    QFile f(a->path);
+    if (!f.open(QIODevice::ReadOnly) || a->size <= 0 || a->size > ReplayMaxFileBytes || f.size() != a->size) {
+        fail(error, "Trace unavailable or exceeds 2 GiB replay file limit");
+        return {};
+    }
+    a->header = f.readLine(MaxTraceLine);
+    QJsonParseError pe{};
+    auto doc = QJsonDocument::fromJson(a->header, &pe);
+    const auto h = doc.object();
+    a->schema = h["schema"].toInt(-1);
+    if (!doc.isObject() || !a->header.endsWith('\n') || a->header.size() >= MaxTraceLine ||
+        pe.error != QJsonParseError::NoError || h["type"].toString() != "radardesk" ||
+        (a->schema != 1 && a->schema != 2) || !validTraceHeaderMode(h, a->schema) ||
+        (h.contains("config") &&
+         (!h["config"].isObject() ||
+          QJsonDocument(h["config"].toObject()).toJson(QJsonDocument::Compact).size() > MaxConfigBytes))) {
+        fail(error, "Invalid RadarDesk trace header or oversized metadata");
+        return {};
+    }
+    a->config = h["config"].toObject();
+    a->physical = physicalTraceHeader(h);
+    a->active = activeTraceHeader(h);
+    QHash<QString, QPair<quint64, quint64>> sourceOrder;
+    quint64 prev = 0;
+    qint64 prevTime = -1;
+    QCryptographicHash checksum(QCryptographicHash::Sha256), blockHash(QCryptographicHash::Sha256);
+    ReplayArchive::Block block;
+    QQueue<RawEvent> tail;
+    auto finishBlock = [&] {
+        if (!block.count)
+            return;
+        block.digest = blockHash.result();
+        a->blocks.append(block);
+        block = ReplayArchive::Block{};
+        blockHash.reset();
+    };
+    if (progress)
+        progress(0, a->size);
+    while (!f.atEnd()) {
+        if (cancel && cancel()) {
+            fail(error, "Replay preparation cancelled");
+            return {};
+        }
+        const qint64 offset = f.pos();
+        const QByteArray line = f.readLine(MaxTraceLine);
+        if (!line.endsWith('\n') || line.size() >= MaxTraceLine || f.pos() > a->size) {
+            fail(error, "Incomplete or oversized trace record");
+            return {};
+        }
+        doc = QJsonDocument::fromJson(line, &pe);
+        if (pe.error != QJsonParseError::NoError || !doc.isObject() || !a->footer.isEmpty()) {
+            fail(error, "Invalid trace JSON or data after footer");
+            return {};
+        }
+        const auto o = doc.object();
+        if (a->schema == 2 && o["type"].toString() == "footer") {
+            quint64 expected = 0;
+            if (!parseUnsignedString(o["count"], &expected) ||
+                !parseUnsignedString(o["dropped"], &a->dropped) ||
+                (o.contains("ingressDropped") && !parseUnsignedString(o["ingressDropped"], &a->ingress)) ||
+                (o.contains("displayDropped") && !parseUnsignedString(o["displayDropped"], &a->display)) ||
+                (o.contains("externalCanDropped") &&
+                 (!a->physical || !parseUnsignedString(o["externalCanDropped"], &a->external) ||
+                  a->external > a->ingress)) ||
+                expected != a->count ||
+                o["sha256"].toString() != QString::fromLatin1(checksum.result().toHex())) {
+                fail(error, "Trace footer count/checksum mismatch");
+                return {};
+            }
+            a->footer = line;
+            a->footerOffset = offset;
+            continue;
+        }
+        RawEvent e;
+        if (a->count >= ReplayMaxEvents || !parseEvent(o, &e, a->schema) ||
+            !validEventMode(e, a->physical, a->active) ||
+            (a->physical && !validPhysicalOrder(e, sourceOrder)) || e.seq <= prev || e.monoNs < prevTime) {
+            fail(error, "Invalid trace event, non-monotonic order or replay event limit exceeded");
+            return {};
+        }
+        if (block.count && (block.count >= 512 || block.bytes + line.size() > 1024 * 1024))
+            finishBlock();
+        if (!block.count) {
+            block.offset = offset;
+            block.firstIndex = a->count;
+            block.firstNs = e.monoNs;
+            if (progress)
+                progress(offset, a->size);
+        }
+        block.bytes += line.size();
+        ++block.count;
+        block.lastNs = e.monoNs;
+        blockHash.addData(line);
+        if (a->schema == 2)
+            checksum.addData(line);
+        if (!a->count)
+            a->firstNs = e.monoNs;
+        a->lastNs = e.monoNs;
+        ++a->count;
+        prev = e.seq;
+        prevTime = e.monoNs;
+        a->tailBytes += eventBytes(e);
+        tail.enqueue(std::move(e));
+        while (tail.size() > HistoryLimit || a->tailBytes > HistoryByteLimit)
+            a->tailBytes -= eventBytes(tail.dequeue());
+    }
+    finishBlock();
+    if (f.error() != QFileDevice::NoError || f.pos() != a->size || (a->schema == 2 && a->footer.isEmpty()) ||
+        (cancel && cancel())) {
+        fail(error, "Trace incomplete, changed, missing integrity footer or preparation cancelled");
+        return {};
+    }
+    // Verify identity again; same-size malicious changes to unread blocks will
+    // also fail their stored SHA-256 before any future lazy delivery.
+    QFile proof;
+    if (!a->open(proof, error))
+        return {};
+    a->tail = std::move(tail);
+    if (progress)
+        progress(a->size, a->size);
+    return a;
+}
+EventHub::ReplayArchivePtr EventHub::replayArchive() const {
+    return m_replayArchive;
+}
+EventHub::PreparedSeekPtr EventHub::prepareReplaySeek(const ReplayArchivePtr &a, qint64 pos, QString *error,
+                                                      ReplayCancel cancel, ReplayProgress progress) {
+    if (error)
+        error->clear();
+    if (!a) {
+        fail(error, "No validated replay archive");
+        return {};
+    }
+    auto out = std::make_shared<PreparedSeek>();
+    out->archive = a;
+    out->position = qBound(qint64(0), pos, a->lastNs - a->firstNs);
+    QFile f;
+    if (!a->open(f, error))
+        return {};
+    if (cancel && cancel()) {
+        fail(error, "Replay seek cancelled");
+        return {};
+    }
+    if (!a->timeIndex(f, a->firstNs + out->position, true, out->index, error))
+        return {};
+    QVector<RawEvent> events;
+    bool done = false;
+    for (int n = out->index ? a->blockForIndex(out->index - 1) : -1; n >= 0 && !done; --n) {
+        if (cancel && cancel()) {
+            fail(error, "Replay seek cancelled");
+            return {};
+        }
+        if (!a->readBlock(f, n, events, error))
+            return {};
+        const auto k = a->blocks[n].firstIndex;
+        for (qsizetype i = qsizetype(qMin(out->index - k, quint64(events.size()))); i > 0;) {
+            auto &e = events[--i];
+            const auto bytes = eventBytes(e);
+            if (out->rows.size() >= HistoryLimit || bytes > HistoryByteLimit - out->bytes) {
+                done = true;
+                break;
+            }
+            out->rows.append(std::move(e));
+            out->bytes += bytes;
+        }
+        if (progress)
+            progress(out->rows.size(), qMin(out->index, quint64(HistoryLimit)));
+    }
+    std::reverse(out->rows.begin(), out->rows.end());
+    if (cancel && cancel()) {
+        fail(error, "Replay seek cancelled");
+        return {};
+    }
+    return out;
+}
+void EventHub::commitPreparedSeek(const PreparedSeek &s) {
+    m_position = s.position;
+    if (m_playing)
+        m_replayWall.restart();
+    clearScene(false);
+    m_replayIndex = s.index;
+    m_health.accepted = s.index;
+    m_health.historyBytes = s.bytes;
+    m_health.historyEvicted += s.index - quint64(s.rows.size());
+    for (const auto &e : s.rows)
+        m_history.enqueue(e);
+    for (qsizetype i = 0; i < s.rows.size(); i += BatchLimit)
+        emit eventBatch(s.rows.mid(i, BatchLimit));
+    emit replayPositionChanged(m_position, m_duration);
+}
+bool EventHub::installPreparedReplay(const ReplayArchivePtr &a, QString *error) {
+    if (error)
+        error->clear();
+    if (m_recorder || externalCanActive())
+        return fail(error, "Stop recording and physical CAN RX before opening a trace");
+    if (!a)
+        return fail(error, "No validated replay archive");
+    if (!a->verifySuffix(a->count - quint64(a->tail.size()), a->count, error))
+        return false;
+    PreparedSeek tail;
+    tail.archive = a;
+    tail.position = a->lastNs - a->firstNs;
+    tail.index = a->count;
+    tail.bytes = a->tailBytes;
+    tail.rows = a->tail;
+    stopMock();
+    pauseReplay();
+    m_replay = true;
+    m_armed = false;
+    m_replayArchive = a;
+    m_replayConfig = a->config;
+    m_replayCanMode = a->active ? "physical-active" : a->physical ? "physical-rx" : "mock";
+    m_physicalCaptureContext = false;
+    m_physicalCaptureActive = false;
+    clearScene();
+    m_health.recordDropped = a->dropped;
+    m_health.ingressDropped = a->ingress;
+    m_health.externalCanDropped = a->external;
+    m_health.displayDropped = a->display;
+    for (auto it = m_external.begin(); it != m_external.end(); ++it)
+        it->active = false;
+    m_duration = tail.position;
+    commitPreparedSeek(tail);
+    emit stateChanged();
+    return true;
+}
+bool EventHub::loadReplay(const QString &path, QString *error) {
+    if (m_recorder || externalCanActive())
+        return fail(error, "Stop recording and physical CAN RX before opening a trace");
+    const auto a = prepareReplay(path, error);
+    return a && installPreparedReplay(a, error);
+}
+bool EventHub::applyPreparedReplaySeek(const PreparedSeekPtr &s, QString *error) {
+    if (error)
+        error->clear();
+    if (!m_replay || !s || !m_replayArchive || s->archive != m_replayArchive)
+        return fail(error, "Stale or unavailable prepared replay seek");
+    if (!m_replayArchive->verifySuffix(s->index - quint64(s->rows.size()), s->index, error)) {
+        invalidateReplay(error ? *error : QStringLiteral("Replay source changed"));
+        return false;
+    }
+    commitPreparedSeek(*s);
+    return true;
+}
+void EventHub::rejectPreparedReplayRead(const ReplayArchivePtr &archive, const QString &reason) {
+    if (m_replay && archive && archive == m_replayArchive)
+        invalidateReplay(reason);
+}
+void EventHub::invalidateReplay(const QString &reason) {
+    pauseReplay();
+    m_replayArchive.reset();
+    m_replayIndex = 0;
+    clearScene(false);
+    m_health.accepted = 0;
+    // Stay in replay mode with TX locked, rather than falling through to live mode.
+    m_armed = false;
+    emit notice(reason);
+    emit stateChanged();
+}
+void EventHub::leaveReplay() {
+    if (!m_replay)
+        return;
+    pauseReplay();
+    m_replay = false;
+    m_armed = false;
+    m_replayArchive.reset();
+    m_replayConfig = QJsonObject{};
+    m_replayCanMode.clear();
+    m_position = m_duration = 0;
+    m_replayIndex = 0;
+    clearScene();
+    emit replayPositionChanged(0, 0);
+    emit stateChanged();
+}
+void EventHub::seekReplay(qint64 pos) {
+    if (!m_replay || !m_replayArchive)
+        return;
+    QString error;
+    const auto ready = prepareReplaySeek(m_replayArchive, pos, &error);
+    if (!ready) {
+        invalidateReplay(error);
+        return;
+    }
+    applyPreparedReplaySeek(ready, &error);
+}
+void EventHub::playReplay() {
+    if (!m_replay || m_playing || !m_replayArchive || !m_replayArchive->count)
+        return;
+    if (m_position >= m_duration)
+        seekReplay(0);
+    if (!m_replayArchive || m_duration == 0)
+        return;
+    m_playing = true;
+    m_replayWall.start();
+    m_replayTimer.start();
+    emit stateChanged();
+}
+void EventHub::pauseReplay() {
+    if (!m_playing)
+        return;
+    m_playing = false;
+    m_replayTimer.stop();
+    emit stateChanged();
+}
+void EventHub::replayTick() {
+    if (!m_playing || !m_replayArchive)
+        return;
+    const auto a = m_replayArchive;
+    const qint64 dt = m_replayWall.nsecsElapsed();
+    m_replayWall.restart();
+    const double advance = double(dt) * m_speed;
+    const qint64 remaining = m_duration - m_position;
+    m_position += advance >= double(remaining) ? remaining : qint64(qMax(0.0, advance));
+    QFile f;
+    QString error;
+    if (!a->open(f, &error)) {
+        invalidateReplay(error);
+        return;
+    }
+    QVector<RawEvent> batch, rows;
+    bool done = false;
+    while (m_replayIndex < a->count && batch.size() < BatchLimit && !done) {
+        const int n = a->blockForIndex(m_replayIndex);
+        if (!a->readBlock(f, n, rows, &error)) {
+            invalidateReplay(error);
+            return;
+        }
+        for (auto i = qsizetype(m_replayIndex - a->blocks[n].firstIndex);
+             i < rows.size() && batch.size() < BatchLimit; ++i) {
+            const auto &e = rows[i];
+            if (e.monoNs - a->firstNs > m_position) {
+                done = true;
+                break;
+            }
+            ++m_replayIndex;
+            appendScene(e, false);
+            batch.append(e);
+            ++m_health.accepted;
+        }
+    }
+    if (!batch.isEmpty())
+        emit eventBatch(batch);
+    emit replayPositionChanged(m_position, m_duration);
+    if (m_position >= m_duration && m_replayIndex >= a->count)
+        pauseReplay();
+}
+QJsonObject EventHub::replayConfig() const {
+    return m_replayConfig;
+}
+bool EventHub::replayPlaying() const {
+    return m_playing;
+}
+qint64 EventHub::replayDurationNs() const {
+    return m_duration;
+}
+qint64 EventHub::replayStartNs() const {
+    return m_replayArchive ? m_replayArchive->firstNs : 0;
+}
+qint64 EventHub::replayPositionNs() const {
+    return m_position;
+}
+void EventHub::setReplaySpeed(double v) {
+    if (std::isfinite(v))
+        m_speed = qBound(.05, v, 16.0);
+}
+double EventHub::replaySpeed() const {
+    return m_speed;
+}
+bool EventHub::exportCsv(const QString &path, QString *error) const {
+    if (error)
+        error->clear();
+    if (!localTracePath(path) || (m_replay && !m_replayArchive))
+        return fail(error, "Invalid export destination or invalidated replay");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return fail(error, f.errorString());
+    const auto csv = [](QString s) {
+        // A spreadsheet may evaluate quoted cells as formulas; quote formula-like
+        // metadata with an apostrophe. JSONL still preserves exact original text.
+        const QString trimmed = s.trimmed();
+        if ((!s.isEmpty() && (s[0] == '\t' || s[0] == '\r' || s[0] == '\n')) ||
+            (!trimmed.isEmpty() && QStringLiteral("=+-@").contains(trimmed[0])))
+            s.prepend(QLatin1Char('\''));
+        s.replace('"', "\"\"");
+        return (QStringLiteral("\"") + s + QStringLiteral("\"")).toUtf8();
+    };
+    const auto cleanup = [&] {
+        f.close();
+        f.remove();
+    };
+    auto write = [&](const QByteArray &a) { return f.write(a) == a.size(); };
+    if (!write("seq,mono_ns,capture_ns,device_ns,source,source_seq,epoch,channel,direction,id,fd,extended,"
+               "brs,len,hex,note,tx_owner,esi\r\n")) {
+        const auto why = f.errorString();
+        cleanup();
+        return fail(error, why);
+    }
+    const auto emitRow = [&](const RawEvent &e) {
+        QList<QByteArray> v = {QByteArray::number(e.seq),
+                               QByteArray::number(e.monoNs),
+                               QByteArray::number(e.captureMonoNs),
+                               QByteArray::number(e.deviceTimestampNs),
+                               csv(e.sourceKey),
+                               QByteArray::number(e.sourceSeq),
+                               QByteArray::number(e.epoch),
+                               csv(e.channel),
+                               csv(e.tx ? "TX" : "RX"),
+                               csv(e.serial ? "" : formatId(e.can.id)),
+                               e.serial ? "" : QByteArray::number(e.can.fd),
+                               e.serial ? "" : QByteArray::number(e.can.extended),
+                               e.serial ? "" : QByteArray::number(e.can.brs),
+                               QByteArray::number(e.data.size()),
+                               csv(hexBytes(e.data)),
+                               csv(e.note),
+                               QByteArray::number(e.txOwner),
+                               e.serial ? "" : QByteArray::number(e.can.esi)};
+        return write(v.join(',') + "\r\n") || fail(error, f.errorString());
+    };
+    bool ok = true;
+    if (m_replay) {
+        QFile in;
+        ok = m_replayArchive->open(in, error) &&
+             m_replayArchive->visit(in, 0, m_replayArchive->count, emitRow, error);
+    } else {
+        for (const auto &e : snapshot())
+            if (!emitRow(e)) {
+                ok = false;
+                break;
+            }
+    }
+    if (!ok || !f.flush()) {
+        const auto why = error && !error->isEmpty() ? *error : f.errorString();
+        cleanup();
+        return fail(error, why);
+    }
+    return true;
+}
+bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
+                            QString *error) const {
+    if (error)
+        error->clear();
+    if (!localTracePath(path) || (m_replay && !m_replayArchive) || centerMonoNs < 0 || beforeNs < 0 ||
+        afterNs < 0)
+        return fail(error, "Invalid fault window");
+    const qint64 start = beforeNs > centerMonoNs ? 0 : centerMonoNs - beforeNs;
+    const qint64 end = afterNs > std::numeric_limits<qint64>::max() - centerMonoNs
+                           ? std::numeric_limits<qint64>::max()
+                           : centerMonoNs + afterNs;
+    const auto source = m_replay ? QVector<RawEvent>{} : snapshot();
+    QFile in;
+    quint64 first = 0, last = 0;
+    qint64 availableFirstNs = 0, availableLastNs = 0, actualFirstNs = 0, actualLastNs = 0;
+    if (m_replay) {
+        const auto a = m_replayArchive;
+        if (!a->open(in, error) || !a->timeIndex(in, start, false, first, error) ||
+            !a->timeIndex(in, end, true, last, error))
+            return false;
+        if (first == last)
+            return fail(error, "No retained raw events in requested window");
+        availableFirstNs = a->firstNs;
+        availableLastNs = a->lastNs;
+        if (!a->visit(
+                in, first, first + 1,
+                [&](const RawEvent &e) {
+                    actualFirstNs = e.monoNs;
+                    return true;
+                },
+                error) ||
+            !a->visit(
+                in, last - 1, last,
+                [&](const RawEvent &e) {
+                    actualLastNs = e.monoNs;
+                    return true;
+                },
+                error))
+            return false;
+    } else {
+        const auto lo = std::lower_bound(source.cbegin(), source.cend(), start,
+                                         [](const RawEvent &e, qint64 ns) { return e.monoNs < ns; });
+        const auto hi = std::upper_bound(lo, source.cend(), end,
+                                         [](qint64 ns, const RawEvent &e) { return ns < e.monoNs; });
+        if (lo == hi)
+            return fail(error, "No retained raw events in requested window");
+        first = quint64(lo - source.cbegin());
+        last = quint64(hi - source.cbegin());
+        actualFirstNs = lo->monoNs;
+        actualLastNs = (hi - 1)->monoNs;
+        availableFirstNs = source.first().monoNs;
+        availableLastNs = source.last().monoNs;
+    }
+    const auto h = health();
+    QJsonObject config;
+    config["kind"] = "fault-window";
+    config["sourceScope"] = m_replay ? "complete-loaded-replay" : "retained-live-history";
+    config["centerMonoNs"] = QString::number(centerMonoNs);
+    config["requestedBeforeNs"] = QString::number(beforeNs);
+    config["requestedAfterNs"] = QString::number(afterNs);
+    config["requestedStartNs"] = QString::number(start);
+    config["requestedEndNs"] = QString::number(end);
+    config["actualFirstEventNs"] = QString::number(actualFirstNs);
+    config["actualLastEventNs"] = QString::number(actualLastNs);
+    config["availableFirstEventNs"] = QString::number(availableFirstNs);
+    config["availableLastEventNs"] = QString::number(availableLastNs);
+    config["leftBoundaryOutsideAvailableRange"] = start < availableFirstNs || beforeNs > centerMonoNs;
+    config["rightBoundaryOutsideAvailableRange"] = end > availableLastNs;
+    config["lossScope"] = "source-session aggregate; not attributable to this exact slice; display drops do "
+                          "not imply raw drops";
+    config["sourceIngressDropped"] = QString::number(h.ingressDropped);
+    config["sourceDisplayDropped"] = QString::number(h.displayDropped);
+    config["sourceRecordDropped"] = QString::number(h.recordDropped);
+    config["sourceHistoryEvicted"] = QString::number(h.historyEvicted);
+    config["coverageNote"] = "Only retained events are exported; boundary coverage, absence of traffic, and "
+                             "missing raw events cannot be inferred from time bounds alone.";
+    QJsonObject header;
+    header["type"] = "radardesk";
+    header["schema"] = 2;
+    header["source"] = "mixed";
+    const bool physical = m_replay ? m_replayArchive->physical : m_physicalCaptureContext;
+    const bool active = m_replay ? m_replayArchive->active : m_physicalCaptureActive;
+    header["canMode"] = active ? "physical-active" : physical ? "physical-rx" : "mock";
+    header["timebase"] = "monotonic_ns";
+    header["createdUtc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    header["metadataKind"] = "fault-window";
+    header["config"] = config;
+    QFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return fail(error, out.errorString());
+    const auto write = [&](const QByteArray &b) { return out.write(b) == b.size(); };
+    const auto cleanup = [&] {
+        out.close();
+        out.remove();
+    };
+    if (!write(jsonLine(header))) {
+        const auto why = out.errorString();
+        cleanup();
+        return fail(error, why);
+    }
+    QCryptographicHash checksum(QCryptographicHash::Sha256);
+    quint64 count = 0;
+    const auto emitRow = [&](const RawEvent &e) {
+        const QByteArray line = jsonLine(eventJson(e));
+        if (out.pos() + line.size() > ReplayMaxFileBytes - 2LL * MaxConfigBytes)
+            return fail(error, "Export exceeds bounded replay file size");
+        if (!write(line))
+            return fail(error, out.errorString());
+        checksum.addData(line);
+        ++count;
+        return true;
+    };
+    bool ok = true;
+    if (m_replay)
+        ok = m_replayArchive->visit(in, first, last, emitRow, error);
+    else
+        for (quint64 i = first; i < last; ++i)
+            if (!emitRow(source.at(qsizetype(i)))) {
+                ok = false;
+                break;
+            }
+    if (!ok) {
+        cleanup();
+        return false;
+    }
+    QJsonObject footer;
+    footer["type"] = "footer";
+    footer["count"] = QString::number(count);
+    footer["dropped"] = "0";
+    // Preserve conservative upstream warning counters, explicitly source-session scope in metadata.
+    footer["ingressDropped"] = QString::number(h.ingressDropped);
+    footer["displayDropped"] = QString::number(h.displayDropped);
+    if (physical)
+        footer["externalCanDropped"] = QString::number(h.externalCanDropped);
+    footer["sha256"] = QString::fromLatin1(checksum.result().toHex());
+    if (!write(jsonLine(footer)) || !out.flush()) {
+        const auto why = out.errorString();
+        cleanup();
+        return fail(error, why);
+    }
+    return true;
+}
+HealthStats EventHub::health() const {
+    auto h = m_health;
+    h.ingressDropped += m_ingressDroppedBase;
+    h.recorded += m_recordedBase;
+    h.recordDropped += m_recordDroppedBase;
+    h.lastRecordedSequence = m_lastRecordedSequence;
+    if (m_producer) {
+        std::lock_guard<std::mutex> g(m_producer->mutex);
+        h.ingressDepth = m_producer->mailbox.size();
+        h.ingressBytes = m_producer->bytes;
+        h.ingressDropped += m_producer->dropped;
+    }
+    if (m_recorder) {
+        std::lock_guard<std::mutex> g(m_recorder->mutex);
+        h.recordDepth = m_recorder->queue.size();
+        h.recordBytes = m_recorder->bytes;
+        h.recorded += m_recorder->recorded;
+        h.recordDropped += m_recorder->dropped;
+        h.lastRecordedSequence = m_recorder->lastRecordedSeq;
+    }
+    h.displayDepth = m_pending.size();
+    h.txDepth = m_tx.size() + (m_physicalTxPending != 0);
+    return h;
+}
+quint64 EventHub::droppedCount() const {
+    const auto h = health();
+    return h.ingressDropped + h.displayDropped + h.recordDropped;
+}
+quint64 EventHub::totalCount() const {
+    return m_health.accepted;
+}
+} // namespace rd

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <QWidget>
+#include <QHash>
+#include <QJsonObject>
+#include <QElapsedTimer>
+#include "core/engine.h"
+class QTableView;
+class QComboBox;
+class QLineEdit;
+class QCheckBox;
+class QSpinBox;
+class QTimer;
+class QPushButton;
+class QLabel;
+class QListWidget;
+class QListWidgetItem;
+class QSortFilterProxyModel;
+class QMenu;
+
+namespace rd {
+struct CanRxFilter {
+    QString channel;
+    quint32 id = 0;
+    // 0 = any, 1 = standard / Classic, 2 = extended / FD.
+    int idFormat = 0, frameFormat = 0;
+    bool valid = false;
+    bool matches(const QString &ch, quint32 frameId, bool extended, bool fd, bool tx) const {
+        return valid && !tx && channel == ch && id == frameId &&
+               (idFormat == 0 || (idFormat == 2) == extended) &&
+               (frameFormat == 0 || (frameFormat == 2) == fd);
+    }
+    bool operator==(const CanRxFilter &other) const {
+        return channel == other.channel && id == other.id && idFormat == other.idFormat &&
+               frameFormat == other.frameFormat && valid == other.valid;
+    }
+};
+struct TerminalLine {
+    QString sourceKey, channel, text, panelRole;
+    quint32 canId = 0;
+    bool serial = false, extended = false, fd = false;
+    QVector<quint64> fragmentSeqs;
+    quint64 firstSeq = 0, lastSeq = 0;
+    qint64 firstMonoNs = 0, lastMonoNs = 0;
+    quint64 epoch = 0;
+    bool complete = false, uncertain = false, replay = false;
+    bool tx = false, rawFragment = false, fragmentRefsComplete = true;
+    QString boundaryReason;
+};
+class TraceModel;
+class TraceProxy;
+class TracePanel : public QWidget {
+    Q_OBJECT
+  public:
+    explicit TracePanel(EventHub *, QWidget *parent = nullptr);
+    void selectSeq(quint64);
+    // True only when the exact retained CAN raw event is selected.
+    // adjustDisplayOnly explicitly allows replacing conflicting view filters.
+    bool revealEvent(quint64 seq, bool adjustDisplayOnly = false);
+    void setChannelFilter(const QString &);
+    void showAggregate(bool);
+    void setFrozen(bool);
+    void setChangedOnly(bool);
+    // Name keys: low CAN ID, set 0x80000000 for an extended ID.
+    void setDbcNames(const QString &channel, const QHash<quint64, QString> &names);
+    void focusFilter(const QString &channel, quint32 id, bool extended, bool fd, bool tx);
+    bool exportVisibleCsv(const QString &path, QString *error = nullptr) const;
+    bool saveFilterPreset(const QString &name, bool replace = false);
+    bool applyFilterPreset(const QString &name);
+    void resetColumns();
+    void refreshTheme();
+    QJsonObject config() const;
+    void applyConfig(const QJsonObject &);
+  signals:
+    void eventSelected(quint64);
+    void eventMarked(quint64);
+    void configChanged();
+
+  protected:
+    void showEvent(QShowEvent *) override;
+
+  private:
+    EventHub *hub_;
+    TraceModel *model_;
+    TraceProxy *proxy_;
+    QTableView *table_;
+    QComboBox *channel_, *direction_, *view_, *frameType_, *idFormat_, *idMode_, *presets_;
+    QLineEdit *id_, *hex_;
+    QCheckBox *frozenCheck_, *follow_, *changedOnly_;
+    QTimer *filterTimer_;
+    QLineEdit *search_;
+    QLabel *status_, *filterStatus_;
+    QJsonObject savedPresets_;
+    QHash<int, int> columnWidths_;
+    bool restoringConfig_ = false, nameColumnTouched_ = false;
+    QMenu *columns_;
+    bool frozen_ = false, autoScrolling_ = false;
+    quint64 lastNotifiedSeq_ = 0, sceneGeneration_ = 0;
+    QString linkMessage_;
+    void filtersChanged();
+    void refreshStatus();
+    void copySelection();
+    void nextMatch();
+    void followLatest();
+    QJsonObject filterConfig() const;
+    void applyFilterConfig(const QJsonObject &);
+    void refreshPresetList();
+    void refreshColumnMenu();
+    void updatePeriodColumns(bool aggregate);
+    void contextMenu(const QPoint &);
+};
+
+class TerminalPanel : public QWidget {
+    Q_OBJECT
+  public:
+    enum class Kind { Console, Log, Uart };
+    explicit TerminalPanel(EventHub *, Kind, QWidget *parent = nullptr);
+    void setChannel(const QString &);
+    void selectSeq(quint64);
+    bool revealLine(quint64 seq);
+    bool currentLine(TerminalLine *out) const;
+    bool requestRevealCurrent();
+    bool requestNearbyCurrent();
+    bool passiveLogSubscription(CanRxFilter *out) const;
+    void refreshTheme();
+    QJsonObject config() const;
+    void applyConfig(const QJsonObject &);
+  signals:
+    void eventSelected(quint64);
+    void configChanged();
+    void textLineReady(const rd::TerminalLine &line);
+    void lineSelected(const rd::TerminalLine &line);
+    void revealRequested(quint64 seq);
+    void nearbyCanRequested(quint64 seq);
+
+  protected:
+    void showEvent(QShowEvent *) override;
+
+  private:
+    struct Stream {
+        QByteArray pending;
+        quint64 firstSeq = 0, lastSeq = 0;
+        qint64 firstNs = 0;
+        QVector<quint64> fragments;
+        qint64 lastArrivalMs = 0;
+        RawEvent lastEvent;
+    };
+    EventHub *hub_;
+    Kind kind_;
+    QComboBox *channel_, *codec_, *framing_;
+    QComboBox *rxIdFormat_ = nullptr, *rxFrameFormat_ = nullptr;
+    CanRxFilter appliedRx_;
+    QLineEdit *rx_ = nullptr, *tx_ = nullptr, *input_ = nullptr, *filter_ = nullptr;
+    QCheckBox *follow_ = nullptr;
+    QSpinBox *timeout_ = nullptr;
+    QTimer *timeoutTimer_ = nullptr, *filterTimer_ = nullptr;
+    QElapsedTimer arrivalClock_;
+    quint64 rolledLines_ = 0, partialCount_ = 0, sourceGapCount_ = 0;
+    qint64 viewBytes_ = 0;
+    QCheckBox *fd_ = nullptr, *brs_ = nullptr, *extended_ = nullptr, *hex_ = nullptr;
+    QPushButton *send_ = nullptr;
+    QLabel *state_, *pending_;
+    QListWidget *lines_;
+    QHash<QString, Stream> streams_;
+    struct SourceProgress {
+        quint64 epoch = 0, last = 0;
+        bool uncertain = false;
+    };
+    QHash<QString, SourceProgress> sourceProgress_;
+    bool rebuilding_ = false, autoScrolling_ = false;
+    quint64 highestSeenSeq_ = 0, focusedFragmentSeq_ = 0;
+    QListWidgetItem *lastNotifiedItem_ = nullptr;
+    quint64 lineGeneration_ = 0;
+    QString linkFeedback_;
+    bool refreshConfig();
+    CanRxFilter currentRxFilter() const;
+    void rebuild();
+    void ingest(const QVector<RawEvent> &);
+    void consume(const RawEvent &);
+    void appendLine(const RawEvent &, const QString &, const QByteArray &, quint64, bool,
+                    const QVector<quint64> &fragments = {}, const QString &reason = {},
+                    qint64 firstMonoNs = -1);
+    void applyViewFilter();
+    void flushTimeouts();
+    void refreshPending();
+    void notifyLineSelection(QListWidgetItem *);
+    void terminalContextMenu(const QPoint &);
+    bool retainedRaw(quint64, RawEvent *) const;
+    void followLatest();
+    void copySelection();
+    void saveView();
+    void nextMatch();
+    void updateState();
+    void sendCommand();
+};
+} // namespace rd
+
+Q_DECLARE_METATYPE(rd::TerminalLine)

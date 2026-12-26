@@ -1,0 +1,16 @@
+# Third-party components
+
+RadarDesk's original project source is licensed under MIT. The application links to Qt modules; Qt is not relicensed by this project.
+
+- Qt Core, Gui and Widgets; optionally Qt SerialPort. Use these components under the license that accompanies the Qt version/distribution you install (open-source or commercial terms as applicable). [Qt licensing](https://www.qt.io/licensing/) · [Qt legal information](https://doc.qt.io/qt-6/licensing-in-qt.html).
+- CMake, the C++ compiler, test tools and operating-system libraries are build/runtime dependencies under their own licenses, not bundled source.
+- The DBC codec in dbc/ is original project code; the example database is synthetic.
+- ZLG device names identify optional interoperability only. No proprietary ZLG binaries, headers, firmware, documentation copies or trademarks as branding are distributed. RadarDesk is not affiliated with ZLG or Vector.
+- Do not add a vendor SDK or externally licensed database unless its redistribution terms have been checked and the required notices are retained.
+
+A source-only repository avoids bundling Qt or vendor runtime libraries. A separate binary release requires the publisher to comply with applicable Qt/OS dependency distribution terms and supply any required notices/source information based on its build.
+
+
+## Optional official ZLG SDK (not redistributed)
+
+The optional Windows x64 RX adapter uses user-supplied official ZLG CAN(FD) SDK declarations (2025-08-06 x64 package). Factory DLLs, import libraries, headers, configuration files and installers are not included in this project or release package. Obtain them from the manufacturer: https://www.zlg.cn/can/down/down/id/223.html. The separately obtained package includes its own copyright/redistribution/disclaimer conditions; follow that license and Microsoft's runtime license. No manufacturer endorsement is implied.

@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: MIT
+#include "ui/channel_stats.h"
+#include "ui/theme.h"
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QComboBox>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QTimer>
+#include <QSignalBlocker>
+#include <QVariant>
+#include <QFrame>
+#include <QStyledItemDelegate>
+#include <QPainter>
+#include <QApplication>
+#include <QStyle>
+#include <algorithm>
+#include <limits>
+
+namespace rd {
+ChannelMeasure &ChannelMeasure::operator+=(const ChannelMeasure &b) {
+    rx += b.rx;
+    tx += b.tx;
+    payload += b.payload;
+    fd += b.fd;
+    classic += b.classic;
+    brs += b.brs;
+    standard += b.standard;
+    extended += b.extended;
+    return *this;
+}
+void ChannelStatsModel::clear() {
+    sources_.clear();
+    sourceIndex_.clear();
+    samples_.clear();
+    latestNs_ = -1;
+    sampleLostNs_ = -1;
+    ignoredEvents_ = 0;
+    lastSeenSeq_ = 0;
+}
+void ChannelStatsModel::ingest(const QVector<RawEvent> &events) {
+    for (const auto &e : events) {
+        if (e.monoNs < 0 || e.channel.isEmpty())
+            continue;
+        if (e.seq && e.seq <= lastSeenSeq_)
+            continue;
+        if (e.seq)
+            lastSeenSeq_ = e.seq;
+        latestNs_ = qMax(latestNs_, e.monoNs);
+        const QString stream = e.sourceKey.isEmpty() ? QStringLiteral("未知来源") : e.sourceKey;
+        // The hub assigns distinct local/mock RX/TX stream keys. They are
+        // one logical mock channel, but sequence counters remain independent.
+        const bool mock = stream == QStringLiteral("mock/") + e.channel + QStringLiteral("/rx") ||
+                          stream == QStringLiteral("mock/") + e.channel + QStringLiteral("/tx") ||
+                          stream == QStringLiteral("local/") + e.channel + QStringLiteral("/rx") ||
+                          stream == QStringLiteral("local/") + e.channel + QStringLiteral("/tx");
+        const QString source =
+            mock ? (e.serial ? QStringLiteral("MOCK UART") : QStringLiteral("MOCK CAN")) : stream;
+        const QString identity = (e.serial ? QStringLiteral("uart|") : QStringLiteral("can|")) +
+                                 QString::number(e.channel.size()) + QLatin1Char(':') + e.channel + source;
+        auto it = sourceIndex_.constFind(identity);
+        int idx = 0;
+        if (it == sourceIndex_.cend()) {
+            if (sources_.size() >= MaxSources) {
+                ++ignoredEvents_;
+                continue;
+            }
+            idx = sources_.size();
+            Source s;
+            s.channel = e.channel;
+            s.source = source;
+            s.serial = e.serial;
+            sources_.append(s);
+            sourceIndex_.insert(identity, idx);
+        } else
+            idx = it.value();
+        Source &s = sources_[idx];
+        ChannelMeasure m;
+        m.rx = e.tx ? 0 : 1;
+        m.tx = e.tx ? 1 : 0;
+        m.payload = quint64(e.serial ? e.data.size() : e.can.data.size());
+        if (!e.serial) {
+            m.fd = e.can.fd;
+            m.classic = !e.can.fd;
+            m.brs = e.can.fd && e.can.brs;
+            m.standard = !e.can.extended;
+            m.extended = e.can.extended;
+        }
+        s.total += m;
+        const qint64 bin = e.monoNs / BinNs;
+        // Old batches cannot overwrite a newer ring slot.
+        auto &slot = s.bins[int(bin % BucketSlots)];
+        if (bin >= slot.index) {
+            if (bin != slot.index) {
+                slot.index = bin;
+                slot.measure = {};
+            }
+            slot.measure += m;
+        }
+        if (e.sourceSeq) {
+            auto &seq = s.sequenceByStream[stream];
+            if (seq.known && seq.epoch == e.epoch) {
+                if (e.sourceSeq > seq.last) {
+                    s.missing += e.sourceSeq - seq.last - 1;
+                    seq.last = e.sourceSeq;
+                } else
+                    ++s.nonIncreasing;
+            } else {
+                seq.known = true;
+                seq.epoch = e.epoch;
+                seq.last = e.sourceSeq;
+            }
+        }
+        if (!e.serial) {
+            if (samples_.size() >= MaxIdSamples) {
+                sampleLostNs_ = qMax(sampleLostNs_, samples_.front().ns);
+                samples_.pop_front();
+            }
+            samples_.push_back({e.monoNs, idx, e.can.id, e.can.extended, e.tx, quint32(e.can.data.size())});
+        }
+    }
+    // Input is normally monotonic; stale sample removal from front cannot
+    // corrupt aggregate counts. Snapshot checks actual timestamps independently.
+    const qint64 oldest = qMax<qint64>(0, latestNs_ - 10000000000LL - BinNs);
+    while (!samples_.empty() && samples_.front().ns < oldest)
+        samples_.pop_front();
+}
+ChannelStatsSnapshot ChannelStatsModel::snapshot(qint64 nowNs, int seconds) const {
+    ChannelStatsSnapshot result;
+    seconds = qBound(2, seconds, 10);
+    result.windowSeconds = seconds;
+    result.latestNs = latestNs_;
+    result.ignoredEvents = ignoredEvents_;
+    result.ignoredSources = ignoredEvents_ ? 1 : 0;
+    nowNs = qMax<qint64>(0, nowNs);
+    // A window includes N*10 bins ending at the current bin, even when the
+    // current bin is partial. Boundary rounding is less than 100 ms.
+    const qint64 last = nowNs / BinNs, start = qMax<qint64>(0, last - seconds * 10 + 1);
+    const qint64 cutoff = start * BinNs;
+    result.idSampleLimited = sampleLostNs_ >= cutoff && sampleLostNs_ <= nowNs;
+    QVector<QHash<quint64, ChannelTalker>> perSource(sources_.size());
+    for (const auto &p : samples_) {
+        if (p.ns < cutoff || p.ns > nowNs || p.sourceIndex < 0 || p.sourceIndex >= sources_.size())
+            continue;
+        quint64 key = quint64(p.id) | (p.extended ? 1ULL << 32 : 0);
+        auto &map = perSource[p.sourceIndex];
+        auto ti = map.find(key);
+        // Bound derived maps too; the sample itself limits aggregate entries.
+        if (ti == map.end()) {
+            const auto &s = sources_[p.sourceIndex];
+            ti = map.insert(key, {s.channel, s.source, p.id, p.extended, 0, 0, 0});
+        }
+        auto &t = ti.value();
+        if (p.tx)
+            ++t.tx;
+        else
+            ++t.rx;
+        t.payload += p.bytes;
+    }
+    for (int i = 0; i < sources_.size(); ++i) {
+        const auto &s = sources_[i];
+        ChannelStatsRow row;
+        row.channel = s.channel;
+        row.source = s.source;
+        row.serial = s.serial;
+        row.total = s.total;
+        row.missing = s.missing;
+        row.nonIncreasing = s.nonIncreasing;
+        // Exact sum of retained bins, rolling one-second maximum within this window.
+        quint64 running = 0;
+        quint64 counts[10] = {};
+        for (qint64 bin = start; bin <= last; ++bin) {
+            const auto &b = s.bins[int(bin % BucketSlots)];
+            quint64 count = 0;
+            if (b.index == bin) {
+                row.window += b.measure;
+                count = b.measure.rx + b.measure.tx;
+            }
+            auto &previous = counts[int((bin - start) % 10)];
+            running -= previous;
+            running += count;
+            previous = count;
+            row.peakOneSecond = qMax(row.peakOneSecond, running);
+        }
+        row.recentIds = perSource[i].size();
+        row.recentIdsLowerBound = result.idSampleLimited && !s.serial;
+        result.rows.append(row);
+        for (const auto &t : perSource[i])
+            result.talkers.append(t);
+    }
+    std::sort(result.talkers.begin(), result.talkers.end(), [](const auto &a, const auto &b) {
+        const auto ca = a.rx + a.tx, cb = b.rx + b.tx;
+        if (ca != cb)
+            return ca > cb;
+        if (a.channel != b.channel)
+            return a.channel < b.channel;
+        if (a.id != b.id)
+            return a.id < b.id;
+        return a.extended < b.extended;
+    });
+    return result;
+}
+namespace {
+QTableWidget *table(QWidget *parent, const QStringList &headers) {
+    auto *w = new QTableWidget(0, headers.size(), parent);
+    w->setHorizontalHeaderLabels(headers);
+    w->setSelectionBehavior(QAbstractItemView::SelectRows);
+    w->setSelectionMode(QAbstractItemView::SingleSelection);
+    w->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    w->setAlternatingRowColors(true);
+    w->verticalHeader()->hide();
+    w->verticalHeader()->setDefaultSectionSize(23);
+    w->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    return w;
+}
+void cell(QTableWidget *t, int r, int c, const QString &s) {
+    auto *item = t->item(r, c);
+    if (!item) {
+        item = new QTableWidgetItem;
+        t->setItem(r, c, item);
+    }
+    if (item->text() != s)
+        item->setText(s);
+}
+QString count(quint64 n) {
+    return QString::number(n);
+}
+QString rate(quint64 n, double window) {
+    return QString::number(double(n) / window, 'f', 1);
+}
+QLabel *makeMetricCard(QHBoxLayout *layout, const QString &caption, const QString &tooltip) {
+    // A single quiet metrics strip, not four independent bordered cards.
+    if (layout->count()) {
+        auto *separator = new QFrame;
+        separator->setFrameShape(QFrame::VLine);
+        separator->setFrameShadow(QFrame::Plain);
+        separator->setMaximumWidth(1);
+        layout->addWidget(separator);
+    }
+    auto *metric = new QWidget;
+    metric->setToolTip(tooltip);
+    auto *content = new QVBoxLayout(metric);
+    content->setContentsMargins(9, 5, 9, 5);
+    content->setSpacing(2);
+    auto *label = new QLabel(caption);
+    theme::setRole(label, "muted");
+    label->setWordWrap(true);
+    auto *value = new QLabel(QStringLiteral("—"));
+    auto font = value->font();
+    font.setBold(true);
+    font.setPointSizeF(font.pointSizeF() + 4);
+    value->setFont(font);
+    value->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    content->addWidget(label);
+    content->addWidget(value);
+    layout->addWidget(metric, 1);
+    return value;
+}
+class ShareDelegate final : public QStyledItemDelegate {
+  public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QString value = opt.text;
+        opt.text.clear();
+        auto *style = opt.widget ? opt.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+        const double ratio = qBound(0., index.data(Qt::UserRole).toDouble(), 1.);
+        const auto &t = theme::tokens();
+        painter->save();
+        const QRect bar(option.rect.left() + 8, option.rect.bottom() - 5, qMax(1, option.rect.width() - 16),
+                        3);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(t.line);
+        painter->drawRoundedRect(bar, 1.5, 1.5);
+        if (ratio > 0) {
+            QRect fill = bar;
+            fill.setWidth(qMax(1, int(bar.width() * ratio)));
+            painter->setBrush(t.teal);
+            painter->drawRoundedRect(fill, 1.5, 1.5);
+        }
+        // Value is drawn above, not over a two-tone bar with uncertain contrast.
+        painter->setPen(option.state & QStyle::State_Selected ? t.selectionText : t.text);
+        painter->drawText(option.rect.adjusted(4, 0, -4, -5), Qt::AlignCenter, value);
+        painter->restore();
+    }
+};
+} // namespace
+ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
+    setObjectName("channelStatsPanel");
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(6, 6, 6, 6);
+    layout->setSpacing(5);
+    auto *header = new QHBoxLayout;
+    mode_ = new QLabel;
+    theme::setRole(mode_, "section");
+    window_ = new QComboBox;
+    window_->setObjectName("channelStatsWindow");
+    for (int n : {2, 5, 10})
+        window_->addItem(QStringLiteral("%1 s").arg(n), n);
+    window_->setCurrentIndex(1);
+    auto *clearButton = new QPushButton(QStringLiteral("清空统计"));
+    clearButton->setToolTip(QStringLiteral("仅清空本地统计，不修改原始历史、录制或 TX"));
+    header->addWidget(mode_, 1);
+    header->addWidget(new QLabel(QStringLiteral("滚动窗")));
+    header->addWidget(window_);
+    header->addWidget(clearButton);
+    layout->addLayout(header);
+    limits_ = new QLabel(QStringLiteral(
+        "主机单调到达时间 · 100 ms 分桶 · 全窗固定秒数；数据载荷速率 ≠ 实际总线负载（无 CAN 物理时序）。"));
+    limits_->setWordWrap(true);
+    theme::setRole(limits_, "muted");
+    layout->addWidget(limits_);
+    auto *summary = new QHBoxLayout;
+    summary->setSpacing(0);
+    eventsMetric_ = makeMetricCard(summary, QStringLiteral("窗内事件 / s"),
+                                   QStringLiteral("CAN RX/TX 帧 + UART 接收块，非线速"));
+    payloadMetric_ = makeMetricCard(summary, QStringLiteral("窗内载荷 B / s"),
+                                    QStringLiteral("实际观测 CAN/UART 数据字节；不含总线开销"));
+    sourcesMetric_ = makeMetricCard(summary, QStringLiteral("观测来源"),
+                                    QStringLiteral("自本面板清空后实际观测到的独立逻辑来源"));
+    lossMetric_ = makeMetricCard(summary, QStringLiteral("系统丢弃 · 入口/显示/记录"),
+                                 QStringLiteral("系统累计分层计数，不可简单相加；非统计窗或物理总线错误"));
+    auto *metricStrip = new QWidget(this);
+    metricStrip->setProperty("rdRole", "section");
+    summary->setContentsMargins(0, 1, 0, 1);
+    metricStrip->setLayout(summary);
+    layout->addWidget(metricStrip);
+    auto *channelsTitle = new QLabel(QStringLiteral("来源与通道"), this);
+    theme::setRole(channelsTitle, "section");
+    layout->addWidget(channelsTitle);
+    stats_ = table(this, {QStringLiteral("通道 / 来源"), QStringLiteral("累计 RX"), QStringLiteral("累计 TX"),
+                          QStringLiteral("窗 RX"), QStringLiteral("窗 TX"), QStringLiteral("事件/s"),
+                          QStringLiteral("载荷 B/s"), QStringLiteral("1s峰值"), QStringLiteral("FD/Classic"),
+                          QStringLiteral("BRS"), QStringLiteral("STD/EXT"), QStringLiteral("ID数"),
+                          QStringLiteral("Seq缺口/乱序")});
+    stats_->setObjectName("channelStatsTable");
+    stats_->setMinimumHeight(84);
+    stats_->setMaximumHeight(215);
+    const int widths[] = {156, 65, 65, 57, 57, 76, 82, 70, 94, 60, 89, 65, 105};
+    for (int i = 0; i < 13; ++i)
+        stats_->setColumnWidth(i, widths[i]);
+    layout->addWidget(stats_, 0);
+    auto *detail = new QHBoxLayout;
+    auto *hotTitle = new QLabel(QStringLiteral("热点 CAN ID"), this);
+    theme::setRole(hotTitle, "section");
+    detail->addWidget(hotTitle);
+    auto *hotHint = new QLabel(QStringLiteral("双击定位 · 事件占比 ≠ 总线负载"), this);
+    theme::setRole(hotHint, "muted");
+    detail->addWidget(hotHint);
+    source_ = new QComboBox;
+    source_->setObjectName("channelStatsSource");
+    source_->addItem(QStringLiteral("所有 CAN 通道"), QString());
+    detail->addStretch();
+    detail->addWidget(source_);
+    layout->addLayout(detail);
+    talkers_ = table(this, {QStringLiteral("通道 / 来源"), QStringLiteral("CAN ID"), QStringLiteral("格式"),
+                            QStringLiteral("事件占比"), QStringLiteral("RX"), QStringLiteral("TX"),
+                            QStringLiteral("事件/s"), QStringLiteral("载荷 B/s")});
+    talkers_->setObjectName("channelStatsTalkers");
+    talkers_->setMinimumHeight(90);
+    talkers_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int i = 1; i < 8; ++i)
+        talkers_->setColumnWidth(i, i == 1 ? 100 : i == 3 ? 100 : 72);
+    talkers_->setItemDelegateForColumn(3, new ShareDelegate(talkers_));
+    layout->addWidget(talkers_, 1);
+    healthLabel_ = new QLabel;
+    healthLabel_->setWordWrap(true);
+    theme::setRole(healthLabel_, "muted");
+    layout->addWidget(healthLabel_);
+    connect(clearButton, &QPushButton::clicked, this, &ChannelStatsPanel::clear);
+    connect(window_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refresh(); });
+    connect(source_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refresh(); });
+    connect(talkers_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        auto *i = talkers_->item(row, 0);
+        if (i)
+            emit focusTrace(i->data(Qt::UserRole).toString(), i->data(Qt::UserRole + 1).toUInt(),
+                            i->data(Qt::UserRole + 2).toBool());
+    });
+    if (hub_) {
+        connect(hub_, &EventHub::eventBatch, this, &ChannelStatsPanel::ingest);
+        connect(hub_, &EventHub::reset, this, &ChannelStatsPanel::clear);
+        connect(hub_, &EventHub::stateChanged, this, [this] { refresh(); });
+        connect(hub_, &EventHub::replayPositionChanged, this,
+                [this](qint64, qint64) { /* coalesced by timer */ });
+        ingest(hub_->snapshot());
+    }
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, [this] {
+        if (isVisible())
+            refresh();
+    });
+    timer->start(250);
+    refresh();
+}
+void ChannelStatsPanel::ingest(const QVector<RawEvent> &events) {
+    model_.ingest(events);
+    if (model_.latestNs() > anchorNs_) {
+        anchorNs_ = model_.latestNs();
+        elapsed_.start();
+    }
+}
+void ChannelStatsPanel::clear() {
+    model_.clear();
+    anchorNs_ = -1;
+    refresh();
+}
+void ChannelStatsPanel::setHealth(const HealthStats &h) {
+    health_ = h;
+}
+void ChannelStatsPanel::refresh() {
+    const bool replay = hub_ && hub_->replayMode();
+    if (hub_)
+        health_ = hub_->health();
+    qint64 now = anchorNs_ >= 0 ? anchorNs_ + (elapsed_.isValid() ? elapsed_.nsecsElapsed() : 0) : 0;
+    if (replay)
+        now = hub_->replayStartNs() + hub_->replayPositionNs();
+    const auto snap = model_.snapshot(now, window_->currentData().toInt());
+    mode_->setText(replay ? QStringLiteral("REPLAY · 当前回放位置窗口") : hub_&&hub_->externalCanActive()?QStringLiteral("ZLG · 主机观测；物理负载未知"):QStringLiteral("测量统计 · Mock CAN / UART 分源"));
+    quint64 totalEvents = 0, totalPayload = 0;
+    for (const auto &r : snap.rows) {
+        totalEvents += r.window.rx + r.window.tx;
+        totalPayload += r.window.payload;
+    }
+    eventsMetric_->setText(rate(totalEvents, snap.windowSeconds));
+    payloadMetric_->setText(rate(totalPayload, snap.windowSeconds));
+    sourcesMetric_->setText(QString::number(snap.rows.size()));
+    lossMetric_->setText(QStringLiteral("%1 / %2 / %3")
+                             .arg(health_.ingressDropped)
+                             .arg(health_.displayDropped)
+                             .arg(health_.recordDropped));
+    stats_->setRowCount(snap.rows.size());
+    const int desired =
+        qBound(84,
+               stats_->horizontalHeader()->height() +
+                   qBound(2, int(snap.rows.size()), 7) * stats_->verticalHeader()->defaultSectionSize() + 16,
+               215);
+    if (stats_->height() != desired)
+        stats_->setFixedHeight(desired);
+    const auto prev = source_->currentData().toString();
+    QStringList choices;
+    for (const auto &r : snap.rows)
+        if (!r.serial)
+            choices.append(r.channel + QStringLiteral(" / ") + r.source);
+    bool changed = source_->count() != choices.size() + 1;
+    if (!changed)
+        for (int i = 0; i < choices.size(); ++i)
+            if (source_->itemData(i + 1).toString() != choices[i]) {
+                changed = true;
+                break;
+            }
+    if (changed) {
+        QSignalBlocker b(source_);
+        source_->clear();
+        source_->addItem(QStringLiteral("所有 CAN 通道"), QString());
+        for (const auto &label : choices)
+            source_->addItem(label, label);
+        const int at = source_->findData(prev);
+        if (at >= 0)
+            source_->setCurrentIndex(at);
+    }
+    for (int i = 0; i < snap.rows.size(); ++i) {
+        const auto &r = snap.rows[i];
+        const auto &w = r.window;
+        const auto &t = r.total;
+        const QString label = r.channel + QStringLiteral(" / ") + r.source;
+        const QString ids = r.serial ? QStringLiteral("—")
+                                     : (r.recentIdsLowerBound ? QStringLiteral("≥") : QString()) +
+                                           QString::number(r.recentIds);
+        QStringList row = {label,
+                           count(t.rx),
+                           count(t.tx),
+                           count(w.rx),
+                           count(w.tx),
+                           rate(w.rx + w.tx, snap.windowSeconds),
+                           rate(w.payload, snap.windowSeconds),
+                           count(r.peakOneSecond),
+                           r.serial ? QStringLiteral("—") : count(w.fd) + "/" + count(w.classic),
+                           r.serial ? QStringLiteral("—") : count(w.brs),
+                           r.serial ? QStringLiteral("—") : count(w.standard) + "/" + count(w.extended),
+                           ids,
+                           count(r.missing) + "/" + count(r.nonIncreasing)};
+        for (int c = 0; c < row.size(); ++c)
+            cell(stats_, i, c, row[c]);
+    }
+    const QString filter = source_->currentData().toString();
+    int row = 0;
+    quint64 canWindow = 0;
+    for (const auto &r : snap.rows) {
+        if (!r.serial && (filter.isEmpty() || r.channel + QStringLiteral(" / ") + r.source == filter))
+            canWindow += r.window.rx + r.window.tx;
+    }
+    talkers_->setRowCount(qMin(100, int(snap.talkers.size())));
+    for (const auto &t : snap.talkers) {
+        const QString label = t.channel + QStringLiteral(" / ") + t.source;
+        if (!filter.isEmpty() && label != filter)
+            continue;
+        if (row >= 100)
+            break;
+        if (row >= talkers_->rowCount())
+            talkers_->setRowCount(row + 1);
+        const double proportion = canWindow ? qMin(1., double(t.rx + t.tx) / double(canWindow)) : 0.;
+        const QString share = (snap.idSampleLimited ? QStringLiteral("≥") : QString()) +
+                              QString::number(proportion * 100., 'f', 1) + QStringLiteral("%");
+        const QStringList values = {label,
+                                    formatId(t.id),
+                                    t.extended ? "EXT" : "STD",
+                                    share,
+                                    count(t.rx),
+                                    count(t.tx),
+                                    rate(t.rx + t.tx, snap.windowSeconds),
+                                    rate(t.payload, snap.windowSeconds)};
+        for (int c = 0; c < values.size(); ++c)
+            cell(talkers_, row, c, values[c]);
+        talkers_->item(row, 3)->setData(Qt::UserRole, proportion);
+        talkers_->item(row, 3)->setToolTip(
+            QStringLiteral("该 ID 的观察事件 / 当前所选 CAN 通道窗口事件；不是总线占用时间。"));
+        auto *item = talkers_->item(row, 0);
+        item->setData(Qt::UserRole, t.channel);
+        item->setData(Qt::UserRole + 1, t.id);
+        item->setData(Qt::UserRole + 2, t.extended);
+        ++row;
+    }
+    talkers_->setRowCount(row);
+    theme::setState(healthLabel_, health_.ingressDropped || health_.recordDropped ? "warning" : "");
+    healthLabel_->setText(
+        QStringLiteral("系统级计数（非统计窗）：入口丢弃 %1 · 显示丢弃 %2 · 历史淘汰 %3 · 记录丢弃 %4。Seq "
+                       "缺口仅表示本面板观测差异，不代表物理总线错误。%5%6")
+            .arg(health_.ingressDropped)
+            .arg(health_.displayDropped)
+            .arg(health_.historyEvicted)
+            .arg(health_.recordDropped)
+            .arg(snap.idSampleLimited ? QStringLiteral(" ID 样本上限 65536，热点/唯一 ID 为下界。")
+                                      : QString())
+            .arg(snap.ignoredEvents
+                     ? QStringLiteral(" 来源上限 64，其他来源事件 %1 未计入。").arg(snap.ignoredEvents)
+                     : QString()));
+}
+} // namespace rd

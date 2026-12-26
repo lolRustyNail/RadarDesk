@@ -1,0 +1,116 @@
+# RadarDesk 0.8.0 原生产品预览
+
+**C++17 + Qt Widgets。** 在同一个可停靠工作区查看 CAN/CAN FD、串口、交互式 CAN Console、独立 CAN Log，再配合 DBC、独立 TX、统一时间轴、记录与离线回放。
+
+> 默认CAN为Mock，真实ZLG默认只听。v0.8新增有界长录制/索引回放、逐串口显式授权TX、ZLG 200U隔离主动台架单发及Console发送。物理CAN周期/序列仍禁用，仅Mock支持；真实Windows启动、电气/ACK、设备时间戳及实际硬件仍待隔离台架验收。示例均为通用合成协议，不代表实车或单位协议。
+
+## v0.8.0：长记录、真实串口和可选 CAN 发送边界
+
+- **长录制/回放：** 统一2GiB或500万事件上限，写入时为终止footer预留空间，到限明确停止并完结校验，不继续生成不可回放文件。后台逐行校验、按约512条/1MiB建立带SHA索引块，回放只读取25,000条/24MiB估算历史窗，按源/序号/时间精确定位；支持取消、块变更检测、流式CSV和前缀恢复，兼容旧JSONL。详见[长记录设计](docs/REPLAY_V080.md)。
+- **串口：** 最多8路独立会话，默认只收、默认关闭。选定端口才可主动选择RX/TX打开，另需授权和逐次发送确认。HEX/文本、CRLF等、有限队列、取消未交付内容；Qt bytesWritten为本机驱动确认，不是物理线端成功。已用真实QtSerialPort Linux虚拟PTY核验，不是实际设备。
+- **ZLG USBCANFD-200U：** [官方 SDK](https://www.zlg.cn/can/down/down/id/223.html)固定2025-08-06 x64包及PE/SHA核验；不分发SDK、不自动重连，默认Listen-only。显式ActiveBench模式只适用于授权隔离台架，**即使TX锁定也会电气参与总线**；连接、发送授权、每次单发三个独立动作。中央队列每次最多1个已交付请求，真实CAN FD单发和Console分片走官方SDK，SDK受理≠线上ACK/送达，不自动重试。物理周期/批量保持Mock-only；停止取消尚未交付的任务，已被驱动接受的不可撤回。真实TX证据与RX来源独立。设备时钟/硬件丢失/真实利用率仍未知。
+
+![真实原生ZLG界面，官方文件静态检查](docs/images/zlg-device.png)
+
+[主动台架草稿（未连接）](docs/images/zlg-active-draft.png) · [双通道配置](docs/images/zlg-channels.png) · [真实Qt串口虚拟PTY验证图](docs/images/serial-tx.png) · [长记录回放界面](docs/images/long-replay.png)
+
+[官方 SDK 获取、Windows构建及隔离台架验收指南](docs/ZLG_200U_INTEGRATION.md)
+
+    .\build-windows.ps1 -QtPrefix D:/Qt/6.8.2/msvc2022_64 -EnableZlgRx -ZlgSdkRoot D:/ZLG/zlgcan_x64
+
+历史构建选项名保留；真实模式只在明确选择、设备与授权确认时生效。禁止回放及工程恢复自动发送。Windows本机和实际设备未验收，勿接真实车辆；先参考文档做授权隔离台架测试。
+
+## 保留 v0.6.0：现代原生工作台
+
+深色 Slate 与浅色 Studio 真实原生双主题，可在运行中切换。左侧窄活动栏统一六个视图入口，Alt+1…6 切换；Ctrl+B 折叠项目树，Ctrl+Shift+I 折叠检查器，Ctrl+, 打开真实设置，支持 9/10/11pt。顶部测量/记录/回放/TX 操作简化，Trace 双行过滤、三个紧凑独立终端、DBC 发送任务与草稿、Scope 工程量及精确证据检查器重新组织。笔记本默认收起项目树，保留全部数据与订阅。老书签淘汰时明确“未定位”，严格回放后才恢复原始事件。更多见 [界面与快捷键](docs/UI_V060.md)。
+
+    ./build/bin/RadarDesk --theme dark
+    ./build/bin/RadarDesk --theme light
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --settings-smoke --window-size 1366x768
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --bookmark-smoke --window-size 1366x768
+
+主题/字体是本机界面偏好，不会改变工程数据及设备/TX 授权。
+
+## 保留 v0.5.0：五分钟联合验收路线
+
+工具栏「验收演示」→ 选择现有本地父目录。程序打开独立合成窗口并创建不覆盖任何旧文件的子目录，生成 18 条实际原始 RX 的校验记录、通用 DBC、工程和 2 条精确书签。按路线查看 UART WARN 完整行、PC 到达时间相邻 CAN（明确非因果/设备同步）、两个通道相同 ID 的准确原始事件、独立 Log/Console、工程单位 Scope、CAN1 物理量草稿 12B/DLC9 的黄金 HEX（不发帧）。重开记录验证一致性、布局与书签；停止不留待发送任务，中途取消不冒充完整通过。验收窗口不打开任何物理设备，也不改变原工程。
+
+[五分钟详细操作及验收依据](docs/ACCEPTANCE_STORY.md) · [真实界面总览](docs/images/story-overview.png) · [UART 原始证据](docs/images/story-uart.png) · [DBC 校验](docs/images/story-dbc.png) · [工程重开](docs/images/story-replay.png)
+
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --acceptance-smoke --window-size 1366x768
+
+## v0.6 实际原生界面
+
+![RadarDesk 原生工作台，合成数据](docs/images/workbench.png)
+
+[1366×768 紧凑](docs/images/workbench-1366.png) · [DBC 发送草稿](docs/images/story-dbc.png) · [信号趋势](docs/images/signal-scope.png) · [DBC 字典](docs/images/dbc-dictionary.png) · [实际设置](docs/images/settings.png) · [浅色 Studio](docs/images/story-overview-light.png)（实际 Qt 截图，不是渲染稿；均为合成数据）。
+
+## 保留 v0.4.0 专业工作流与原生界面
+
+参考 [ZXDoc 官方功能](https://www.zlg.cn/carbustools/carbustools/product/id/382.html) 与 [Vector CANoe 官方分析联动说明](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)，吸收工程化操作流程，不复制竞品视觉资产。详细证据与功能差距见 [功能形态对标](docs/UX_COMPARISON.md)。
+
+| 功能 | 本版实际完成 |
+|---|---|
+| 工作台 | 图标分组测量控制、六类分析页、可检索设备/面板树、端口模式标识、三个终端分栏/页签切换；项目内最多八个命名停靠布局和恢复默认。1366×768 紧凑布局保留核心数据与操作。 |
+| 报文分析 | 按通道映射 DBC 报文名，区分标准/扩展及 Classic/FD；字节/长度变化高亮、已知变化筛选，PC 到达周期及保留窗口 min/max/均值/峰峰抖动。断点或来源未知不冒充连续。右键复制 ID/HEX、准确原始事件书签。 |
+| 测量统计 | 2/5/10 秒窗口、各来源累计及窗内 RX/TX、事件/s、载荷 B/s、1s峰值、格式分布、序号异常、热点 ID 实际事件占比。占比不等于物理总线利用率；从热点跳转对应 Trace 筛选。 |
+| TX 计划 | 任务与编辑区可拖动调整，命名草稿，按行或选中任务启动/停止/编辑、序列和周期状态；实际 Mock 接受/发布计数不称为总线 ACK；精确 HEX/DLC/校验固定在编辑滚动区外。 |
+| 信号诊断 | DBC 真实工程值独立分轨、枚举阶梯和显式归一化比较；共享时间游标严格区分同帧样本和邻近样本及 Δt，点击可定位准确原始事件。 |
+| 安全与持久化 | 工程 schema4 保存命名布局和工作台选择，旧 schema1–3 兼容。布局恢复不自动开启任何设备、TX 或被动规则。显示筛选不裁剪原始记录。 |
+
+## v0.3.0 已有基础（本版保留）
+
+| 工作区 | 实际能力 |
+|---|---|
+| 信号诊断 | DBC 字典按通道、报文、信号检索；添加 Watch 即进入 Scope。最多 16 条独立归一化曲线，2/5/10/30/60s 时间窗，冻结游标精确定位原始事件、工程值/raw/枚举；CSV 导出，曲线跨间断不连接。横轴为 PC 到达时间，不等同于设备同步时标。 |
+| Trace | 精确十进制/0x ID、多个 ID 与范围、HEX 字节通配、STD/EXT、Classic/FD 与方向筛选；保存预设和列宽/顺序/显示设置，导出当前筛选原始行。 |
+| 会话中心 | 显式选择本地目录或文件，摘要快速浏览；实际完整校验后才显示成功回放。中断记录可另存严格验证的连续前缀，原件不修改、不宣称原件完整。 |
+| 故障排查 | 手动开启最多 8 条被动文本规则，仅完整可信 RX 行触发，同一原始片段重叠订阅去重，直接添事件书签，不发送、不自动写文件，回放、载入工程自动撤销规则。 |
+| 多串口 | 最多 8 个显式打开的独立本地串口，默认 RX-only，逐端口显式允许发送；拒绝重复端口，真实 Linux 虚拟 PTY 验证，Windows/物理设备待测。 |
+
+工程 schema4 保存布局、筛选预设、示波器时间窗、规则草稿、和具体记录文件关联书签，不恢复设备或 TX / 规则授权。选择“信号诊断”模板获得专注布局，返回 Trace 恢复原有终端 Dock。示波器历史独立有界（每条 3000 点、合计 16000 点、估算 8 MiB），显示刷新/采集独立。原始记录与当前曲线/Trace 的滚动历史是不同层级；实际显示丢队列计数必须关注。回放仅读。
+
+## 开始使用
+
+1. 运行默认 Mock 工作区，CAN0/CAN1、COM7 合成流后台采集，TX 总锁关闭。
+2. Trace 切换逐帧/ID 汇总，按通道、方向、ID、HEX 筛选；搜索、复制选中、冻结/跟随显示；手动滚动或历史定位自动取消跟随，重新勾选即回到最新。小屏幕默认折叠统一时间轴，可点击工具栏“时间轴”随时恢复。每行保留 PC 到达时间、源序号/epoch、设备原始时标（如有）、帧格式、DLC 和实际字节数。滚动视图裁剪不等于原始记录丢失。
+3. CAN Console 默认主机 RX 0x580、TX 0x581；自定义 ID、通道、编码；视图菜单内 RX 标准/扩展、Classic/FD 过滤与 TX 帧格式独立配置。命令按最多 8B 分片，末片精确长度，跨片 CRLF 后解码。必须显式许可并确认；默认Mock，真实隔离主动台架另需独立授权。
+4. CAN Log 默认 0x100，独立只接收，无发帧入口。支持选通道/ID/独立 RX 帧格式、搜索、过滤、显示保存、UTF-8/HEX、超时部分行；发现源序号间断时终止旧分片并标记下一行完整性未知，不把不同 ID 的正常间隔误判成丢帧。从视图新增独立 Console/Log，右键项目树修改名称或删除附加窗口。UART 另有独立字节流，可在真实串口模块手动开启后选择独立来源。
+5. CAN TX 单独的专注页面。原始 HEX 或 DBC 工程值编辑，可配置通道、ID/标准扩展、Classic/FD、BRS、单次/周期/序列偏移；始终显示实际长度、DLC 与 HEX 预览。保存草稿、复制、修改不会发送。单行/批次显式启动，单行停止可撤销未处理的归属队列，全局停止取消全部并撤销许可。DBC 草稿记录数据库版本校验；映射变化或保存数据不符时显示待复核并禁止启动，须重新编辑保存。无自动 TX 或真实 CAN 发送。
+6. DBC 分别导入 CAN0/CAN1 数据库。匹配的 Trace 事件在属性栏解码；固定信号加入 Signal Watch。按 DBC 校验映射、物理范围、步长、字节序、活动分支；CRC/E2E/Counter 结构合法时允许只读检查定义的原始位/工程值，仍禁止其 DBC TX 且不验证算法。示例 0x321 / 12B / DLC9：25%、ACTIVE、1000 → 32 01 03 E8 00 00 00 00 00 00 00 00。原始示例与简单多路复用测试均为合成。
+7. 健康状态显示后台 Mock 目标/接受速率、入口与显示队列、内存历史、录制队列与丢失、TX 拒绝/积压、诊断消息。Mock 速率可调，压力结果不能作为真实总线指标。
+8. 记录与回放：记录新 JSONL 文件 → 停止录制完成结尾校验 → 离线打开。不覆盖旧文件，schema2 校验事件 SHA-256/条数/结尾，兼容旧 schema1。回放可播放、暂停、调速、拖动位置、事件书签、CSV 导出；禁止 TX 与真实串口。时间轴 Trace 轨含所有 CAN 原始帧，Log 轨按照当前独立接收订阅重叠标记同一事件（不重复记录）；F8 标记当前事件，另有显式导出前5s/后3s可用原始故障片段，记录实际可用时间范围和可能截断，不承诺超出保留容量的完整快照。记录原始流早于显示过滤；CSV 导出是只读派生文件。
+9. 工程管理保存布局、独立终端配置、Trace 筛选、DBC 映射、TX 草稿和 Signal Watch、书签关联。打开工程不恢复 TX 授权、任务运行或真实设备连接。项目文件与记录文件相互独立。
+
+## 软件构建
+
+### Windows x64（待真机验证）
+
+准备 Visual Studio 2022 C++ Build Tools、CMake 3.21+、Qt 6 MSVC2022 64-bit kit（Base / Widgets；如需真实串口 RX/TX，再装 Qt SerialPort）。项目可位于任意有权限的工作盘，不要求 C 盘：
+
+    cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=D:/Qt/6.8.2/msvc2022_64"
+    cmake --build build-msvc --config Release --parallel
+    ctest --test-dir build-msvc -C Release --output-on-failure
+    ./build-msvc/bin/Release/RadarDesk.exe
+
+或者使用 build-windows.ps1 -QtPrefix "D:/Qt/6.8.2/msvc2022_64"。脚本会暂时配置匹配 Qt DLL PATH 与插件目录，结束后恢复；该脚本待 Windows 验证；Qt DLL 部署可在确认发行许可后使用相同 kit 的 windeployqt。公开仓库的 CI 已准备 Windows 2022 x64/MSVC + Qt 6.8.3 自动编译和 CTest；通过后仅上传 EXE 不包含 Qt DLL，未实际运行 CI 时不宣称 Windows 通过。私有仓库不启动此 CI。Qt SerialPort 找不到时自动构建 Mock-only；也可显式指定 -DRADARDESK_ENABLE_SERIALPORT=OFF。
+
+### Linux（已实际验证 Qt 6.8.2）
+
+    sudo apt install build-essential cmake qt6-base-dev qt6-serialport-dev
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --parallel 4
+    ctest --test-dir build --output-on-failure
+    ./build/bin/RadarDesk
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --smoke
+
+兼容的 Linux Qt6 运行库需要装好。Qt SerialPort 可选，完整构建需相应运行库（例如 Debian 的 libqt6serialport6）；无串口模块版本仍可运行全部 Mock CAN/UART。二进制不等于 Windows exe。
+
+## 真实设备验收
+
+- 先运行 Mock 测试与保存/打开项目，确认软件启动；用合成数据检查组包、记录回放、DBC HEX、TX 停止和布局。
+- 可选真实串口：只在隔离台架、确认端口和波特率/格式/流控以及复位控制风险后手动打开（默认RX-only，主动选择RX/TX、独立授权、逐次确认才发送）。打开串口本身可能影响 RTS/DTR；禁用自动打开，关闭后才能回放。
+- ZLG USBCANFD-200U 可选 Win64 官方 SDK 适配器默认固定只听；可明确选择隔离主动台架模式，单发/Console需独立授权和每次确认；物理周期/序列禁用。Windows本机启动（包括MSVC工具链）、电气监听/ACK、波特率、BRS、时间戳和设备丢帧仍待独立台架验收。无自动连接、无失败Mock回退。详见 [SDK 接入手册](docs/ZLG_200U_INTEGRATION.md)。
+- 不提供真实车辆控制或厂家 SDK；模拟通过不代表台架或整车验收。详见 [架构与边界](docs/ARCHITECTURE.md)、[DBC 支持](dbc/README.md)、[SDK 接入准备](drivers/README_SDK.md)。
+
+原始工程源码使用 MIT；Qt/第三方依赖另行遵守各自许可。请勿提交公司 DBC、日志、私密工程或授权文件。

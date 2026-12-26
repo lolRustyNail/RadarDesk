@@ -1,0 +1,10 @@
+VERSION "RadarDesk generic acceptance fixture; not real device data"
+NS_ :
+BS_:
+BU_: DemoHost DemoNode
+
+BO_ 801 Demo_Status: 12 DemoHost
+ SG_ DemoLevel : 0|8@1+ (0.5,0) [0|100] "%" DemoNode
+ SG_ Mode : 8|8@1+ (1,0) [0|2] "" DemoNode
+ SG_ DemoValue : 23|16@0+ (1,0) [0|65535] "" DemoNode
+VAL_ 801 Mode 0 "IDLE" 1 "ACTIVE" 2 "TEST" ;

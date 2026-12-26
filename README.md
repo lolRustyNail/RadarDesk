@@ -1,0 +1,119 @@
+# RadarDesk
+
+**A native automotive embedded-debugging workstation.** CAN trace, CAN text console, passive CAN log, UART, DBC analysis and a guarded transmit workbench in one dockable Qt application.
+
+> **Product preview v0.8.0:** Native C++/Qt automotive-debugging workbench. Default CAN remains Mock and real ZLG defaults to listen-only. Optional pinned Windows x64 USBCANFD-200U active-bench single-shot CAN/FD and fragmented Console TX require independent opt-in and per-action confirmation. Periodic/sequence physical sending is not supported. Optional UART RX/TX is manually opened per port, default RX-only. Physical CAN/Windows runtime and actual electrical operation remain unverified; all examples are synthetic.
+
+[中文说明](README_zh.md) · [Architecture and limits](docs/ARCHITECTURE.md) · [Release notes](RELEASE_NOTES.md) · [Software verification](TESTING.md) · [Official-tool workflow comparison](docs/UX_COMPARISON.md)
+
+## v0.8.0 — bounded long capture/replay and explicit hardware TX paths
+
+- **Long recording and indexed replay:** recorder and reader share a 2 GiB / 5,000,000-event maximum. Writer reserves space for the integrity footer and stops cleanly at either cap; it never silently writes an oversized, unreadable file. Strict background preparation scans JSONL, hashes bounded blocks and retains only an index and bounded event window (25,000 events / estimated 24 MiB), not the entire decoded file. Cancel validation/seek; exact sequence, source and timestamp identity; block revalidation, streamed CSV, prefix recovery. Existing schema1/schema2 readable; schema1 has no original integrity footer. See [replay design](docs/REPLAY_V080.md).
+- **ZLG 200U:** verified official fixed-version [manufacturer SDK](https://www.zlg.cn/can/down/down/id/223.html) 2025-08-06 Win64 headers/PE fingerprints; no vendor files redistributed. Default listen-only. ActiveBench is a separate deliberate isolated-bench option and electrically participates even when software TX is locked. Device connection, TX arm and actual single send are separate explicit actions. Existing centralized owner-aware queue dispatches at most one physical request in flight, one handoff per 30 ms drain. SDK accepted is not wire success/ACK. No automatic retry, startup/restore/replay send, physical periodic or sequence tasks. CAN console fragments preserve exact last length. Unsupported/echo/error records are not fabricated as RX. Real bus losses/clock synchronization/utilization unknown.
+- **UART:** eight independent explicit local port sessions, per-port RX-only default and separate read/write opt-in plus arm. Bounded queue, exact text/HEX bytes, CRLF options, explicit confirmation, stop cancels only unsent queue. Qt bytesWritten evidence is host-driver acceptance, not wire confirmation. Physical UART tests use only virtual Linux PTYs, not actual hardware.
+
+![Actual native ZLG setup, file-only SDK probe](docs/images/zlg-device.png)
+
+[Active-mode draft, not connected](docs/images/zlg-active-draft.png) · [Dual-channel setup](docs/images/zlg-channels.png) · [Actual UART TX UI on synthetic PTY](docs/images/serial-tx.png) · [Indexed long capture replay](docs/images/long-replay.png)
+
+[Chinese official SDK setup and isolated bench acceptance](docs/ZLG_200U_INTEGRATION.md) · [API decisions](drivers/ZLG_API_NOTES.md)
+
+    .\build-windows.ps1 -QtPrefix D:/Qt/6.8.2/msvc2022_64 -EnableZlgRx -ZlgSdkRoot D:/ZLG/zlgcan_x64
+
+The option name is retained for compatibility; v0.8 includes active-bench code, with listen-only default and separately gated TX. Obtain official USB driver/runtime and SDK independently. Do not connect a real vehicle. Use only an authorized isolated test bench, and read the explicit deployment/acceptance guide before activation. Windows full cross-compile evidence is in TESTING.md; it is not actual Windows runtime or hardware evidence.
+
+## Retained v0.6.0 — modern native workbench
+
+**Slate (dark) and Studio (light)** are real Qt Widgets appearances, chosen in the application and switched without reloading the project. A slim activity rail navigates the six primary tools (Alt+1…6), collapsible Explorer (Ctrl+B) and Inspector (Ctrl+Shift+I) give space back to the data, and actual Workbench Settings (Ctrl+,) control appearance and 9/10/11pt reading size. The command bar brings measuring, recording, replay and global TX lock/stop into a concise hierarchy. CAN Trace, independent terminals, signal Scope and raw/DBC TX retain the same engineering functions with cleaner dense native tables and exact evidence up front. The laptop layout initially folds the project tree, not a data source. See [interface and shortcuts](docs/UI_V060.md).
+
+    ./build/bin/RadarDesk --theme dark
+    ./build/bin/RadarDesk --theme light
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --settings-smoke --window-size 1366x768
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --bookmark-smoke --window-size 1366x768
+
+Theme/font preferences are local to the app, not project settings; no device/TX authorization is saved or inferred. An aged-out bookmark stays explicitly unlocated until its exact source identity is recovered from a strict matching replay.
+
+## Retained v0.5.0 — one-click guided bench acceptance
+
+Select **验收演示** (Acceptance) from the toolbar and choose an existing local parent folder. RadarDesk opens an isolated synthetic-only window and creates a uniquely named child directory with a checked JSONL capture, synthetic DBC, and project. The route guides you from a split UART WARN line to *host-time-nearby* CAN candidates, exact raw selection on two channels with the same ID, independent Log/Console subscriptions, two engineering-value Scope tracks, and a golden CAN1 DBC draft (12 actual bytes, DLC code 9, never sent). Reopen the saved workspace/record and verify both file-bound bookmarks; stop leaves TX locked and never resumes any physical connection. The route verifies the actual recorded stream; it is not a scripted claim of hardware validation. Partial cancellation cannot claim a complete acceptance.
+
+[Five-minute walkthrough and evidence](docs/ACCEPTANCE_STORY.md) · [Actual guide screenshot](docs/images/story-overview.png) · [Exact UART evidence](docs/images/story-uart.png) · [Golden DBC draft](docs/images/story-dbc.png) · [Read-only reopened project](docs/images/story-replay.png)
+
+Command-line deterministic software verification (creates temporary evidence unless an existing local parent is explicitly supplied):
+
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --acceptance-smoke --window-size 1366x768
+
+## Actual v0.6 native workbench
+
+![RadarDesk native workbench screenshot, synthetic data only](docs/images/workbench.png)
+
+[Compact 1366×768](docs/images/workbench-1366.png) · [Golden DBC TX draft](docs/images/story-dbc.png) · [Signal Scope](docs/images/signal-scope.png) · [DBC dictionary](docs/images/dbc-dictionary.png) · [Real settings](docs/images/settings.png) · [Light Studio](docs/images/story-overview-light.png). All are actual native Qt captures, with synthetic inputs only.
+
+## What works
+
+- Native C++17 / Qt Widgets workspace, separate Trace, Console, passive Log and UART panels; add, rename, dock, tab and float independent panels.
+- Background synthetic CAN/serial producer, bounded ingress/history/display/record queues; health diagnostics distinguish dropped input/recording from rolling UI retention.
+- CAN and CAN FD trace, chronological or grouped by ID; ID/data/channel/direction filters, search, copy, freeze/follow (manual historical navigation visibly pauses follow); preserve source sequence, epoch, host capture/arrival times and optional device timestamps distinctly.
+- Configurable host-side CAN Console (sample RX 0x580, TX 0x581), up to 8 bytes per text fragment, exact final length and cross-fragment CRLF; independent passive Log (sample RX 0x100) and UART with UTF-8/HEX, timeout, source-gap/uncertain-line markers and bounded history. Console/Log RX standard/extended and Classic/FD filters are independent of TX settings.
+- Raw/DBC TX editing, independent channel database mapping, simple multiplexing, exact raw/physical value inspection and validation, payload/DLC preview, database-revision-bound drafts, single/periodic/sequence mock tasks with explicit authorization, individual cancellation and global stop. Replay never sends.
+- Versioned JSONL recording with SHA-256 event integrity footer; read-only timed replay with seek, speed, pause, event bookmarks, bounded raw fault-window export and CSV export. DBC event inspector and pinned signal watch. The shared timeline always includes raw CAN; its Log lane overlays matching configured passive subscriptions, never creates duplicate raw events.
+- Optional actual Qt SerialPort module, default RX-only; independent per-port read/write opt-in, authorization and explicit text/HEX send; Linux synthetic PTY binary loopback tested. No auto-open or auto-reconnect. Opening a port can affect control lines on some adapters; verify the bench first.
+
+## Retained from v0.4.0
+- A consistent original native Qt engineering workspace: grouped semantic icon toolbar and measurement controls, searchable source/panel tree, six primary tool tabs, switchable three-column/tabbed terminals, compact laptop layout and project-scoped named dock layouts (up to eight), resettable without altering acquisition or TX. Layout and settings are schema4; schema1–3 projects still load. Closing/restoring layouts does not open hardware or arm TX.
+- Professional Trace: per-channel DBC message names and STD/EXT identity, byte/length change highlighting, known-change-only filter, and host-arrival interval, retained-window min/max/mean/peak-to-peak jitter and count for continuous same-source frame keys. Unknown source continuity and epoch/gaps are excluded from interval/change comparisons. Historical aggregate selection resolves the exact retained raw frame; context copy/mark and filtered raw CSV retain exact provenance. No hardware timing or arbitrary user-selected reference frame comparison claim.
+- Measurement statistics: independent logical source counts, cumulative/window RX/TX, payload B/s, events/s, format/ID distribution, bounded hot-ID sample and observed-event-share bars; click/double-click drill-down to matching Trace ID/channel/STD/EXT without changing raw recording. Percent share is not physical bus utilization. Separate actual software-drop accounting and 2/5/10s windows.
+- CAN TX plan workbench: resizable plan/editor split, named drafts, selected task actions, actual mock accepted/published counts (not CAN ACK), pinned validation, exact payload and DLC preview even on laptop layouts, explicit global and row stops. Optional physical single/Console only under separate active-bench authorization; no automatic authorization.
+- Physical-unit scope tracks with accurate independent axes and enum step views; normalized overlay remains explicit. Shared external time cursor identifies an exact same raw event only when seq/time match; neighboring samples are clearly labeled individually with delta, never an implied matching frame. Rendering is bounded and coalesced.
+- Official ZXDoc and CANoe workflow review, not visual cloning. See the comparison and remaining gaps in docs/UX_COMPARISON.md.
+
+## Previous release v0.3.0
+- Signal Scope consumes each accepted visible-pipeline RX DBC sample, not just the latest watched value. Up to 16 independently normalized series, selectable time windows, frozen cursor with the exact raw sequence/engineering value/raw integer/enum, original source and gap indication, CSV export. Scope history is bounded (3,000 samples per series, 16,000 across all, 8 MiB estimated). No interpolation or device-clock synchronization claim.
+- Per-channel DBC dictionary: searchable messages/fields, message byte count/DLC, bit layout, scaling, ranges, enum/multiplex and explicit parse/send eligibility. Add a field to Watch/Scope directly.
+- Professional Trace filters for decimal/0x IDs and ranges, byte patterns with wildcards, format/direction/channel; preset management and column settings; filtered exact raw CSV. Independent terminal routing unchanged.
+- Session Center lists explicit local JSONL sessions with bounded metadata reads; only an actual strict replay validates integrity. Recover a readable contiguous prefix into a **new** schema2 file, never edit the source; recovered prefix is explicitly marked integrity/loss unknown, not the whole original.
+- Passive text fault rules (up to 8; explicit arm; complete certain RX text only; overlapping terminal matches deduplicated) create event-linked bookmarks; no transmit, no automatically written file. Saved workspace v3 stores safe layout, curve settings, rule drafts and file-associated bookmarks, never arm/start.
+- Optional up to eight explicitly opened independent receive-only local serial ports; true Linux dual virtual PTY tests. All CAN traffic, including TX, remains mock. No vendor SDK or physical CAN controls.
+
+## Build
+
+Requires CMake 3.21+, a C++17 compiler and Qt 6.4+ Core/Gui/Widgets. Qt SerialPort is detected optionally; disable it explicitly with -DRADARDESK_ENABLE_SERIALPORT=OFF for the mock-only build. Qt version tested in the development environment: 6.8.2.
+
+### Linux
+
+    # Debian/Ubuntu (package names/version may differ by distro)
+    sudo apt install build-essential cmake qt6-base-dev qt6-serialport-dev
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --parallel
+    ctest --test-dir build --output-on-failure
+    ./build/bin/RadarDesk
+
+### Windows x64 / MSVC
+
+Install Visual Studio 2022 C++ Build Tools, CMake and a matching Qt 6 MSVC 2022 x64 kit. Supply its install root to CMake:
+
+    cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=D:/Qt/6.8.2/msvc2022_64"
+    cmake --build build-msvc --config Release --parallel
+    ctest --test-dir build-msvc -C Release --output-on-failure
+    ./build-msvc/bin/Release/RadarDesk.exe
+
+Before CTest and executable launch with the manual commands, place the matching Qt kit bin folder in the current process PATH. The build-windows.ps1 script accepts -QtPrefix and temporarily configures PATH and the Qt plugin folder. Deploy runtime DLLs with your licensed Qt kit's windeployqt if distributing. A complete Win64 Qt MinGW cross-link with the official SDK RX option has succeeded; native Windows/MSVC build, executable launch and hardware operation remain pending. For optional RX use the explicit -EnableZlgRx -ZlgSdkRoot arguments described in the SDK guide. The included GitHub Actions workflow is prepared to compile and test the public repository on hosted Windows x64 (Qt 6.8.3 MSVC, pinned install action) and publish an EXE-only CI artifact after success. No workflow run or Windows result is claimed yet; the artifact requires a compatible Qt runtime. CI is deliberately disabled for private repositories to avoid unintended billed minutes.
+
+### Headless verification
+
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --smoke
+    QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk --screenshot-dir ./screenshots
+
+The smoke mode exercises native widgets and mock tasks, writes temporary synthetic records, and exits. It does not open a real port.
+
+## Data and device safety
+
+CAN TX is synthetic by default; optional verified SDK Win64 ActiveBench single-shot/Console TX is physically consequential and requires explicit connection mode, confirmed authorization and each send. Physical periodic and sequence sending are disabled. Saving/loading projects never arms TX or opens devices; replay closes physical serial and refuses active CAN. Optional QtSerialPort defaults RX-only; explicit per-port opt-in, arm and confirmation are required for TX. Never assume serial open cannot change RTS/DTR.
+
+No ZLG SDK binaries, vendor headers, real capture, confidential DBC, credentials or hardware commands are included. The original generic contract is historical; the optional native Win64 adapter uses pinned official SDK declarations in drivers/zlg_win.cpp and tested receive/transmit policy. Verify Windows deployment, physical listen-only/ACK, channel parameters, clocks and hardware losses on an isolated bench before real use. See [SDK setup](docs/ZLG_200U_INTEGRATION.md). Supported DBC grammar and blocked constructs are explained in [dbc/README.md](dbc/README.md).
+
+The original project code is under the [MIT License](LICENSE). Qt and other third-party components are separately licensed. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Contributing
+
+Use synthetic captures and databases in tests. Do not commit customer/company DBCs, capture logs, secrets, proprietary SDKs, real vehicle protocol details, binaries or project/session files. Keep device-facing changes explicitly opt-in, with validation and tests.

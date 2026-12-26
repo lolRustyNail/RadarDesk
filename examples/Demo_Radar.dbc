@@ -1,0 +1,26 @@
+VERSION "RadarDesk synthetic test dataset, no real device"
+
+NS_ :
+BS_:
+BU_: DemoHost DemoNode
+
+BO_ 801 Demo_Status: 12 DemoHost
+ SG_ DemoLevel : 0|8@1+ (0.5,0) [0|100] "%" DemoNode
+ SG_ Mode : 8|8@1+ (1,0) [0|2] "" DemoNode
+ SG_ DemoValue : 23|16@0+ (1,0) [0|65535] "" DemoNode
+VAL_ 801 Mode 0 "IDLE" 1 "ACTIVE" 2 "TEST" ;
+
+BO_ 802 Signed_Test: 8 DemoHost
+ SG_ IntelSigned : 4|12@1- (0.25,-10) [-522|501.75] "u" DemoNode
+ SG_ MotorolaSigned : 23|16@0- (0.5,2) [-16382|16385.5] "u" DemoNode
+
+BO_ 803 Mux_Demo: 8 DemoHost
+ SG_ Mux M : 0|8@1+ (2,10) [10|14] "" DemoNode
+ SG_ BranchA m1 : 8|8@1+ (1,0) [0|250] "" DemoNode
+ SG_ BranchB m2 : 8|8@1+ (1,0) [0|250] "" DemoNode
+ SG_ Common : 16|8@1+ (1,0) [0|255] "" DemoNode
+
+BO_ 804 Extended_Mux_Unsupported: 8 DemoHost
+ SG_ Mux M : 0|8@1+ (1,0) [0|2] "" DemoNode
+ SG_ Branch m1M : 8|8@1+ (1,0) [0|250] "" DemoNode
+SG_MUL_VAL_ 804 Branch Mux 1-2 ;

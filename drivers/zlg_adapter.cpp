@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT
+#include "drivers/can_rx_backend.h"
+#include "drivers/zlg_rx_policy.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QtEndian>
+
+namespace rd::drivers {
+namespace {
+bool fail(QString *error, const QString &text) {
+    if (error)
+        *error = text;
+    return false;
+}
+bool samePath(const QString &a, const QString &b) {
+#ifdef Q_OS_WIN
+    return QString::compare(QDir::cleanPath(a), QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
+#else
+    return QDir::cleanPath(a) == QDir::cleanPath(b);
+#endif
+}
+bool explicitLocalPath(const QString &path) {
+    const QString normalized = QDir::fromNativeSeparators(path);
+    return QDir::isAbsolutePath(normalized) && !normalized.startsWith(QStringLiteral("//")) &&
+           !normalized.startsWith(QStringLiteral(":"));
+}
+bool regularPath(const QFileInfo &i) {
+    return i.isFile() && !i.isSymLink() && !i.canonicalFilePath().isEmpty() &&
+           samePath(i.absoluteFilePath(), i.canonicalFilePath());
+}
+bool pe64(QFile &file, QString *error) {
+    if (file.size() < 256 || file.size() > 128LL * 1024 * 1024)
+        return fail(error, QStringLiteral("Invalid DLL file size"));
+    const auto dos = file.read(64);
+    if (dos.size() != 64 || dos.left(2) != "MZ")
+        return fail(error, QStringLiteral("Missing DOS/PE header"));
+    const quint32 offset = qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(dos.constData() + 60));
+    if (offset > quint64(file.size() - 26) || !file.seek(offset))
+        return fail(error, QStringLiteral("Invalid PE header offset"));
+    const auto pe = file.read(26);
+    if (pe.size() != 26 || pe.left(4) != QByteArray("PE\0\0", 4))
+        return fail(error, QStringLiteral("Missing PE signature"));
+    const auto u = reinterpret_cast<const uchar *>(pe.constData());
+    if (qFromLittleEndian<quint16>(u + 4) != 0x8664 || qFromLittleEndian<quint16>(u + 24) != 0x20B ||
+        !(qFromLittleEndian<quint16>(u + 22) & 0x2000))
+        return fail(error, QStringLiteral("DLL must be x64 PE32+"));
+    return true;
+}
+bool fingerprint(const QString &path, const QByteArray &expected, bool dll, QString *error) {
+    QFileInfo info(path);
+    if (!regularPath(info))
+        return fail(error, QStringLiteral("Missing or non-ordinary SDK file: ") + path);
+    QFile file(info.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly))
+        return fail(error, file.errorString());
+    if (dll && !pe64(file, error))
+        return false;
+    if (file.size() > 128LL * 1024 * 1024 || !file.seek(0))
+        return fail(error, QStringLiteral("SDK file exceeds probe bounds"));
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&file) || hash.result().toHex() != expected)
+        return fail(error, QStringLiteral("SDK fingerprint mismatch: ") + info.fileName());
+    return true;
+}
+} // namespace
+bool validateCanRxConfig(const CanRxConfig &config, QString *error) {
+    if (error)
+        error->clear();
+    if (config.mode != CanBusMode::ListenOnly && config.mode != CanBusMode::ActiveBench)
+        return fail(error, QStringLiteral("Invalid device operating mode"));
+    const QFileInfo library(config.sdkLibraryPath);
+    if (config.sdkLibraryPath.isEmpty() || !explicitLocalPath(config.sdkLibraryPath) ||
+        library.fileName().compare(QStringLiteral("zlgcan.dll"), Qt::CaseInsensitive) != 0)
+        return fail(error, QStringLiteral("Select an explicit absolute zlgcan.dll path"));
+    if (config.deviceIndex > 31)
+        return fail(error, QStringLiteral("Device index outside supported 0–31 range"));
+    if (config.channels.isEmpty() || config.channels.size() > 2)
+        return fail(error, QStringLiteral("Select one or two unique physical channels"));
+    const QVector<quint32> arbitration{1000000, 800000, 500000, 250000, 125000, 100000, 50000};
+    const QVector<quint32> data{5000000, 4000000, 2000000, 1000000, 800000, 500000, 250000, 125000, 100000};
+    bool used[2] = {};
+    for (const auto &ch : config.channels) {
+        if (ch.index < 0 || ch.index > 1 || used[ch.index])
+            return fail(error, QStringLiteral("Invalid or repeated physical channel"));
+        used[ch.index] = true;
+        if (!arbitration.contains(ch.arbitrationBps) || !data.contains(ch.dataBps))
+            return fail(error, QStringLiteral("Baud rate not in verified USBCANFD-200U standard list"));
+        if (ch.termination != RxTermination::Preserve && ch.termination != RxTermination::Enable &&
+            ch.termination != RxTermination::Disable)
+            return fail(error, QStringLiteral("Invalid termination selection"));
+    }
+    return true;
+}
+bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
+    if (error)
+        error->clear();
+    if (detail)
+        detail->clear();
+    QFileInfo library(path);
+    if (!explicitLocalPath(path) ||
+        library.fileName().compare(QStringLiteral("zlgcan.dll"), Qt::CaseInsensitive) != 0)
+        return fail(error, QStringLiteral("Select an absolute zlgcan.dll path"));
+    const QDir root(library.absolutePath());
+    // Exact privately inspected official x64 SDK, dated 2025-08-06.
+    // Verify the relevant model plugin and selector/property files too; never execute on probe.
+    if (!fingerprint(path, "ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c", true, error) ||
+        !fingerprint(root.filePath("kerneldlls/USBCANFD.dll"),
+                     "219c820ee17523431cc62157340d1002da760ece0ede8835458930526ba5bcc4", true, error) ||
+        !fingerprint(root.filePath("kerneldlls/dll_cfg.ini"),
+                     "2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd", false, error) ||
+        !fingerprint(root.filePath("kerneldlls/devices_property/usbcanfd-200u.xml"),
+                     "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94", false, error))
+        return false;
+    if (detail)
+        *detail = QStringLiteral("Verified official zlgcan_x64 (2025-08-06), x64 PE and 200U files; "
+                                 "inspection only, no DLL executed");
+    return true;
+}
+bool zlgBackendBuilt() {
+#if defined(RADARDESK_HAVE_ZLG_RX) && defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    return true;
+#else
+    return false;
+#endif
+}
+QString zlgBackendBuildStatus() {
+    return zlgBackendBuilt()
+               ? QStringLiteral(
+                     "Win64 ZLG listen-only / ActiveBench SDK boundary built; physical device not verified")
+               : QStringLiteral(
+                     "ZLG RX backend unavailable in this build; file-only probe available; Mock is separate");
+}
+std::unique_ptr<ICanRxBackend> createZlgRxBackend() {
+#if defined(RADARDESK_HAVE_ZLG_RX) && defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    return zlg::makeRxPolicy(zlg::makeWindowsCalls());
+#else
+    return nullptr;
+#endif
+}
+} // namespace rd::drivers

@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MIT
+#include "ui/demo_story_panel.h"
+#include "ui/theme.h"
+#include <QFileInfo>
+#include <QApplication>
+#include <QDebug>
+#include <QLabel>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QImage>
+using namespace rd;
+namespace {
+int checks = 0, failures = 0;
+#define CHECK(x)                                                                                             \
+    do {                                                                                                     \
+        ++checks;                                                                                            \
+        if (!(x)) {                                                                                          \
+            ++failures;                                                                                      \
+            qCritical().noquote() << "FAIL" << __LINE__ << #x;                                               \
+        }                                                                                                    \
+    } while (false)
+} // namespace
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    theme::apply(app, theme::Density::Compact, theme::Appearance::Light);
+    DemoStoryPanel panel;
+    panel.resize(288, 680);
+    panel.show();
+    app.processEvents();
+    const auto action = [&](const QString &key) {
+        return panel.findChild<QPushButton *>("storyAction_" + key);
+    };
+    const auto badge = [&](const QString &key) { return panel.findChild<QLabel *>("storyBadge_" + key); };
+    const auto provenance = [&](const QString &key) {
+        return panel.findChild<QLabel *>("storyProvenance_" + key);
+    };
+    auto *progress = panel.findChild<QProgressBar *>("storyProgress");
+    auto *progressText = panel.findChild<QLabel *>("storyProgressText");
+    auto *scroll = panel.findChild<QScrollArea *>("storyScroll");
+    CHECK(progress && progressText && scroll);
+    CHECK(panel.minimumWidth() == 250 && scroll->horizontalScrollBar()->maximum() == 0);
+    panel.resize(250, 650);
+    app.processEvents();
+    CHECK(panel.width() == 250 && scroll->horizontalScrollBar()->maximum() == 0);
+    panel.resize(268, 680);
+    app.processEvents();
+    CHECK(action("start")->isEnabled() && !action("uart")->isEnabled() && !action("stop")->isEnabled());
+    CHECK(!action("folder")->isVisible() && progress->value() == 0);
+    CHECK(badge("uart")->text() == QStringLiteral("待验证"));
+    QStringList requested;
+    QObject::connect(&panel, &DemoStoryPanel::actionRequested, [&](const QString &key) { requested << key; });
+    action("uart")->click();
+    CHECK(requested.isEmpty());
+    action("start")->click();
+    action("start")->click();
+    CHECK(requested == QStringList{"start"} && !action("start")->isEnabled());
+    CHECK(badge("start")->text() == QStringLiteral("待验证") && progress->value() == 0);
+    DemoGuideSnapshot snapshot;
+    snapshot.summary = "Synthetic fixture UI test; not a hardware result";
+    snapshot.recordFile = "E:\\DWorkspace\\Test\\scenario.jsonl";
+    snapshot.workspaceFile = "/tmp/private/workspace.rdproj";
+    snapshot.folderEnabled = true;
+    snapshot.steps = {{"start", DemoGuideStatus::Pass, "fixture initialized", false},
+                      {"uart", DemoGuideStatus::Pass, "SERIAL:fixture RX WARN", true, 101},
+                      {"can0", DemoGuideStatus::Pending, "await selected event", true},
+                      {"stop", DemoGuideStatus::Pending, "explicit lock/stop", true}};
+    panel.applySnapshot(snapshot);
+    app.processEvents();
+    CHECK(progress->value() == 1 && progress->maximum() == 9);
+    CHECK(badge("uart")->text() == QStringLiteral("通过") && action("uart")->isEnabled());
+    CHECK(provenance("uart")->text().contains("#101") && !provenance("uart")->text().contains("Δ"));
+    CHECK(action("can0")->isEnabled() && action("stop")->isEnabled() && !action("can1")->isEnabled());
+    const auto *record = panel.findChild<QLabel *>("storyRecordFile");
+    const auto *workspace = panel.findChild<QLabel *>("storyWorkspaceFile");
+    CHECK(record->text().contains("scenario.jsonl") && !record->text().contains("DWorkspace"));
+    CHECK(workspace->text().contains("workspace.rdproj") && !workspace->text().contains("/tmp/"));
+    CHECK(action("folder")->isVisible() && action("folder")->isEnabled());
+    action("folder")->click();
+    CHECK(requested.last() == "folder");
+    action("can0")->click();
+    CHECK(requested.last() == "can0" && badge("can0")->text() == QStringLiteral("待验证"));
+    panel.setStepState({"can0", DemoGuideStatus::Pass, "same time neighborhood, no causation", true, 102,
+                        qint64(-12500000)});
+    CHECK(progress->value() == 2 && provenance("can0")->text().contains(QStringLiteral("−12.500 ms")));
+    CHECK(provenance("can0")->text().contains(QStringLiteral("非因果")) &&
+          provenance("can0")->toolTip().contains("-12500000 ns"));
+    panel.setStepState({"can1", DemoGuideStatus::Running, "fixture is checking", true, 0});
+    CHECK(!action("can1")->isEnabled() && progressText->text().contains(QStringLiteral("查验中")));
+    panel.setStepState({"can1", DemoGuideStatus::Fail, "fixture rejected", false, 0});
+    CHECK(badge("can1")->text() == QStringLiteral("失败") && progress->value() == 2 &&
+          progressText->text().contains(QStringLiteral("失败")));
+    panel.setStepState({"unknown", DemoGuideStatus::Pass, "ignored", true, 0});
+    CHECK(progress->value() == 2);
+    panel.setStepState({"log", DemoGuideStatus::Pass, "explicit zero host delta", true, 103, qint64(0)});
+    CHECK(provenance("log")->text().contains("+0 ns") && progress->value() == 3);
+    // Replacing a snapshot invalidates omitted evidence and artifact paths.
+    DemoGuideSnapshot reset;
+    reset.summary = "Reset";
+    reset.steps = {{"start", DemoGuideStatus::Pending, {}, true}};
+    panel.applySnapshot(reset);
+    app.processEvents();
+    CHECK(progress->value() == 0 && badge("can0")->text() == QStringLiteral("待验证") &&
+          !action("can0")->isEnabled());
+    CHECK(!action("folder")->isVisible() && !action("stop")->isEnabled() && action("start")->isEnabled());
+    CHECK(!record->text().contains("scenario.jsonl") && !workspace->text().contains("workspace.rdproj"));
+    // The rendered sample is explicitly a widget test, not the real acceptance result.
+    snapshot.summary = QStringLiteral("界面布局测试数据 · 并非实际验收结果。");
+    snapshot.steps = {
+        {"start", DemoGuideStatus::Pass, QStringLiteral("测试夹具已创建"), false},
+        {"uart", DemoGuideStatus::Pass, QStringLiteral("SERIAL:fixture · RX WARN"), true, 101},
+        {"can0", DemoGuideStatus::Pass, QStringLiteral("CAN0 · 0x321"), true, 102, qint64(-12500000)},
+        {"can1", DemoGuideStatus::Pass, QStringLiteral("CAN1 · 0x321 独立数据"), true, 103},
+        {"log", DemoGuideStatus::Pass, QStringLiteral("只读 RX 分片"), true, 104},
+        {"console", DemoGuideStatus::Pending, {}, true},
+        {"scope", DemoGuideStatus::Pending, {}, false},
+        {"dbc", DemoGuideStatus::Pending, {}, false},
+        {"bookmark", DemoGuideStatus::Pending, {}, false},
+        {"reopen", DemoGuideStatus::Pending, {}, false},
+        {"stop", DemoGuideStatus::Pending, {}, true}};
+    panel.applySnapshot(snapshot);
+    app.processEvents();
+    CHECK(scroll->verticalScrollBar()->value() > 0); // jump once to newly actionable Console
+    scroll->verticalScrollBar()->setValue(0);
+    app.processEvents();
+    panel.applySnapshot(snapshot);
+    app.processEvents();
+    CHECK(scroll->verticalScrollBar()->value() == 0); // same snapshot respects manual position
+    CHECK(progress->value() == 4);
+    CHECK(scroll->verticalScrollBar()->maximum() > 0 && scroll->horizontalScrollBar()->maximum() == 0);
+    CHECK(action("start")->isVisible() && action("stop")->isVisible());
+    CHECK(action("stop")->geometry().bottom() <= panel.height());
+    const auto shot = panel.grab();
+    CHECK(!shot.isNull() && shot.width() == 268 && shot.height() == 680);
+    if (argc > 1)
+        CHECK(shot.save(QString::fromLocal8Bit(argv[1])));
+    const auto lightStyle = panel.styleSheet();
+    theme::setAppearance(app, theme::Appearance::Dark);
+    app.processEvents();
+    CHECK(panel.styleSheet() != lightStyle && panel.styleSheet().contains(theme::tokens().surface.name()));
+    CHECK(progress->value() == 4 && badge("uart")->text() == QStringLiteral("通过") &&
+          action("console")->isEnabled());
+    CHECK(scroll->horizontalScrollBar()->maximum() == 0);
+    if (argc > 1) {
+        const QFileInfo file(QString::fromLocal8Bit(argv[1]));
+        CHECK(panel.grab().save(file.absolutePath() + "/" + file.completeBaseName() + "-dark.png"));
+    }
+    theme::setAppearance(app, theme::Appearance::Light);
+    app.processEvents();
+    CHECK(panel.styleSheet().contains(theme::tokens().surface.name()) && progress->value() == 4);
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    app.processEvents();
+    CHECK(action("stop")->isVisible() && action("stop")->isEnabled());
+    action("stop")->click();
+    CHECK(requested.last() == "stop" && badge("stop")->text() == QStringLiteral("待验证"));
+    panel.setStepState({"stop", DemoGuideStatus::Pass, QStringLiteral("锁定经父流程确认"), false});
+    CHECK(progressText->text().contains(QStringLiteral("已确认锁定")));
+    qInfo() << "demo story panel checks" << checks << "failures" << failures;
+    return failures ? 1 : 0;
+}

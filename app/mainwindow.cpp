@@ -1,0 +1,3681 @@
+// SPDX-License-Identifier: MIT
+#include "app/mainwindow.h"
+#include "ui/theme.h"
+#include "ui/channel_stats.h"
+#include "ui/trace_terminal.h"
+#include "ui/tx_panel.h"
+#include "ui/signal_scope.h"
+#include "ui/dbc_browser.h"
+#include "ui/session_manager.h"
+#include "ui/fault_trigger_panel.h"
+#include "drivers/can_device_panel.h"
+#include "drivers/can_rx_backend.h"
+#include "drivers/can_rx_controller.h"
+#include <QDialog>
+#include <QProgressBar>
+#include <QThread>
+#include <atomic>
+#ifdef RADARDESK_HAVE_SERIALPORT
+#include "drivers/serial_panel.h"
+#endif
+#include <QAction>
+#include <QScopedValueRollback>
+#include <QClipboard>
+#include <QTreeWidgetItemIterator>
+#include <QToolButton>
+#include <functional>
+#include <QActionGroup>
+#include <QApplication>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QCloseEvent>
+#include <QInputDialog>
+#include <QSlider>
+#include <QSpinBox>
+#include <QPlainTextEdit>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QSet>
+#include <QLineEdit>
+#include <QFormLayout>
+#include <QAbstractItemView>
+#include <QScrollBar>
+#include <QEventLoop>
+#include <QDockWidget>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFont>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QScrollArea>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QTextBrowser>
+#include <QTextDocument>
+#include <QFrame>
+#include <QTimer>
+#include <QToolBar>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <limits>
+
+namespace rd {
+namespace {
+bool localPathShape(const QString &path) {
+    QString p = path;
+    p.replace('\\', '/');
+    return !p.isEmpty() && !p.startsWith("//") && !p.startsWith(":/") && !p.contains("://") &&
+           !p.contains(QChar(0));
+}
+QString fmtSeconds(qint64 ns) {
+    return QString::number(double(ns) / 1e9, 'f', 3);
+}
+QString html(const QString &s) {
+    return s.toHtmlEscaped();
+}
+QString direction(const RawEvent &e) {
+    return e.tx ? "TX" : "RX";
+}
+const QByteArray &payload(const RawEvent &e) {
+    return e.serial ? e.data : e.can.data;
+}
+class ReplayProgressDialog final : public QDialog {
+  public:
+    using QDialog::QDialog;
+    std::function<void()> onCancel;
+    void reject() override { if (onCancel) onCancel(); }
+  protected:
+    void closeEvent(QCloseEvent *event) override {
+        event->ignore();
+        if (onCancel) onCancel();
+    }
+};
+// File validation and indexed window preparation run in a worker; only the
+// final immutable result is applied on the UI thread. The modal progress
+// dialog prevents source/authorization transitions and allows cancellation.
+template <typename Result, typename Work>
+Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *error, bool *cancelled = nullptr) {
+    if (cancelled) *cancelled = false;
+    std::atomic<bool> cancel{false};
+    std::atomic<qint64> done{0}, total{0};
+    Result result;
+    QString problem;
+    ReplayProgressDialog progress(parent);
+    progress.setObjectName("indexedReplayProgress");
+    progress.setWindowTitle(QStringLiteral("原始记录索引"));
+    progress.setWindowModality(Qt::ApplicationModal);
+    progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
+    progress.resize(460, 140);
+    auto *layout = new QVBoxLayout(&progress);
+    auto *label = new QLabel(title, &progress);
+    label->setWordWrap(true);
+    auto *bar = new QProgressBar(&progress);
+    bar->setRange(0, 1000);
+    bar->setValue(0);
+    auto *cancelButton = new QPushButton(QStringLiteral("取消"), &progress);
+    cancelButton->setObjectName("cancelIndexedReplay");
+    layout->addWidget(label);
+    layout->addWidget(bar);
+    layout->addWidget(cancelButton, 0, Qt::AlignRight);
+    progress.onCancel = [&] {
+        cancel.store(true);
+        label->setText(QStringLiteral("正在取消，请稍候…"));
+        cancelButton->setEnabled(false);
+    };
+    QObject::connect(cancelButton, &QPushButton::clicked, &progress, progress.onCancel);
+    std::unique_ptr<QThread> worker(QThread::create([&] {
+        result = work(&problem, [&] { return cancel.load(); },
+                      [&](qint64 bytes, qint64 all) {
+                          done.store(bytes);
+                          total.store(all);
+                      });
+    }));
+    QEventLoop wait;
+    QObject::connect(worker.get(), &QThread::finished, &wait, &QEventLoop::quit);
+    QTimer refresh;
+    QObject::connect(&refresh, &QTimer::timeout, &progress, [&] {
+        const qint64 all = total.load();
+        bar->setValue(all > 0 ? qBound(0, int(1000.0L * done.load() / all), 1000) : 0);
+    });
+    refresh.start(50);
+    progress.show();
+    worker->start();
+    if (!worker->isFinished())
+        wait.exec();
+    worker->wait();
+    refresh.stop();
+    progress.hide();
+    if (cancel.load()) {
+        if (cancelled) *cancelled = true;
+        if (error)
+            *error = QStringLiteral("已取消，未应用新的回放数据。");
+        return Result{};
+    }
+    if (!result && error)
+        *error = problem;
+    return result;
+}
+} // namespace
+class TimelineWidget final : public QWidget {
+    Q_OBJECT
+  public:
+    explicit TimelineWidget(QWidget *parent = nullptr) : QWidget(parent) {
+        setMinimumHeight(122);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setObjectName("timelineWidget");
+        setToolTip(
+            QStringLiteral("按 PC 到达时间定位事件，不代表硬件同步或因果；时间轴保留最近的轻量事件索引"));
+        redraw_.setInterval(100);
+        connect(&redraw_, &QTimer::timeout, this, [this] {
+            if (dirty_) {
+                dirty_ = false;
+                update();
+            }
+        });
+        redraw_.start();
+    }
+    void clearEvents() {
+        ticks_.clear();
+        highest_ = 0;
+        dirty_ = true;
+        update();
+    }
+    void appendEvents(const QVector<RawEvent> &events) {
+        QVector<Tick> in;
+        in.reserve(qMin(int(events.size()), 8000));
+        for (const auto &e : events) {
+            if (e.seq <= highest_)
+                continue;
+            highest_ = e.seq;
+            const bool warning = payload(e).left(96).contains("WARN") || e.note.contains("WARN");
+            in.append(Tick{e.seq, e.monoNs, e.channel, e.can.id, e.serial, e.can.extended, e.can.fd, e.tx,
+                           warning});
+        }
+        if (in.size() >= 8000)
+            ticks_ = in.mid(in.size() - 8000);
+        else {
+            const int excess = qMax(0, int(ticks_.size() + in.size()) - 8000);
+            if (excess)
+                ticks_.erase(ticks_.begin(), ticks_.begin() + excess);
+            ticks_ += in;
+        }
+        dirty_ = true;
+    }
+    void setEvents(const QVector<RawEvent> &events, quint64 selected, const QVector<quint64> &markers) {
+        clearEvents();
+        appendEvents(events);
+        select(selected, markers);
+    }
+    void select(quint64 selected, const QVector<quint64> &markers) {
+        selected_ = selected;
+        markers_ = markers;
+        dirty_ = true;
+        update();
+    }
+    void setLogSubscriptions(const QVector<CanRxFilter> &filters) {
+        if (filters != logFilters_) {
+            logFilters_ = filters;
+            dirty_ = true;
+            update();
+        }
+    }
+    Q_INVOKABLE int lanesForSequence(quint64 seq) const {
+        for (const auto &tick : ticks_)
+            if (tick.seq == seq)
+                return lanes(tick);
+        return 0;
+    }
+    bool contains(quint64 seq) const {
+        for (const auto &x : ticks_)
+            if (x.seq == seq)
+                return true;
+        return false;
+    }
+  signals:
+    void eventSelected(quint64 seq);
+
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const auto &pal = theme::tokens();
+        p.fillRect(rect(), pal.surface);
+        p.setPen(pal.text);
+        QFont bold = font();
+        bold.setBold(true);
+        p.setFont(bold);
+        p.drawText(QRect(11, 6, width() - 22, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                   QStringLiteral("统一时间轴"));
+        p.setFont(font());
+        p.setPen(pal.secondary);
+        p.drawText(QRect(140, 6, width() - 155, 18), Qt::AlignRight | Qt::AlignVCenter,
+                   QStringLiteral("PC 到达时间 · Log 轨按接收订阅 · ≤ 8,000 · 点击定位"));
+        const int x0 = 94, x1 = qMax(102, width() - 16), tw = x1 - x0, y0 = 32, dy = 24;
+        if (ticks_.isEmpty()) {
+            p.drawText(QRect(x0, 30, tw, 64), Qt::AlignCenter, QStringLiteral("等待事件或打开离线记录"));
+            return;
+        }
+        bounds();
+        const QStringList names = {QStringLiteral("CAN Trace"), QStringLiteral("CAN Log"),
+                                   QStringLiteral("UART")};
+        for (int lane = 0; lane < 3; ++lane) {
+            const int y = y0 + lane * dy;
+            p.setPen(pal.secondary);
+            p.drawText(QRect(7, y, 80, 17), Qt::AlignRight | Qt::AlignVCenter, names.at(lane));
+            p.fillRect(QRect(x0, y, tw, 16), pal.surfaceAlt);
+            p.setPen(pal.grid);
+            for (int i = 0; i <= 4; ++i) {
+                int x = x0 + tw * i / 4;
+                p.drawLine(x, y, x, y + 16);
+            }
+        }
+        qint64 selectTime = -1;
+        // Render at most one mark per pixel and lane to avoid overdraw at high rates.
+        QVector<quint8> bins(qMax(1, tw) * 3, 0);
+        for (const auto &t : ticks_) {
+            if (t.time < first_ || t.time > last_)
+                continue;
+            int px = qBound(0, int(double(t.time - first_) / qMax<qint64>(1, last_ - first_) * tw), tw - 1);
+            quint8 flag = t.warning ? 3 : t.tx ? 2 : 1;
+            const int mask = lanes(t);
+            for (int lane = 0; lane < 3; ++lane)
+                if (mask & (1 << lane)) {
+                    const int ix = lane * tw + px;
+                    bins[ix] = qMax(bins[ix], flag);
+                }
+            if (t.seq == selected_)
+                selectTime = t.time;
+            if (markers_.contains(t.seq))
+                p.fillRect(QRect(x0 + px - 1, y0 - 4, 3, 4), pal.warning);
+        }
+        for (int lane = 0; lane < 3; ++lane)
+            for (int i = 0; i < tw; ++i) {
+                int flag = bins[lane * tw + i];
+                if (!flag)
+                    continue;
+                QColor color = flag == 3   ? pal.warning
+                               : flag == 2 ? pal.danger
+                               : lane == 2 ? theme::seriesColor(2)
+                               : lane == 1 ? theme::seriesColor(1)
+                                           : theme::seriesColor(0);
+                p.fillRect(QRect(x0 + i, y0 + lane * dy + 3, flag == 3 ? 3 : 2, 10), color);
+            }
+        if (selectTime >= first_ && selectTime <= last_) {
+            int xx = x0 + int(double(selectTime - first_) / qMax<qint64>(1, last_ - first_) * tw);
+            p.setPen(QPen(pal.accent, 1.5));
+            p.drawLine(xx, y0 - 4, xx, y0 + 64);
+        }
+        p.setPen(pal.muted);
+        QFont sm = font();
+        sm.setPointSizeF(qMax(7.0, sm.pointSizeF() - 1));
+        p.setFont(sm);
+        for (int i = 0; i <= 4; ++i) {
+            const qint64 t = first_ + (last_ - first_) * i / 4;
+            const int xx = x0 + tw * i / 4;
+            p.drawText(QRect(xx - 34, 104, 68, 14), Qt::AlignHCenter, fmtSeconds(t) + "s");
+        }
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        if (ticks_.isEmpty())
+            return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const QPointF pos = event->position();
+#else
+        const QPointF pos = event->localPos();
+#endif
+        const int x0 = 94, x1 = qMax(102, width() - 16);
+        if (pos.x() < x0 || pos.x() > x1)
+            return;
+        bounds();
+        const int lane = qBound(0, int((pos.y() - 32) / 24), 2);
+        const qint64 t = first_ + qint64(double(last_ - first_) * (pos.x() - x0) / (x1 - x0));
+        quint64 candidate = 0;
+        qint64 best = std::numeric_limits<qint64>::max();
+        for (const auto &tick : ticks_)
+            if (lanes(tick) & (1 << lane)) {
+                const qint64 d = qAbs(tick.time - t);
+                if (d < best) {
+                    best = d;
+                    candidate = tick.seq;
+                }
+            }
+        if (candidate)
+            emit eventSelected(candidate);
+    }
+
+  private:
+    struct Tick {
+        quint64 seq;
+        qint64 time;
+        QString channel;
+        quint32 id;
+        bool serial, extended, fd, tx, warning;
+    };
+    int lanes(const Tick &t) const {
+        if (t.serial)
+            return 4;
+        // Raw CAN always appears in Trace; overlapping passive Log subscriptions
+        // annotate the same immutable event on the second lane, never duplicate it.
+        for (const auto &filter : logFilters_)
+            if (filter.matches(t.channel, t.id, t.extended, t.fd, t.tx))
+                return 3;
+        return 1;
+    }
+    QVector<Tick> ticks_;
+    QVector<CanRxFilter> logFilters_;
+    QVector<quint64> markers_;
+    quint64 selected_ = 0, highest_ = 0;
+    qint64 first_ = 0, last_ = 1;
+    QTimer redraw_;
+    bool dirty_ = false;
+    void bounds() {
+        if (ticks_.isEmpty()) {
+            first_ = 0;
+            last_ = 1;
+            return;
+        }
+        last_ = qMax<qint64>(ticks_.last().time + 100000000, 1000000000);
+        first_ = qMax<qint64>(0, last_ - 10000000000LL);
+        if (ticks_.first().time > first_)
+            first_ = qMax<qint64>(0, ticks_.first().time - 50000000);
+        for (const auto &t : ticks_)
+            if (t.seq == selected_ && t.time < first_) {
+                first_ = qMax<qint64>(0, t.time - 3000000000LL);
+                last_ = t.time + 7000000000LL;
+                break;
+            }
+    }
+};
+
+MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
+    : QMainWindow(parent), hub_(new EventHub(this)), acceptanceOnly_(acceptanceOnly) {
+    setWindowTitle(acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v0.8.0")
+                                   : QStringLiteral("RadarDesk · 车载雷达联合调试 · v0.8.0 Preview"));
+    setObjectName("RadarDeskMainWindow");
+    resize(1720, 1000);
+    setMinimumSize(1080, 610);
+    setDockNestingEnabled(true);
+    setDockOptions(AnimatedDocks | AllowNestedDocks | AllowTabbedDocks | GroupedDragging);
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    auto *central = new QWidget(this);
+    auto *layout = new QVBoxLayout(central);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(3);
+    auto *modeRow = new QWidget(central);
+    modeRow->setObjectName("modeStrip");
+    auto *modeLayout = new QHBoxLayout(modeRow);
+    modeLayout->setContentsMargins(12, 4, 10, 4);
+    modeLayout->setSpacing(8);
+    theme::setRole(modeRow, "topbar");
+    workspaceHeader_ = new QLabel(QStringLiteral("RadarBench / 报文 Trace"), modeRow);
+    workspaceHeader_->setObjectName("workspaceBreadcrumb");
+    workspaceHeader_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    theme::setRole(workspaceHeader_, "section");
+    modeLayout->addWidget(workspaceHeader_);
+    modeChip_ = new QLabel(QStringLiteral("MOCK CAN"), modeRow);
+    modeChip_->setObjectName("modeChip");
+    theme::setRole(modeChip_, "pill");
+    theme::setState(modeChip_, "warning");
+
+    auto *banner =
+        new QLabel(QStringLiteral("合成总线 · 默认虚拟TX；物理串口默认只收。"), modeRow);
+    banner->setObjectName("simulationBanner");
+    banner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    banner->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    banner->setToolTip(banner->text());
+    theme::setRole(banner, "muted");
+    modeLayout->addWidget(banner, 1);
+    modeLayout->addWidget(modeChip_);
+    layout->addWidget(modeRow);
+    tabs_ = new QTabWidget(central);
+    tabs_->setObjectName("primaryTabs");
+    tabs_->setDocumentMode(true);
+    trace_ = new TracePanel(hub_, tabs_);
+    trace_->setObjectName("tracePanel");
+    tx_ = new TxPanel(hub_, tabs_);
+    tx_->setObjectName("txPanel");
+    tabs_->addTab(trace_, theme::icon("trace"), QStringLiteral("报文 Trace"));
+    // The plan and editor already own independent scroll/split regions;
+    // an outer scroller would hide the pinned DLC/HEX safety preview on laptops.
+    txPage_ = tx_;
+    tabs_->addTab(txPage_, theme::icon("send"), QStringLiteral("发送计划"));
+    scope_ = new SignalScope(tabs_);
+    scope_->setObjectName("signalScopePage");
+    tabs_->addTab(scope_, theme::icon("scope"), QStringLiteral("信号趋势"));
+    dbcBrowser_ = new DbcBrowser(tabs_);
+    dbcBrowser_->setObjectName("dbcBrowserPage");
+    tabs_->addTab(dbcBrowser_, theme::icon("database"), QStringLiteral("DBC 字典"));
+    stats_ = new ChannelStatsPanel(hub_, tabs_);
+    stats_->setObjectName("channelStatsPage");
+    tabs_->addTab(stats_, theme::icon("health"), QStringLiteral("测量统计"));
+    connect(
+        stats_, &ChannelStatsPanel::focusTrace, this, [this](const QString &channel, quint32 id, bool ext) {
+            showTrace();
+            auto cfg = trace_->config();
+            cfg["channel"] = channel;
+            cfg["id"] = formatId(id);
+            cfg["idMode"] = 0;
+            cfg["idFormat"] = ext ? 2 : 1;
+            cfg["frameType"] = 0;
+            cfg["direction"] = QStringLiteral("全部");
+            cfg["hex"] = "";
+            cfg["changedOnly"] = false;
+            trace_->applyConfig(cfg);
+            statusBar()->showMessage(
+                QStringLiteral("按测量统计定位 %1 / %2；方向和 CAN 类型未限制").arg(channel, formatId(id)),
+                4200);
+        });
+    sessions_ = new SessionManager(tabs_);
+    sessions_->setObjectName("sessionManagerPage");
+    tabs_->addTab(sessions_, theme::icon("session"), QStringLiteral("会话记录"));
+    tabs_->setIconSize(QSize(15, 15));
+    tabs_->setUsesScrollButtons(true);
+    layout->addWidget(tabs_, 1);
+    buildReplayControls(layout, central);
+    timeline_ = new TimelineWidget(central);
+    timeline_->setObjectName("unifiedTimeline");
+    layout->addWidget(timeline_);
+    setCentralWidget(central);
+    projectDock_ = new QDockWidget(QStringLiteral("项目导航  /  EXPLORER"), this);
+    projectDock_->setObjectName("projectDock");
+    projectDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    projectDock_->setMinimumWidth(178);
+    auto *projectBody = new QWidget(projectDock_);
+    auto *projectLayout = new QVBoxLayout(projectBody);
+    projectLayout->setContentsMargins(7, 6, 7, 5);
+    projectLayout->setSpacing(6);
+    projectSearch_ = new QLineEdit(projectBody);
+    projectSearch_->setObjectName("projectSearch");
+    projectSearch_->setPlaceholderText(QStringLiteral("搜索设备 / 面板"));
+    projectSearch_->setClearButtonEnabled(true);
+    projectSearch_->addAction(theme::icon("search", theme::Tone::Muted), QLineEdit::LeadingPosition);
+    projectLayout->addWidget(projectSearch_);
+    tree_ = new QTreeWidget(projectBody);
+    tree_->setObjectName("projectTree");
+    tree_->setHeaderHidden(true);
+    tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tree_, &QTreeWidget::customContextMenuRequested, this, &MainWindow::treeMenu);
+    tree_->setIndentation(13);
+    tree_->setAlternatingRowColors(false);
+    tree_->setFrameShape(QFrame::NoFrame);
+    tree_->setIconSize(QSize(15, 15));
+    tree_->setUniformRowHeights(true);
+    tree_->setRootIsDecorated(true);
+    tree_->setTextElideMode(Qt::ElideRight);
+    projectLayout->addWidget(tree_, 1);
+    connect(projectSearch_, &QLineEdit::textChanged, this, &MainWindow::filterTree);
+    projectDock_->setWidget(projectBody);
+    addDockWidget(Qt::LeftDockWidgetArea, projectDock_);
+    propertyDock_ = new QDockWidget(QStringLiteral("检查器  /  INSPECTOR"), this);
+    propertyDock_->setObjectName("propertyDock");
+    propertyDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    propertyDock_->setMinimumWidth(238);
+    auto *props = new QWidget(propertyDock_);
+    auto *pv = new QVBoxLayout(props);
+    pv->setContentsMargins(8, 5, 8, 7);
+    pv->setSpacing(6);
+    inspector_ = new QTextBrowser(props);
+    inspector_->setOpenExternalLinks(false);
+    inspector_->setObjectName("eventInspector");
+    inspector_->setFrameShape(QFrame::NoFrame);
+    inspector_->document()->setDocumentMargin(3);
+    pv->addWidget(inspector_, 1);
+    auto *inspectActions = new QHBoxLayout;
+    inspectActions->setContentsMargins(0, 0, 0, 0);
+    inspectActions->setSpacing(4);
+    auto *pin = new QPushButton(theme::icon("pin"), QStringLiteral("观察信号"), props);
+    pin->setObjectName("pinSignalWatch");
+    connect(pin, &QPushButton::clicked, this, &MainWindow::pinWatch);
+    inspectActions->addWidget(pin, 1);
+    pin->setToolTip(QStringLiteral("将当前 CAN 事件的 DBC 字段加入 Watch 和曲线"));
+    auto *copyRaw = new QPushButton(theme::icon("copy"), QStringLiteral("HEX"), props);
+    copyRaw->setObjectName("inspectorCopyHex");
+    copyRaw->setToolTip(QStringLiteral("复制所选原始事件的精确字节"));
+    connect(copyRaw, &QPushButton::clicked, this, [this] {
+        if (selectedUnavailable_) {
+            statusBar()->showMessage(QStringLiteral("原始事件未定位，不能复制 HEX"), 3000);
+            return;
+        }
+        const auto events = hub_->snapshot();
+        const auto it = std::find_if(events.cbegin(), events.cend(),
+                                     [this](const RawEvent &e) { return e.seq == selected_; });
+        if (it == events.cend()) {
+            statusBar()->showMessage(QStringLiteral("所选原始事件不在当前历史中"), 3000);
+            return;
+        }
+        QApplication::clipboard()->setText(hexBytes(payload(*it)));
+        statusBar()->showMessage(QStringLiteral("已复制原始 HEX  ·  #%1").arg(it->seq), 2500);
+    });
+    inspectActions->addWidget(copyRaw);
+    auto *markEvent = new QPushButton(theme::icon("bookmark"), QString(), props);
+    markEvent->setObjectName("inspectorMark");
+    markEvent->setToolTip(QStringLiteral("为当前准确事件添加书签 (F8)"));
+    connect(markEvent, &QPushButton::clicked, this, &MainWindow::mark);
+    inspectActions->addWidget(markEvent);
+    pv->addLayout(inspectActions);
+    auto *nearbyButton =
+        new QPushButton(theme::icon("search"), QStringLiteral("查找附近 CAN · ±500ms"), props);
+    nearbyButton->setObjectName("inspectorNearbyCan");
+    nearbyButton->setToolTip(
+        QStringLiteral("仅按实际 PC 到达时标列出邻近原始 CAN 事件；不是同一帧、设备同步或因果。"));
+    connect(nearbyButton, &QPushButton::clicked, this, [this] {
+        if (!selectedUnavailable_)
+            showNearbyCanMenu(selected_);
+        else
+            statusBar()->showMessage(QStringLiteral("原始事件未定位，无法计算邻近关联"), 3000);
+    });
+    pv->addWidget(nearbyButton);
+    propertyDock_->setWidget(props);
+    addDockWidget(Qt::RightDockWidgetArea, propertyDock_);
+    buildHealthDock();
+    buildWatchDock();
+    tabifyDockWidget(propertyDock_, healthDock_);
+    tabifyDockWidget(propertyDock_, watchDock_);
+    triggerDock_ = new QDockWidget(QStringLiteral("被动故障书签"), this);
+    triggerDock_->setObjectName("faultTriggerDock");
+    triggerDock_->setMinimumWidth(244);
+    triggerPanel_ = new FaultTriggerPanel(triggerDock_);
+    triggerDock_->setWidget(triggerPanel_);
+    addDockWidget(Qt::RightDockWidgetArea, triggerDock_);
+    tabifyDockWidget(propertyDock_, triggerDock_);
+    triggerDock_->hide();
+    connect(triggerPanel_, &FaultTriggerPanel::bookmarkRequested, this, &MainWindow::addAutoBookmark);
+    connect(triggerPanel_, &FaultTriggerPanel::eventRequested, this, &MainWindow::goMarker);
+    propertyDock_->raise();
+    if (!acceptanceOnly_) {
+        canDeviceDock_ = new QDockWidget(QStringLiteral("ZLG 200U · 真实 CAN 配置"), this);
+        canDeviceDock_->setObjectName("canDeviceDock");
+        canDevicePanel_ = new drivers::CanDevicePanel(hub_, canDeviceDock_);
+        canDeviceDock_->setWidget(canDevicePanel_);
+        addDockWidget(Qt::RightDockWidgetArea, canDeviceDock_);
+        tabifyDockWidget(propertyDock_, canDeviceDock_);
+        canDeviceDock_->hide();
+        connect(canDevicePanel_, &drivers::CanDevicePanel::stateChanged, this, [this] {
+            hub_->setExternalCanTxAuthorized(canDevicePanel_->physicalTxArmed());
+            updateTree();
+            updateModeBanner();
+            refreshState();
+            if (closeAfterCan_ && !canDevicePanel_->isBusy())
+                QTimer::singleShot(0, this, [this] { close(); });
+        });
+        connect(hub_, &EventHub::physicalTxStopRequested, canDevicePanel_,
+                &drivers::CanDevicePanel::disarmPhysicalTx);
+        connect(hub_, &EventHub::physicalCanTxRequested, this,
+                [this](quint64 id, const QString &channel, const CanPacket &packet) {
+                    QString error;
+                    if (!canDevicePanel_->physicalTxArmed() ||
+                        !canDevicePanel_->controller()->queueTx(id, channel, packet, &error))
+                        hub_->completeExternalCanTx(id, channel, packet, false, -1, error);
+                });
+        connect(canDevicePanel_->controller(), &drivers::CanRxController::txFinished,
+                hub_, &EventHub::completeExternalCanTx);
+    }
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (!acceptanceOnly_) {
+        serialDock_ = new QDockWidget(QStringLiteral("真实串口 · 默认只收 / 可授权发送"), this);
+        serialDock_->setObjectName("serialRxDock");
+        serialPanel_ = new drivers::SerialPanel(hub_, serialDock_);
+        serialDock_->setWidget(serialPanel_);
+        addDockWidget(Qt::RightDockWidgetArea, serialDock_);
+        tabifyDockWidget(propertyDock_, serialDock_);
+        serialDock_->hide();
+        connect(serialPanel_, &drivers::SerialPanel::stateChanged, this, [this] {
+            updateModeBanner();
+            refreshState();
+            updateTree();
+        });
+    }
+#endif
+    consoleDock_ = addTerminal("console", "consoleDock", QStringLiteral("CAN Console · 交互"));
+    logDock_ = addTerminal("log", "logDock", QStringLiteral("CAN Log · RX only"));
+    uartDock_ = addTerminal("uart", "uartDock", QStringLiteral("UART · COM7"));
+    splitDockWidget(consoleDock_, logDock_, Qt::Horizontal);
+    splitDockWidget(logDock_, uartDock_, Qt::Horizontal);
+    if (acceptanceOnly_)
+        buildStoryDock();
+    buildMenusAndToolbar();
+    buildActivityRail();
+    buildStatus();
+    buildTree();
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) { updateFocus(); });
+    connect(scope_, &SignalScope::sampleSelected, this, [this](quint64 seq, qint64 monoNs) {
+        auto events = hub_->snapshot();
+        const auto found = [&] {
+            return std::any_of(events.cbegin(), events.cend(),
+                               [&](const RawEvent &e) { return e.seq == seq && e.monoNs == monoNs; });
+        };
+        if (!found() && hub_->replayMode()) {
+            const qint64 relative = monoNs - hub_->replayStartNs();
+            if (relative >= 0 && relative <= hub_->replayDurationNs()) {
+                // Defer seeking until the scope cursor callback is finished; the
+                // reset signal may clear its retained series/cursor.
+                const auto scene = sceneGeneration_;
+                const auto path = recordPath_;
+                QTimer::singleShot(0, this, [this, seq, relative, scene, path] {
+                    if (!hub_->replayMode() || sceneGeneration_ != scene || recordPath_ != path)
+                        return;
+                    hub_->pauseReplay();
+                    QString error;
+                    if (seekReplayAt(relative, &error))
+                        chooseEvent(seq);
+                    else
+                        statusBar()->showMessage(error, 6000);
+                });
+                return;
+            }
+        }
+        if (found())
+            chooseEvent(seq);
+        else
+            statusBar()->showMessage(
+                QStringLiteral("趋势样本仍保留；原始事件已超出当前有界历史，请打开原始记录定位。"), 5000);
+    });
+    connect(dbcBrowser_, &DbcBrowser::watchRequested, this,
+            [this](const QString &ch, quint32 id, bool ext, const QString &signal) {
+                addWatch(ch, id, ext, signal);
+            });
+    connect(sessions_, &SessionManager::openRequested, this, [this](const QString &path) {
+        QString error;
+        if (!openReplayAt(path, &error))
+            QMessageBox::warning(this, QStringLiteral("无法回放"), error);
+    });
+    connect(sessions_, &SessionManager::recordPathRequested, this, [this](const QString &path) {
+        QString error;
+        if (!startRecordingAt(path, &error))
+            QMessageBox::warning(this, QStringLiteral("记录失败"), error);
+    });
+    connect(sessions_, &SessionManager::notice, this,
+            [this](const QString &s) { statusBar()->showMessage(s, 4000); });
+    refreshDbBrowser("CAN0");
+    refreshDbBrowser("CAN1");
+    connect(tx_, &TxPanel::dbcMappingChanged, this, [this](const QString &channel, const QString &path) {
+        if (channel == "CAN0")
+            dbcPath_ = path;
+        refreshDbBrowser(channel);
+        updateTree();
+        updateInspector();
+        const auto *newDb = tx_->databaseForChannel(channel);
+        const QString definition = newDb ? QString::fromLatin1(newDb->fingerprint().toHex()) : QString();
+        QVector<int> changed;
+        for (int i = 0; i < watches_.size(); ++i) {
+            auto &w = watches_[i];
+            if (w.channel != channel || w.definitionKey == definition)
+                continue;
+            w.status = QStringLiteral("映射已更新");
+            w.value = QStringLiteral("—");
+            w.lastSeq = 0;
+            w.pendingGap = true;
+            changed.append(i);
+        }
+        syncScopeSeries();
+        if (!restoring_ && !changed.isEmpty()) {
+            const auto history = hub_->snapshot();
+            for (int i : changed)
+                updateWatches(history, i, true);
+        }
+        refreshWatchTable();
+    });
+    setWorkspace("daily");
+    connect(trace_, &TracePanel::eventSelected, this, &MainWindow::chooseEvent);
+    connect(trace_, &TracePanel::eventMarked, this, [this](quint64 seq) {
+        chooseEvent(seq);
+        mark();
+    });
+    connect(timeline_, &TimelineWidget::eventSelected, this, &MainWindow::chooseEvent);
+    connect(hub_, &EventHub::eventBatch, this, &MainWindow::refreshBatch);
+    connect(hub_, &EventHub::reset, this, [this] {
+        ++sceneGeneration_;
+        bookmarks_.erase(std::remove_if(bookmarks_.begin(), bookmarks_.end(),
+                                        [&](const Bookmark &mark) {
+                                            return mark.file.isEmpty() && mark.scene != sceneGeneration_;
+                                        }),
+                         bookmarks_.end());
+        selected_ = 0;
+        selectedUnavailable_ = false;
+        nearbyAnchorSeq_ = terminalEvidenceSeq_ = 0;
+        terminalEvidence_.clear();
+        timeline_->clearEvents();
+        // A seek/scene switch must never retain a prior scope history or
+        // project bookmark with only a colliding event sequence.
+        scope_->clear();
+        watchProgress_.clear();
+        triggerPanel_->resetScene();
+        triggerPanel_->setReplayMode(hub_->replayMode());
+        for (auto &w : watches_) {
+            w.value = QStringLiteral("—");
+            w.status = QStringLiteral("等待事件");
+            w.timeNs = 0;
+            w.lastSeq = 0;
+            w.sourceKey.clear();
+            w.pendingGap = false;
+        }
+        activateBookmarks();
+        refreshWatchTable();
+        updateInspector();
+        updateTimeline();
+        refreshState();
+    });
+    connect(hub_, &EventHub::stateChanged, this, &MainWindow::refreshState);
+    connect(hub_, &EventHub::notice, this, [this](const QString &s) {
+        statusBar()->showMessage(s, 5500);
+        appendDiagnostic(s);
+    });
+    connect(hub_, &EventHub::replayPositionChanged, this, [this](qint64, qint64) { updateReplayControls(); });
+    healthClock_.start();
+    watchUiClock_.start();
+    auto *ticker = new QTimer(this);
+    connect(ticker, &QTimer::timeout, this, [this] {
+        refreshState();
+        refreshHealth();
+    });
+    ticker->start(500);
+    auto *watchTicker = new QTimer(this);
+    connect(watchTicker, &QTimer::timeout, this, [this] {
+        if (watchUiDirty_) {
+            watchUiDirty_ = false;
+            refreshWatchTable();
+        }
+    });
+    watchTicker->start(60);
+    if (!acceptanceOnly_) {
+        hub_->seedDemo();
+        auto mockCan = [this](const QString &ch, quint32 id, const QByteArray &data) {
+            RawEvent e;
+            e.channel = ch;
+            e.can.id = id;
+            e.can.data = data;
+            e.data = data;
+            e.note = "SIM RX";
+            hub_->injectMock(e);
+        };
+        auto mockText = [&mockCan](quint32 id, const QByteArray &text) {
+            for (const auto &f : fragmentConsole(text))
+                mockCan("CAN0", id, f);
+        };
+        mockText(0x100, "[INFO] sensor task online");
+        mockCan("CAN0", 0x211, QByteArray::fromHex("01000100"));
+        mockText(0x100, "[INFO] frame=4216 ready");
+        mockText(0x100, "[WARN] frame=4217 cycle overrun");
+        RawEvent u;
+        u.channel = "COM7";
+        u.serial = true;
+        u.data = "[WARN] loop duration 64 ms\r\n";
+        u.note = "SIM UART";
+        hub_->injectMock(u);
+        mockCan("CAN0", 0x321, QByteArray::fromHex("320103E80000000000000000"));
+        mockText(0x580, "cycle_ms=64");
+        mockText(0x100, "[INFO] frame=4218 ready");
+        u.data = "[INFO] next cycle started\r\n";
+        hub_->injectMock(u);
+        hub_->startMock(); // deliberately synthetic receive stream; TX remains locked.
+    }
+    QTimer::singleShot(50, this, [this] {
+        const bool compact = width() <= 1450 || height() < 860;
+        resizeDocks({projectDock_, propertyDock_}, compact ? QList<int>{190, 245} : QList<int>{214, 272},
+                    Qt::Horizontal);
+        if (compact) {
+            auto cfg = trace_->config();
+            auto cols = cfg.value("columns").toArray();
+            const QMap<int, int> compactWidths{{0, 92},  {1, 54},   {2, 42},  {3, 78},  {4, 70},
+                                               {5, 38},  {6, 42},   {7, 52},  {8, 222}, {9, 52},
+                                               {10, 68}, {11, 112}, {15, 76}, {21, 105}};
+            for (int i = 0; i < cols.size(); ++i) {
+                auto row = cols[i].toObject();
+                const int c = row.value("index").toInt();
+                if (compactWidths.contains(c))
+                    row["width"] = compactWidths.value(c);
+                if (c == 5)
+                    row["hidden"] = true; // BRS stays in inspector/column menu
+                cols[i] = row;
+            }
+            cfg["columns"] = cols;
+            trace_->applyConfig(cfg);
+        }
+        resizeDocks({consoleDock_, logDock_, uartDock_}, {335, 365, 300}, Qt::Horizontal);
+        // A 768-line laptop needs useful Trace rows rather than squeezing
+        // every panel into the same vertical space. The timeline remains one click away.
+        if (height() < 860 && timelineAction_)
+            timelineAction_->setChecked(false);
+        const int dockH = compact ? 185 : qBound(205, height() / 3 - 25, 300);
+        resizeDocks({consoleDock_, logDock_, uartDock_}, {dockH, dockH, dockH}, Qt::Vertical);
+        propertyDock_->show();
+        propertyDock_->raise();
+        defaultLayout_ = saveState(2);
+        if (acceptanceOnly_)
+            showStoryGuide();
+        else if (compact)
+            projectDock_->hide(); // reclaim data width on laptop; Ctrl+B restores it
+        ensureActivityRail();
+        updateTimeline();
+        refreshState();
+    });
+}
+QDockWidget *MainWindow::addTerminal(const QString &kind, const QString &objectName, const QString &title) {
+    auto *dock = new QDockWidget(title, this);
+    dock->setObjectName(objectName);
+    dock->setAllowedAreas(Qt::AllDockWidgetAreas);
+    auto k = kind == "console" ? TerminalPanel::Kind::Console
+                               : (kind == "log" ? TerminalPanel::Kind::Log : TerminalPanel::Kind::Uart);
+    auto *panel = new TerminalPanel(hub_, k, dock);
+    panel->setObjectName(objectName + "Panel");
+    dock->setWidget(panel);
+    dock->setMinimumHeight(128);
+    addDockWidget(Qt::BottomDockWidgetArea, dock);
+    connect(panel, &TerminalPanel::eventSelected, this, &MainWindow::chooseEvent);
+    connect(panel, &TerminalPanel::lineSelected, this, &MainWindow::rememberTerminalLine);
+    connect(panel, &TerminalPanel::revealRequested, this, [this](quint64 seq) {
+        if (!navigateExactCan(seq, true))
+            statusBar()->showMessage(QStringLiteral("精确原始 CAN 事件不在当前历史"), 3500);
+    });
+    connect(panel, &TerminalPanel::nearbyCanRequested, this, &MainWindow::showNearbyCanMenu);
+    connect(panel, &TerminalPanel::textLineReady, this, [this](const rd::TerminalLine &line) {
+        if (!triggerPanel_ || restoring_ || !triggerPanel_->armed())
+            return;
+        TriggerObservation o;
+        o.role = line.panelRole == "Log"    ? TriggerRole::CanLog
+                 : line.panelRole == "UART" ? TriggerRole::Uart
+                                            : TriggerRole::ConsoleRx;
+        o.channel = line.channel;
+        o.sourceKey = line.sourceKey;
+        o.text = line.text;
+        o.epoch = line.epoch;
+        o.firstSeq = line.firstSeq;
+        o.lastSeq = line.lastSeq;
+        o.firstMonoNs = line.firstMonoNs;
+        o.lastMonoNs = line.lastMonoNs;
+        o.complete = line.complete;
+        o.uncertain = line.uncertain;
+        o.replay = line.replay;
+        triggerPanel_->observe(o);
+    });
+    connect(panel, &TerminalPanel::configChanged, this, [this] {
+        if (!restoring_)
+            updateTree();
+    });
+    if (viewMenu_)
+        viewMenu_->addAction(dock->toggleViewAction());
+    return dock;
+}
+void MainWindow::addLogWindow() {
+    if (extraDocks_.size() >= 10) {
+        statusBar()->showMessage(QStringLiteral("独立附加面板上限 10"), 3000);
+        return;
+    }
+    ++logCount_;
+    const QString n = QStringLiteral("logDock%1").arg(logCount_);
+    auto *d = addTerminal("log", n, QStringLiteral("CAN Log #%1 · RX only").arg(logCount_));
+    extraDocks_.append(d);
+    tabifyDockWidget(logDock_, d);
+    d->raise();
+    updateTree();
+}
+void MainWindow::addConsoleWindow() {
+    if (extraDocks_.size() >= 10) {
+        statusBar()->showMessage(QStringLiteral("独立附加面板上限 10"), 3000);
+        return;
+    }
+    ++consoleCount_;
+    auto *d = addTerminal("console", QStringLiteral("consoleDock%1").arg(consoleCount_),
+                          QStringLiteral("CAN Console #%1").arg(consoleCount_));
+    extraDocks_.append(d);
+    tabifyDockWidget(consoleDock_, d);
+    d->raise();
+    updateTree();
+}
+void MainWindow::buildMenusAndToolbar() {
+    auto *title = new QLabel(QStringLiteral("RadarDesk"), menuBar());
+    title->setObjectName("workbenchWordmark");
+    theme::setRole(title, "title");
+    title->setContentsMargins(13, 0, 16, 0);
+    menuBar()->setCornerWidget(title, Qt::TopLeftCorner);
+    auto *version = new QLabel(QStringLiteral("NATIVE PREVIEW  /  0.8.0"), menuBar());
+    theme::setRole(version, "muted");
+    version->setContentsMargins(8, 0, 12, 0);
+    menuBar()->setCornerWidget(version, Qt::TopRightCorner);
+    auto *file = menuBar()->addMenu(QStringLiteral("项目"));
+    auto *a = file->addAction(QStringLiteral("打开项目…"), this, [this] {
+        const auto p =
+            QFileDialog::getOpenFileName(this, QStringLiteral("打开 RadarDesk 项目"), {},
+                                         QStringLiteral("RadarDesk project (*.rdp);;JSON (*.json)"));
+        if (p.isEmpty())
+            return;
+        QString e;
+        if (!openProject(p, &e))
+            QMessageBox::warning(this, QStringLiteral("打开失败"), e);
+    });
+    a->setShortcut(QKeySequence::Open);
+    a = file->addAction(QStringLiteral("保存项目…"), this, [this] {
+        auto p = projectPath_;
+        if (p.isEmpty())
+            p = QFileDialog::getSaveFileName(this, QStringLiteral("保存 RadarDesk 项目"),
+                                             "RadarDesk_Demo.rdp",
+                                             QStringLiteral("RadarDesk project (*.rdp)"));
+        if (p.isEmpty())
+            return;
+        QString e;
+        if (!saveProject(p, &e))
+            QMessageBox::warning(this, QStringLiteral("保存失败"), e);
+    });
+    a->setShortcut(QKeySequence::Save);
+    auto *saveAs = file->addAction(QStringLiteral("另存为…"), this, [this] {
+        const auto p = QFileDialog::getSaveFileName(
+            this, QStringLiteral("另存 RadarDesk 项目"),
+            projectPath_.isEmpty() ? QStringLiteral("RadarDesk_Demo.rdp") : projectPath_,
+            QStringLiteral("RadarDesk project (*.rdp)"));
+        if (p.isEmpty())
+            return;
+        QString error;
+        if (!saveProject(p, &error))
+            QMessageBox::warning(this, QStringLiteral("保存失败"), error);
+    });
+    saveAs->setShortcut(QKeySequence::SaveAs);
+    file->addSeparator();
+    file->addAction(QStringLiteral("导入 DBC…"), this, &MainWindow::chooseDbc);
+    file->addSeparator();
+    file->addAction(QStringLiteral("退出"), this, &QWidget::close);
+    auto *dev = menuBar()->addMenu(QStringLiteral("设备"));
+    dev->addAction(QStringLiteral("启动 Mock 采集"), hub_, &EventHub::startMock);
+    dev->addAction(QStringLiteral("停止 Mock 采集"), hub_, &EventHub::stopMock);
+    dev->addAction(QStringLiteral("重新注入演示事件"), hub_, &EventHub::seedDemo);
+    if (canDeviceDock_) {
+        auto *a = dev->addAction(theme::icon("connect"), QStringLiteral("ZLG 200U · 真实 CAN 配置…"), this,
+                                 &MainWindow::showCanDevice);
+        a->setObjectName("canDeviceLauncher");
+    }
+    if (serialDock_)
+        dev->addAction(QStringLiteral("真实串口 RX/TX 配置…"), this, [this] {
+            serialDock_->show();
+            serialDock_->raise();
+        });
+    else {
+        auto *missing = dev->addAction(QStringLiteral("真实串口（未构建 Qt SerialPort）"));
+        missing->setEnabled(false);
+    }
+    viewMenu_ = menuBar()->addMenu(QStringLiteral("视图"));
+    viewMenu_->addAction(QStringLiteral("CAN Monitor"), this, &MainWindow::showTrace);
+    viewMenu_->addAction(QStringLiteral("CAN TX / DBC"), this, &MainWindow::showTx);
+    viewMenu_->addAction(QStringLiteral("信号示波器"), this, &MainWindow::showScope);
+    viewMenu_->addAction(QStringLiteral("DBC 字典"), this, &MainWindow::showDbcBrowser);
+    viewMenu_->addAction(theme::icon("health"), QStringLiteral("测量统计"), this, &MainWindow::showStats);
+    viewMenu_->addAction(QStringLiteral("会话中心"), this, &MainWindow::showSessions);
+    viewMenu_->addAction(QStringLiteral("载入合成示波例"), this, &MainWindow::addDemoWatches);
+    timelineAction_ = viewMenu_->addAction(QStringLiteral("时间轴"));
+    timelineAction_->setToolTip(QStringLiteral("显示/隐藏统一时间轴"));
+    timelineAction_->setObjectName("toggleTimeline");
+    timelineAction_->setCheckable(true);
+    timelineAction_->setChecked(true);
+    connect(timelineAction_, &QAction::toggled, this,
+            [this](bool checked) { timeline_->setVisible(checked && !workspaceFocus_); });
+    auto *density = viewMenu_->addMenu(QStringLiteral("显示密度"));
+    auto *group = new QActionGroup(density);
+    group->setExclusive(true);
+    for (int points : {9, 10, 11}) {
+        auto *action = density->addAction(points == 9    ? QStringLiteral("紧凑 9pt")
+                                          : points == 10 ? QStringLiteral("标准 10pt")
+                                                         : QStringLiteral("舒适 11pt"));
+        action->setCheckable(true);
+        group->addAction(action);
+        action->setChecked(QApplication::font().pointSize() == points);
+        connect(action, &QAction::triggered, this, [points] {
+            auto font = QApplication::font();
+            font.setPointSize(points);
+            QApplication::setFont(font);
+        });
+    }
+    viewMenu_->addAction(QStringLiteral("工作台设置…"), this, &MainWindow::showPreferences);
+    viewMenu_->addSeparator();
+    for (auto *dock : {projectDock_, propertyDock_, healthDock_, watchDock_, consoleDock_, logDock_,
+                       uartDock_, serialDock_, triggerDock_, canDeviceDock_})
+        if (dock)
+            viewMenu_->addAction(dock->toggleViewAction());
+    viewMenu_->addSeparator();
+    viewMenu_->addAction(QStringLiteral("新增 CAN Log"), this, &MainWindow::addLogWindow);
+    viewMenu_->addAction(QStringLiteral("新增 CAN Console"), this, &MainWindow::addConsoleWindow);
+    viewMenu_->addAction(QStringLiteral("恢复默认停靠布局"), this, [this] {
+        if (!defaultLayout_.isEmpty())
+            restoreState(defaultLayout_, 2);
+        ensureActivityRail();
+    });
+    auto *session = menuBar()->addMenu(QStringLiteral("会话"));
+    session->addAction(QStringLiteral("开始/停止原始记录"), this, &MainWindow::chooseRecord);
+    session->addAction(QStringLiteral("打开/退出离线回放"), this, &MainWindow::chooseReplay);
+    session->addAction(QStringLiteral("会话中心"), this, &MainWindow::showSessions);
+    session->addAction(QStringLiteral("恢复中断记录到新文件…"), this, &MainWindow::chooseRecoverTrace);
+    session->addAction(QStringLiteral("导出 CSV…"), this, &MainWindow::exportSession);
+    session->addAction(QStringLiteral("被动故障书签规则"), this, [this] {
+        triggerDock_->show();
+        triggerDock_->raise();
+    });
+    auto *faultSlice = session->addAction(QStringLiteral("导出故障片段（前5s/后3s）…"), this,
+                                          &MainWindow::exportFaultWindow);
+    faultSlice->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    auto *playAction = session->addAction(QStringLiteral("播放 / 暂停回放"), this, [this] {
+        if (hub_->replayMode()) {
+            if (hub_->replayPlaying())
+                hub_->pauseReplay();
+            else
+                hub_->playReplay();
+            updateReplayControls();
+        }
+    });
+    playAction->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    auto *marker = session->addAction(QStringLiteral("添加事件书签"), this, &MainWindow::mark);
+    marker->setShortcut(Qt::Key_F8);
+    auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
+    help->addAction(QStringLiteral("关于 RadarDesk"), this, [this] {
+        QMessageBox::information(
+            this, QStringLiteral("RadarDesk 0.8.0 Product Preview"),
+            QStringLiteral("C++17 / Qt Widgets  原生联合调试工作台\n\nMock CAN；可选经校验 Win64 ZLG 200U "
+                           "默认只听；可显式选择隔离台架主动模式并确认单次 TX（真机未验证）。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
+                           "字典/趋势、被动规则书签、原始会话和恢复前缀。"
+                           "\nPC 单调时钟定位，非硬件同步；Windows 和物理设备须独立验证。"));
+    });
+    auto *toolbar = addToolBar(QStringLiteral("调试控制"));
+    toolbar->setObjectName("mainToolbar");
+    toolbar->setMovable(false);
+    toolbar->setFloatable(false);
+    toolbar->setAllowedAreas(Qt::TopToolBarArea);
+    theme::setRole(toolbar, "toolbar");
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toolbar->setIconSize(QSize(17, 17));
+    startAction_ = toolbar->addAction(
+        theme::icon("play", theme::Tone::Success), QStringLiteral("开始 Mock"), this, [this] {
+            bool active = hub_->isMockRunning() || (canDevicePanel_ && canDevicePanel_->isBusy());
+#ifdef RADARDESK_HAVE_SERIALPORT
+            active = active || (serialPanel_ && serialPanel_->isOpen());
+#endif
+            if (active) {
+                stopTx();
+                hub_->stopMock();
+                if (canDevicePanel_)
+                    canDevicePanel_->requestStop();
+#ifdef RADARDESK_HAVE_SERIALPORT
+                if (serialPanel_)
+                    serialPanel_->closePort();
+#endif
+            } else
+                hub_->startMock();
+        });
+    startAction_->setObjectName("measurementToggle");
+    startAction_->setShortcut(QKeySequence("F5"));
+    startAction_->setToolTip(QStringLiteral("F5 · 开始仅启动 Mock；停止时请求关闭所有采集及 "
+                                            "TX，原始记录可单独结束。真实 CAN 只能在设备面板明确开启"));
+    auto *demo = toolbar->addAction(theme::icon("check"), QStringLiteral("验收演示"), this, [this] {
+        if (acceptanceOnly_)
+            showStoryGuide();
+        else
+            launchAcceptanceWindow();
+    });
+    demo->setObjectName("acceptanceLauncher");
+    theme::decorate(demo, "check");
+    demo->setToolTip(QStringLiteral("创建独立五分钟验收窗口与新记录/工程；不修改当前工程或物理设备。"));
+    demo->setShortcut(QKeySequence("Ctrl+Shift+A"));
+    toolbar->addSeparator();
+    recordAction_ = toolbar->addAction(theme::icon("record", theme::Tone::Danger), QStringLiteral("记录"),
+                                       this, &MainWindow::chooseRecord);
+    recordAction_->setObjectName("recordingToggle");
+    theme::decorate(recordAction_, "record", QStringLiteral("开始/结束原始记录"), theme::Tone::Danger);
+    freezeAction_ = toolbar->addAction(theme::icon("pause"), QStringLiteral("冻结"));
+    theme::decorate(freezeAction_, "pause", QStringLiteral("仅冻结 Trace 显示；不停止采集/录制"));
+    freezeAction_->setCheckable(true);
+    connect(freezeAction_, &QAction::toggled, trace_, &TracePanel::setFrozen);
+    auto *markAction =
+        toolbar->addAction(theme::icon("bookmark"), QStringLiteral("书签"), this, &MainWindow::mark);
+    theme::decorate(markAction, "bookmark", QStringLiteral("F8 · 对所选原始事件建立书签"));
+    auto *faultAction = toolbar->addAction(theme::icon("export"), QStringLiteral("片段"), this,
+                                           &MainWindow::exportFaultWindow);
+    theme::decorate(faultAction, "export", QStringLiteral("导出所选事件附近可用的原始故障片段"));
+    replayAction_ =
+        toolbar->addAction(theme::icon("session"), QStringLiteral("回放"), this, &MainWindow::chooseReplay);
+    theme::decorate(replayAction_, "session", QStringLiteral("打开/退出离线回放"));
+    toolbar->addSeparator();
+    armAction_ = toolbar->addAction(theme::icon("lock"), QStringLiteral("TX 锁定"), this, [this] {
+        if (hub_->txArmed()) {
+            stopTx();
+            return;
+        }
+        if (hub_->replayMode())
+            return;
+        if (hub_->externalCanTxMode() && canDevicePanel_) {
+            showCanDevice();
+            canDevicePanel_->requestPhysicalArm();
+            return;
+        }
+        if (QMessageBox::question(
+                this, QStringLiteral("允许仿真 TX"),
+                QStringLiteral(
+                    "仅允许本次 Mock 会话生成虚拟 TX 事件。\n没有真实设备发送；各任务仍需单独启动。")) ==
+            QMessageBox::Yes)
+            hub_->setTxArmed(true);
+    });
+    auto *stop = toolbar->addAction(theme::icon("stop", theme::Tone::Danger), QStringLiteral("停止 TX"), this,
+                                    &MainWindow::stopTx);
+    stop->setObjectName("stopAllTx");
+    theme::decorate(stop, "stop", QStringLiteral("全局停止 CAN/UART 待发送任务并撤销授权；已交付驱动字节不可撤回"), theme::Tone::Danger);
+    stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
+    toolbar->addSeparator();
+    theme::decorate(timelineAction_, "scope", QStringLiteral("显示/隐藏统一时间轴"));
+    toolbar->addAction(timelineAction_);
+    auto *tools = new QToolButton(toolbar);
+    tools->setObjectName("quickPanelMenu");
+    tools->setIcon(theme::icon("layout"));
+    tools->setText(QStringLiteral("面板"));
+    tools->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    tools->setPopupMode(QToolButton::InstantPopup);
+    auto *quick = new QMenu(tools);
+    quick->addAction(theme::icon("health"), QStringLiteral("健康与丢弃诊断"), this, [this] {
+        healthDock_->show();
+        healthDock_->raise();
+    });
+    quick->addAction(theme::icon("terminal"), QStringLiteral("新增 CAN Log"), this, &MainWindow::addLogWindow)
+        ->setShortcut(QKeySequence("Ctrl+Shift+L"));
+    quick
+        ->addAction(theme::icon("terminal"), QStringLiteral("新增 CAN Console"), this,
+                    &MainWindow::addConsoleWindow)
+        ->setShortcut(QKeySequence("Ctrl+Shift+C"));
+    quick->addSeparator();
+    quick->addAction(theme::icon("layout"), QStringLiteral("三个终端横向分栏"), this,
+                     [this] { arrangeTerminals(false); });
+    quick->addAction(theme::icon("layout"), QStringLiteral("三个终端标签堆叠"), this,
+                     [this] { arrangeTerminals(true); });
+    quick->addSeparator();
+    for (auto *dock : {projectDock_, propertyDock_, consoleDock_, logDock_, uartDock_})
+        quick->addAction(dock->toggleViewAction());
+    tools->setMenu(quick);
+    toolbar->addWidget(tools);
+    tools->setToolTip(QStringLiteral("停靠面板与终端布局"));
+    auto *sp = new QWidget(toolbar);
+    sp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(sp);
+    toolbar->addWidget(new QLabel(QStringLiteral("工作区"), toolbar));
+    workspaceCombo_ = new QComboBox(toolbar);
+    workspaceCombo_->setObjectName("workspaceTemplates");
+    workspaceCombo_->setMinimumContentsLength(8);
+    workspaceCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    refreshWorkspaceList();
+    toolbar->addWidget(workspaceCombo_);
+    connect(workspaceCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        if (!restoring_)
+            setWorkspace(workspaceCombo_->currentData().toString());
+    });
+    auto *layoutButton = new QToolButton(toolbar);
+    layoutButton->setObjectName("workspaceLayoutMenu");
+    layoutButton->setIcon(theme::icon("layout"));
+    layoutButton->setToolTip(QStringLiteral("保存 / 恢复 / 删除停靠布局，不改变数据或 TX 设置"));
+    layoutButton->setPopupMode(QToolButton::InstantPopup);
+    auto *layoutMenu = new QMenu(layoutButton);
+    layoutMenu->addAction(theme::icon("save"), QStringLiteral("保存当前布局…"), this, [this] {
+        bool ok = false;
+        const QString name =
+            QInputDialog::getText(this, QStringLiteral("保存命名布局"),
+                                  QStringLiteral("布局名称（仅项目内）"), QLineEdit::Normal, {}, &ok)
+                .trimmed();
+        if (!ok || name.isEmpty())
+            return;
+        const bool replace = namedLayouts_.contains(name);
+        if (replace && QMessageBox::question(this, QStringLiteral("替换布局"),
+                                             QStringLiteral("覆盖同名布局？")) != QMessageBox::Yes)
+            return;
+        if (!saveNamedWorkspace(name, replace))
+            QMessageBox::warning(this, QStringLiteral("未保存"),
+                                 QStringLiteral("布局名称或大小超限，最多 8 个布局。"));
+    });
+    layoutMenu->addAction(theme::icon("reset"), QStringLiteral("恢复默认停靠布局"), this,
+                          &MainWindow::resetWorkspaceLayout);
+    layoutMenu->addAction(QStringLiteral("删除命名布局…"), this, [this] {
+        const auto names = namedWorkspaces();
+        if (names.isEmpty()) {
+            statusBar()->showMessage(QStringLiteral("没有命名布局"), 2500);
+            return;
+        }
+        bool ok = false;
+        const auto name = QInputDialog::getItem(this, QStringLiteral("删除命名布局"), QStringLiteral("布局"),
+                                                names, 0, false, &ok);
+        if (!ok)
+            return;
+        namedLayouts_.remove(name);
+        if (workspaceName_ == "custom:" + name)
+            workspaceName_ = "daily";
+        refreshWorkspaceList();
+        updateTree();
+        statusBar()->showMessage(QStringLiteral("布局已删除；采集与发送任务未改变"), 3000);
+    });
+    layoutButton->setMenu(layoutMenu);
+    toolbar->addWidget(layoutButton);
+    for (auto *action : {freezeAction_, markAction, faultAction, timelineAction_})
+        if (auto *widget = qobject_cast<QToolButton *>(toolbar->widgetForAction(action))) {
+            widget->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            widget->setAccessibleName(action->text());
+        }
+    if (auto *widget = qobject_cast<QToolButton *>(toolbar->widgetForAction(startAction_)))
+        theme::setRole(widget, "success");
+    if (auto *widget = qobject_cast<QToolButton *>(toolbar->widgetForAction(stop)))
+        theme::setRole(widget, "danger");
+    if (acceptanceOnly_) {
+        file->setEnabled(false);
+        dev->setEnabled(false);
+        session->setEnabled(false);
+        if (auto *import = tx_->findChild<QPushButton *>("txImportDbc"))
+            import->setEnabled(false);
+    }
+}
+void MainWindow::buildStatus() {
+    simLabel_ = new QLabel("SIMULATION ONLY", this);
+    simLabel_->setObjectName("simulationStatus");
+    theme::setRole(simLabel_, "pill");
+    healthLabel_ = new QLabel(this);
+    timeLabel_ = new QLabel(this);
+    statusBar()->addWidget(simLabel_);
+    statusBar()->addWidget(healthLabel_, 1);
+    healthLabel_->setObjectName("pipelineStatusText");
+    healthLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    timeLabel_->setObjectName("clockStatusText");
+    statusBar()->addPermanentWidget(timeLabel_);
+}
+void MainWindow::buildTree() {
+    updateTree();
+    connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
+        const QString act = item->data(0, Qt::UserRole).toString();
+        if (act == "trace")
+            showTrace();
+        else if (act == "tx")
+            showTx();
+        else if (act == "scope")
+            showScope();
+        else if (act == "dbc")
+            showDbcBrowser();
+        else if (act == "dbc:CAN0" || act == "dbc:CAN1") {
+            showDbcBrowser();
+            dbcBrowser_->setChannel(act.mid(4));
+        } else if (act == "sessions")
+            showSessions();
+        else if (act == "stats")
+            showStats();
+        else if (act.startsWith("custom:"))
+            applyNamedWorkspace(act.mid(7));
+        else if (act == "can0") {
+            showTrace();
+            trace_->setChannelFilter("CAN0");
+        } else if (act == "can1") {
+            showTrace();
+            trace_->setChannelFilter("CAN1");
+        } else if (act == "console") {
+            consoleDock_->show();
+            consoleDock_->raise();
+        } else if (act == "log") {
+            logDock_->show();
+            logDock_->raise();
+        } else if (act == "uart") {
+            uartDock_->show();
+            uartDock_->raise();
+        } else if (act == "daily" || act == "fault" || act == "dual" || act == "signal" ||
+                   act == "measurement")
+            setWorkspace(act);
+        else if (act.startsWith("dock:")) {
+            auto *d = findChild<QDockWidget *>(act.mid(5));
+            if (d) {
+                d->show();
+                d->raise();
+            }
+        } else if (act.startsWith("mark:"))
+            goMarker(act.mid(5).toULongLong());
+        else if (act.startsWith("session:")) {
+            QString error;
+            if (!openReplayAt(act.mid(8), &error))
+                QMessageBox::warning(this, QStringLiteral("无法回放"), error);
+        }
+    });
+}
+void MainWindow::updateTree() {
+    if (!tree_)
+        return;
+    const bool firstBuild = tree_->topLevelItemCount() == 0;
+    const QString selectedKey =
+        tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QString();
+    QSet<QString> collapsed;
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it)
+        if ((*it)->childCount() && !(*it)->isExpanded())
+            collapsed.insert((*it)->data(0, Qt::UserRole).toString());
+    tree_->clear();
+    auto item = [this](QTreeWidgetItem *parent, const QString &label, const QString &key = QString()) {
+        auto *x = parent ? new QTreeWidgetItem(parent, QStringList{label})
+                         : new QTreeWidgetItem(tree_, QStringList{label});
+        x->setData(0, Qt::UserRole, key);
+        QString glyph = "trace";
+        theme::Tone tone = theme::Tone::Neutral;
+        if (!parent || key.startsWith("group:")) {
+            glyph = !parent ? "project" : "layout";
+            tone = theme::Tone::Muted;
+            QFont groupFont = x->font(0);
+            groupFont.setBold(true);
+            x->setFont(0, groupFont);
+        } else if (key == "can0" || key == "can1") {
+            glyph = "connect";
+            tone = hub_->isMockRunning() ? theme::Tone::Success : theme::Tone::Muted;
+        } else if (key == "uart" || key == "console" || key == "log" || key.startsWith("dock:log") ||
+                   key.startsWith("dock:console"))
+            glyph = "terminal";
+        else if (key == "tx") {
+            glyph = "send";
+            tone = theme::Tone::Warning;
+        } else if (key == "scope")
+            glyph = "scope";
+        else if (key == "dbc" || key.startsWith("dbc:"))
+            glyph = "database";
+        else if (key == "stats" || key == "dock:healthDock")
+            glyph = "health";
+        else if (key == "sessions" || key.startsWith("session:"))
+            glyph = "session";
+        else if (key.startsWith("mark:") || key == "dock:faultTriggerDock")
+            glyph = "bookmark";
+        else if (key.startsWith("custom:") || key == "daily" || key == "fault" || key == "dual" ||
+                 key == "signal" || key == "measurement")
+            glyph = "layout";
+        else if (key == "dock:serialRxDock" || key == "dock:canDeviceDock") {
+            glyph = "serial";
+            tone = theme::Tone::Primary;
+        } else if (key == "dock:watchDock")
+            glyph = "watch";
+        else if (key.isEmpty()) {
+            glyph = "session";
+            tone = theme::Tone::Muted;
+        }
+        x->setIcon(0, theme::icon(glyph, tone));
+        x->setToolTip(0, label);
+        return x;
+    };
+    auto *project = item(nullptr,
+                         projectPath_.isEmpty() ? QStringLiteral("RadarBench")
+                                                : QFileInfo(projectPath_).completeBaseName(),
+                         "group:project");
+    QFont f = project->font(0);
+    f.setBold(true);
+    project->setFont(0, f);
+    auto *devices = item(project, QStringLiteral("设备与数据源"), "group:devices");
+    auto *can = item(devices, QStringLiteral("CAN 接口 · Mock / ZLG"), "group:can");
+    item(can, QStringLiteral("CAN0 · Mock"), "can0");
+    item(can, QStringLiteral("CAN1 · Mock"), "can1");
+    if (canDeviceDock_)
+        item(can, QStringLiteral("配置 ZLG 200U · 默认只听"), "dock:canDeviceDock");
+    item(devices, QStringLiteral("COM7 · UART mock"), "uart");
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (serialPanel_)
+        for (const auto &source : serialPanel_->activeSources())
+            item(devices, QStringLiteral("REAL RX · ") + source, "dock:serialRxDock");
+#endif
+    auto *db = item(project, QStringLiteral("DBC 数据库"), "group:dbc");
+    item(db,
+         dbcPath_.isEmpty() ? (tx_->databaseForChannel("CAN0") ? QStringLiteral("CAN0 · Demo_Radar（合成）")
+                                                               : QStringLiteral("CAN0 · 未映射"))
+                            : QStringLiteral("CAN0 · ") + QFileInfo(dbcPath_).fileName(),
+         "dbc:CAN0");
+    item(db,
+         QStringLiteral("CAN1 · ") + (tx_->dbcPathForChannel("CAN1").isEmpty()
+                                          ? QStringLiteral("未映射")
+                                          : QFileInfo(tx_->dbcPathForChannel("CAN1")).fileName()),
+         "dbc:CAN1");
+    auto *views = item(project, QStringLiteral("分析与调试"), "group:views");
+    item(views, QStringLiteral("报文 Trace"), "trace");
+    item(views, QStringLiteral("CAN TX · 发送计划"), "tx");
+    item(views, QStringLiteral("信号趋势"), "scope");
+    item(views, QStringLiteral("DBC 信号字典"), "dbc");
+    item(views, QStringLiteral("测量统计"), "stats");
+    item(views, QStringLiteral("会话记录 / 回放"), "sessions");
+    item(views, QStringLiteral("被动故障书签"), "dock:faultTriggerDock");
+    auto terminalLabel = [](QDockWidget *d, const QString &kind) {
+        auto *t = qobject_cast<TerminalPanel *>(d->widget());
+        if (!t)
+            return kind;
+        const auto c = t->config();
+        const auto channel = c.value("channel").toString();
+        const auto rx = c.value("rx").toString(), tx = c.value("tx").toString();
+        QString content = kind + " · " + channel;
+        if (!rx.isEmpty())
+            content += " / " + rx;
+        if (!tx.isEmpty())
+            content += "→" + tx;
+        return content;
+    };
+    auto *ci = item(views, terminalLabel(consoleDock_, QStringLiteral("Console")), "console");
+    ci->setToolTip(0, ci->text(0));
+    auto *li = item(views, terminalLabel(logDock_, QStringLiteral("Log RX")), "log");
+    li->setToolTip(0, li->text(0));
+    auto *ui = item(views, terminalLabel(uartDock_, QStringLiteral("UART")), "uart");
+    ui->setToolTip(0, ui->text(0));
+    item(views, QStringLiteral("健康状态"), "dock:healthDock");
+    item(views, QStringLiteral("信号 Watch"), "dock:watchDock");
+    if (serialDock_)
+        item(views, QStringLiteral("真实串口 RX/TX"), "dock:serialRxDock");
+    if (canDeviceDock_)
+        item(views, QStringLiteral("ZLG 200U 真实 CAN"), "dock:canDeviceDock");
+    for (auto *d : extraDocks_)
+        item(views, d->windowTitle(), "dock:" + d->objectName());
+    auto *ws = item(project, QStringLiteral("工作区模板"), "group:layouts");
+    item(ws, QStringLiteral("日常联合调试"), "daily");
+    item(ws, QStringLiteral("故障排查"), "fault");
+    item(ws, QStringLiteral("双雷达对照"), "dual");
+    item(ws, QStringLiteral("信号诊断"), "signal");
+    item(ws, QStringLiteral("测量统计"), "measurement");
+    for (const auto &name : namedWorkspaces())
+        item(ws, name, "custom:" + name);
+    auto *session = item(project, QStringLiteral("会话 / 书签"), "group:session");
+    if (!recordPath_.isEmpty())
+        item(session,
+             QFileInfo(recordPath_).fileName() + (hub_->recording()    ? QStringLiteral(" · 录制中")
+                                                  : hub_->replayMode() ? QStringLiteral(" · 回放")
+                                                                       : QStringLiteral(" · 最近文件")));
+    else
+        item(session, QStringLiteral("当前未写入文件"));
+    for (auto m : markers_) {
+        auto *row =
+            item(session,
+                 QStringLiteral("◇ #%1 · %2").arg(m).arg(markerLabels_.value(m, QStringLiteral("手动书签"))),
+                 "mark:" + QString::number(m));
+        row->setToolTip(0, row->text(0));
+    }
+    // Stored projects may refer to prior files. They are never opened/stat'ed on
+    // load; selecting a reference is an explicit user action.
+    QMap<QString, int> archives;
+    if (!referencedRecordPath_.isEmpty() && referencedRecordPath_ != recordPath_)
+        archives[referencedRecordPath_] = 0;
+    for (const auto &mark : bookmarks_)
+        if (!mark.file.isEmpty() && (!hub_->replayMode() || mark.file != recordPath_))
+            ++archives[mark.file];
+    if (!archives.isEmpty()) {
+        auto *saved = item(session, QStringLiteral("关联记录（点击打开）"));
+        int count = 0;
+        for (auto it = archives.cbegin(); it != archives.cend() && count < 32; ++it, ++count) {
+            auto *row = item(
+                saved, QStringLiteral("%1 · %2 书签").arg(QFileInfo(it.key()).fileName()).arg(it.value()),
+                "session:" + it.key());
+            row->setToolTip(0, it.key());
+        }
+    }
+    treeMockMode_ = -1;
+    tree_->expandAll();
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+        auto *node = *it;
+        const auto key = node->data(0, Qt::UserRole).toString();
+        if (node->childCount() &&
+            (collapsed.contains(key) || (firstBuild && (key == "group:views" || key == "group:layouts"))))
+            node->setExpanded(false);
+        if (!selectedKey.isEmpty() && key == selectedKey)
+            tree_->setCurrentItem(node);
+    }
+    filterTree(projectSearch_ ? projectSearch_->text() : QString());
+    updateWorkspaceHeader();
+    QVector<CanRxFilter> subscriptions;
+    for (auto *panel : findChildren<TerminalPanel *>()) {
+        CanRxFilter filter;
+        if (panel->passiveLogSubscription(&filter) && !subscriptions.contains(filter))
+            subscriptions.append(filter);
+    }
+    if (timeline_)
+        timeline_->setLogSubscriptions(subscriptions);
+}
+void MainWindow::filterTree(const QString &text) {
+    if (!tree_)
+        return;
+    const QString query = text.trimmed();
+    std::function<bool(QTreeWidgetItem *, bool)> walk = [&](QTreeWidgetItem *node, bool ancestor) {
+        const bool self = ancestor || query.isEmpty() || node->text(0).contains(query, Qt::CaseInsensitive);
+        bool any = self;
+        for (int i = 0; i < node->childCount(); ++i)
+            any = walk(node->child(i), self) || any;
+        node->setHidden(!any);
+        if (!query.isEmpty() && any && node->childCount())
+            node->setExpanded(true);
+        return any;
+    };
+    for (int i = 0; i < tree_->topLevelItemCount(); ++i)
+        walk(tree_->topLevelItem(i), false);
+}
+void MainWindow::showTrace() {
+    tabs_->setCurrentWidget(trace_);
+}
+void MainWindow::showTx() {
+    tabs_->setCurrentWidget(txPage_);
+}
+void MainWindow::showScope() {
+    tabs_->setCurrentWidget(scope_);
+}
+void MainWindow::showDbcBrowser() {
+    tabs_->setCurrentWidget(dbcBrowser_);
+}
+void MainWindow::showSessions() {
+    tabs_->setCurrentWidget(sessions_);
+    sessions_->refresh();
+}
+void MainWindow::showCanDevice() {
+    if (!canDeviceDock_)
+        return;
+    canDeviceDock_->show();
+    canDeviceDock_->raise();
+    resizeDocks({canDeviceDock_}, {qMin(480, qMax(385, width() / 3))}, Qt::Horizontal);
+    syncActivityRail();
+}
+void MainWindow::showStats() {
+    tabs_->setCurrentWidget(stats_);
+}
+void MainWindow::arrangeTerminals(bool tabbed) {
+    showTrace();
+    const QList<QDockWidget *> docks{consoleDock_, logDock_, uartDock_};
+    for (auto *d : docks)
+        removeDockWidget(d);
+    for (auto *d : docks) {
+        addDockWidget(Qt::BottomDockWidgetArea, d);
+        d->show();
+    }
+    if (tabbed) {
+        tabifyDockWidget(consoleDock_, logDock_);
+        tabifyDockWidget(logDock_, uartDock_);
+        logDock_->raise();
+    } else {
+        splitDockWidget(consoleDock_, logDock_, Qt::Horizontal);
+        splitDockWidget(logDock_, uartDock_, Qt::Horizontal);
+        resizeDocks(docks, {335, 365, 300}, Qt::Horizontal);
+    }
+    const int h = height() < 860 ? (tabbed ? 215 : 185) : (tabbed ? 330 : 285);
+    resizeDocks(docks, {h, h, h}, Qt::Vertical);
+    statusBar()->showMessage(tabbed ? QStringLiteral("终端页签布局 · 三个独立接收器持续工作")
+                                    : QStringLiteral("终端三列布局 · 三个独立接收器持续工作"),
+                             4000);
+}
+QString MainWindow::currentPrimaryView() const {
+    auto *widget = tabs_->currentWidget();
+    return widget == txPage_       ? "tx"
+           : widget == scope_      ? "scope"
+           : widget == dbcBrowser_ ? "dbc"
+           : widget == sessions_   ? "sessions"
+           : widget == stats_      ? "stats"
+                                   : "trace";
+}
+void MainWindow::setPrimaryView(const QString &view) {
+    if (view == "tx")
+        showTx();
+    else if (view == "scope")
+        showScope();
+    else if (view == "dbc")
+        showDbcBrowser();
+    else if (view == "sessions")
+        showSessions();
+    else if (view == "stats")
+        showStats();
+    else
+        showTrace();
+}
+QStringList MainWindow::namedWorkspaces() const {
+    return namedLayouts_.keys();
+}
+void MainWindow::refreshWorkspaceList() {
+    if (!workspaceCombo_)
+        return;
+    QSignalBlocker block(workspaceCombo_);
+    workspaceCombo_->clear();
+    workspaceCombo_->addItem(QStringLiteral("日常联合调试"), "daily");
+    workspaceCombo_->addItem(QStringLiteral("故障排查"), "fault");
+    workspaceCombo_->addItem(QStringLiteral("双雷达对照"), "dual");
+    workspaceCombo_->addItem(QStringLiteral("信号诊断"), "signal");
+    workspaceCombo_->addItem(QStringLiteral("测量统计"), "measurement");
+    if (!namedLayouts_.isEmpty())
+        workspaceCombo_->insertSeparator(workspaceCombo_->count());
+    for (const auto &name : namedWorkspaces())
+        workspaceCombo_->addItem(theme::icon("layout"), name, "custom:" + name);
+    workspaceCombo_->setCurrentIndex(qMax(0, workspaceCombo_->findData(workspaceName_)));
+}
+bool MainWindow::saveNamedWorkspace(const QString &requested, bool replace) {
+    const auto name = requested.trimmed();
+    if (name.isEmpty() || name.size() > 40 || name.contains(QChar(0)) ||
+        (!replace && namedLayouts_.contains(name)) ||
+        (!namedLayouts_.contains(name) && namedLayouts_.size() >= 8))
+        return false;
+    const auto bytes = workspaceFocus_ && !layoutBeforeTx_.isEmpty() ? layoutBeforeTx_ : saveState(2);
+    if (bytes.isEmpty() || bytes.size() > 65536)
+        return false;
+    namedLayouts_[name] = QJsonObject{{"layout", QString::fromLatin1(bytes.toBase64())},
+                                      {"view", currentPrimaryView()},
+                                      {"timeline", timelineAction_ && timelineAction_->isChecked()}};
+    workspaceName_ = "custom:" + name;
+    refreshWorkspaceList();
+    updateTree();
+    statusBar()->showMessage(QStringLiteral("已保存项目内命名布局；不包含授权、过滤或设备状态"), 3500);
+    return true;
+}
+bool MainWindow::applyNamedWorkspace(const QString &name) {
+    if (!namedLayouts_.contains(name))
+        return false;
+    auto o = namedLayouts_.value(name).toObject();
+    auto saved = QByteArray::fromBase64(o.value("layout").toString().toLatin1());
+    if (saved.isEmpty() || saved.size() > 65536)
+        return false;
+    auto old = currentPrimaryView();
+    showTrace();
+    const auto before = saveState(2);
+    if (!restoreState(saved, 2)) {
+        restoreState(before, 2);
+        setPrimaryView(old);
+        return false;
+    }
+    if (timelineAction_)
+        timelineAction_->setChecked(o.value("timeline").toBool());
+    workspaceName_ = "custom:" + name;
+    ensureActivityRail();
+    setPrimaryView(o.value("view").toString());
+    refreshWorkspaceList();
+    statusBar()->showMessage(QStringLiteral("已恢复命名布局：%1；数据/授权保持原状").arg(name), 3500);
+    return true;
+}
+void MainWindow::resetWorkspaceLayout() {
+    if (defaultLayout_.isEmpty())
+        return;
+    auto view = currentPrimaryView();
+    showTrace();
+    restoreState(defaultLayout_, 2);
+    ensureActivityRail();
+    if (timelineAction_)
+        timelineAction_->setChecked(height() >= 860);
+    setPrimaryView(view);
+    statusBar()->showMessage(QStringLiteral("默认停靠布局已恢复；筛选、订阅、发送草稿不变"), 3500);
+}
+void MainWindow::updateFocus() {
+    const bool focusing = tabs_->currentWidget() != trace_;
+    txFocus_ = tabs_->currentWidget() == txPage_;
+    if (focusing && !workspaceFocus_) {
+        layoutBeforeTx_ = saveState(2);
+        hiddenForTx_.clear();
+        QVector<QDockWidget *> bottom = {consoleDock_, logDock_, uartDock_};
+        bottom += extraDocks_;
+        for (auto *d : bottom)
+            if (d && !d->isHidden()) {
+                hiddenForTx_.append(d);
+                d->hide();
+            }
+        workspaceFocus_ = true;
+    } else if (!focusing && workspaceFocus_) {
+        workspaceFocus_ = false;
+        for (auto *d : hiddenForTx_)
+            if (d)
+                d->show();
+        hiddenForTx_.clear();
+        layoutBeforeTx_.clear();
+    }
+    // Each primary tool has a useful companion; the user may still switch
+    // right-hand dock tabs manually after entering it.
+    if (!inspectorCollapsed_ && tabs_->currentWidget() == scope_) {
+        watchDock_->show();
+        watchDock_->raise();
+    } else if (!inspectorCollapsed_ && tabs_->currentWidget() == stats_) {
+        healthDock_->show();
+        healthDock_->raise();
+    } else if (!inspectorCollapsed_ && tabs_->currentWidget() == txPage_) {
+        propertyDock_->show();
+        propertyDock_->raise();
+    }
+    timeline_->setVisible(!workspaceFocus_ && timelineAction_ && timelineAction_->isChecked());
+    if (replayBar_)
+        replayBar_->setVisible(hub_->replayMode() && !txFocus_);
+    syncActivityRail();
+    updateInspector();
+    updateTimeline();
+    refreshState();
+}
+void MainWindow::setWorkspace(const QString &name) {
+    if (name.startsWith("custom:")) {
+        applyNamedWorkspace(name.mid(7));
+        return;
+    }
+    workspaceName_ = name;
+    const bool previousRestoring = restoring_;
+    restoring_ = true;
+    if (workspaceCombo_) {
+        const int i = workspaceCombo_->findData(name);
+        if (i >= 0)
+            workspaceCombo_->setCurrentIndex(i);
+    }
+    restoring_ = previousRestoring;
+    auto *log = qobject_cast<TerminalPanel *>(logDock_->widget());
+    auto traceConfig = trace_->config();
+    const auto filter = [&](const QString &ch, bool aggregate, const QString &id) {
+        traceConfig["channel"] = ch;
+        traceConfig["direction"] = QStringLiteral("全部");
+        traceConfig["aggregate"] = aggregate;
+        traceConfig["id"] = id;
+        traceConfig["hex"] = "";
+        traceConfig["idMode"] = 0;
+        traceConfig["frameType"] = 0;
+        traceConfig["idFormat"] = 0;
+        traceConfig["changedOnly"] = false;
+        traceConfig["follow"] = true;
+        trace_->applyConfig(traceConfig);
+    };
+    if (name == "measurement") {
+        showStats();
+        healthDock_->show();
+        healthDock_->raise();
+    } else if (name == "signal") {
+        showScope();
+        watchDock_->show();
+        watchDock_->raise();
+    } else if (name == "fault") {
+        showTrace();
+        filter("CAN0", false, "0x100");
+        logDock_->show();
+        if (log) {
+            auto c = log->config();
+            c["filter"] = "WARN";
+            log->applyConfig(c);
+        }
+    } else if (name == "dual") {
+        showTrace();
+        filter(QStringLiteral("全部"), true, "");
+        if (log) {
+            auto c = log->config();
+            c["filter"] = "";
+            log->applyConfig(c);
+        }
+    } else {
+        showTrace();
+        filter("CAN0", false, "");
+        consoleDock_->show();
+        logDock_->show();
+        uartDock_->show();
+        if (log) {
+            auto c = log->config();
+            c["filter"] = "";
+            log->applyConfig(c);
+        }
+    }
+    if (!inspectorCollapsed_ && name != "signal" && name != "measurement") {
+        propertyDock_->show();
+        propertyDock_->raise();
+    }
+    ensureActivityRail();
+    statusBar()->showMessage(QStringLiteral("已应用工作区模板（显示配置）"), 3000);
+}
+void MainWindow::chooseEvent(quint64 seq) {
+    if (seq == 0 || selectingEvent_)
+        return;
+    QScopedValueRollback<bool> selectedGuard(selectingEvent_, true);
+    selected_ = seq;
+    selectedUnavailable_ = false;
+    if (terminalEvidenceSeq_ != seq) {
+        terminalEvidenceSeq_ = 0;
+        terminalEvidence_.clear();
+    }
+    if (!timeline_->contains(seq)) {
+        const auto es = hub_->snapshot();
+        for (int i = 0; i < es.size(); ++i)
+            if (es[i].seq == seq) {
+                timeline_->setEvents(es.mid(qMax(0, i - 3500), 8000), selected_, markers_);
+                break;
+            }
+    }
+    trace_->selectSeq(seq);
+    if (scope_) {
+        const auto all = hub_->snapshot();
+        const auto hit =
+            std::find_if(all.cbegin(), all.cend(), [seq](const RawEvent &e) { return e.seq == seq; });
+        if (hit != all.cend())
+            scope_->syncExternalEvent(hit->seq, hit->monoNs);
+        else
+            scope_->syncExternalEvent(0, -1);
+    }
+    for (auto *panel : findChildren<TerminalPanel *>())
+        panel->selectSeq(seq);
+    updateInspector();
+    updateTimeline();
+    refreshState();
+}
+void MainWindow::updateInspector() {
+    if (!inspector_)
+        return;
+    const auto &p = theme::tokens();
+    const QString body =
+        QStringLiteral("<body style='color:%1;font-family:sans-serif;font-size:9pt'>").arg(p.text.name());
+    auto head = [&p](const QString &s) {
+        return QStringLiteral("<h3 style='color:%1;margin-top:5px;margin-bottom:6px'>%2</h3>")
+            .arg(p.text.name(), html(s));
+    };
+    auto section = [&p](const QString &s) {
+        return QStringLiteral("<p style='color:%1;font-weight:600;margin-top:11px;margin-bottom:4px'>%2</p>")
+            .arg(p.secondary.name(), html(s));
+    };
+    auto field = [&p](const QString &k, const QString &v, bool mono = false) {
+        return QStringLiteral("<p style='color:%1;margin-top:5px;margin-bottom:1px'>%2</p><p "
+                              "style='margin-top:0;margin-bottom:3px;color:%3;%4'>%5</p>")
+            .arg(p.muted.name(), html(k), p.text.name(),
+                 mono ? QStringLiteral("font-family:monospace;") : QString(), html(v));
+    };
+    auto note = [&p](const QString &s, bool warning = true) {
+        return QStringLiteral("<p style='background-color:%1;color:%2;padding:6px;margin-top:8px'>%3</p>")
+            .arg(warning ? p.warningFill.name() : p.infoFill.name(),
+                 warning ? p.warningText.name() : p.infoText.name(), html(s));
+    };
+    auto set = [&](QString txt) {
+        txt += QStringLiteral("</body>");
+        if (lastInspectorHtml_ != txt) {
+            lastInspectorHtml_ = txt;
+            inspector_->setHtml(txt);
+        }
+    };
+    if (txFocus_) {
+        const QString mode = hub_->replayMode()          ? QStringLiteral("离线回放")
+                             : hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 主动态台架") : QStringLiteral("ZLG 只听"))
+                             : hub_->isMockRunning()     ? QStringLiteral("Mock 采集")
+                                                         : QStringLiteral("离线");
+        const QString gate = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实TX已授权") : QStringLiteral("仿真已许可")) : QStringLiteral("TX 锁定");
+        QString out = body + head(QStringLiteral("发送安全 · CAN TX"));
+        out += note(mode + QStringLiteral(" / ") + gate);
+        out += field(QStringLiteral("物理 CAN"), hub_->externalCanActive()
+                                                     ? QStringLiteral("真实 RX 会话/占用 · 物理 TX 未实现")
+                                                     : QStringLiteral("未连接 · 仅允许显式授权的虚拟 TX"));
+        out += section(QStringLiteral("CHANNEL DATABASES"));
+        out += field("CAN0", dbcPath_.isEmpty() ? QStringLiteral("Demo_Radar（合成）")
+                                                : QFileInfo(dbcPath_).fileName());
+        out += field("CAN1", tx_->dbcPath("CAN1").isEmpty() ? QStringLiteral("未映射外部 DBC / 内置合成")
+                                                            : QFileInfo(tx_->dbcPath("CAN1")).fileName());
+        out += section(QStringLiteral("发送前核对"));
+        out += QStringLiteral("<p>① 通道、ID 与帧格式</p><p>② 实际长度、DLC、BRS</p><p>③ DBC 工程量及 "
+                              "HEX</p><p>④ 显式许可并启动；结束全部停止</p>");
+        out += note(QStringLiteral("未知 CRC / E2E / 计数器不计算。回放没有发送路径，加载工程不恢复授权。"));
+        set(out);
+        return;
+    }
+    const auto all = hub_->snapshot();
+    const auto it =
+        std::find_if(all.cbegin(), all.cend(), [this](const RawEvent &e) { return e.seq == selected_; });
+    if (selectedUnavailable_ || it == all.cend()) {
+        QString out = body + head(selected_ ? QStringLiteral("事件 #%1 · 不在当前历史").arg(selected_)
+                                            : QStringLiteral("检查器"));
+        if (selected_) {
+            out += note(
+                QStringLiteral("精确原始事件已不在当前有界历史或当前回放位置。未选用邻近或同 ID 替代事件。"));
+            out += field(QStringLiteral("定位方法"),
+                         QStringLiteral("若已有绑定的原始记录，请打开匹配记录并通过书签定位。"));
+            if (markerTimes_.contains(selected_))
+                out += field(QStringLiteral("保存的书签时标"),
+                             "T+" + fmtSeconds(markerTimes_.value(selected_)) + "s", true);
+        } else {
+            out += note(
+                QStringLiteral("请选择 Trace、终端或时间轴中的实际事件；此处显示精确原始字节和 DBC 解码。"),
+                false);
+        }
+        out += field(QStringLiteral("安全边界"),
+                     QStringLiteral("CAN来源明确分为 Mock、ZLG只听、隔离主动台架；真实发送需独立授权，SDK接受不代表线上成功。"));
+        set(out);
+        return;
+    }
+    const auto &e = *it;
+    int near = 0;
+    for (const auto &a : all)
+        if (a.seq != e.seq && qAbs(a.monoNs - e.monoNs) <= 100000000LL)
+            ++near;
+    const auto kind = e.serial   ? QStringLiteral("UART")
+                      : e.can.fd ? QStringLiteral("CAN FD")
+                                 : QStringLiteral("Classic CAN");
+    const auto fmt = e.serial ? kind : (kind + QStringLiteral(" / ") + (e.can.extended ? "EXT" : "STD"));
+    QString out = body;
+    out += QStringLiteral("<p style='background-color:%1;color:%2;padding:5px;font-weight:600'>%3 · %4</p>")
+               .arg(e.tx ? p.warningFill.name() : p.infoFill.name(),
+                    e.tx ? p.warningText.name() : p.infoText.name(), html(e.channel), direction(e));
+    out += head(QStringLiteral("事件 #%1").arg(e.seq) +
+                (e.serial ? QString() : QStringLiteral("  /  ") + formatId(e.can.id)));
+    out += field(QStringLiteral("主机单调时间 / 格式"), "T+" + fmtSeconds(e.monoNs) + "s  /  " + fmt, true);
+    if (!e.serial)
+        out += field(QStringLiteral("实际长度 / DLC / BRS / ESI"),
+                     QStringLiteral("%1 B  /  %2  /  %3  /  %4")
+                         .arg(e.can.data.size())
+                         .arg(dlcForLen(e.can.data.size()))
+                         .arg(e.can.brs ? "ON" : "OFF")
+                         .arg(e.can.fd ? (e.can.esi ? "1" : "0") : "—"),
+                     true);
+    if (terminalEvidenceSeq_ == e.seq && !terminalEvidence_.isEmpty())
+        out += field(QStringLiteral("终端行 · 原始分片"), terminalEvidence_);
+    if (nearbyAnchorSeq_)
+        for (const auto &anchor : all)
+            if (anchor.seq == nearbyAnchorSeq_ && anchor.seq != e.seq) {
+                const auto delta = e.monoNs - anchor.monoNs;
+                out += note(QStringLiteral("曾选锚点 #%1 · PC Δ %2%3 ms（非同帧、非因果）")
+                                .arg(anchor.seq)
+                                .arg(delta >= 0 ? "+" : "")
+                                .arg(double(delta) / 1e6, 0, 'f', 3),
+                            false);
+                break;
+            }
+    out += section(QStringLiteral("原始数据 · RAW"));
+    out += field(QStringLiteral("HEX"), hexBytes(payload(e)), true);
+    out += field(QStringLiteral("文本片段"),
+                 QString::fromUtf8(payload(e))
+                     .replace('\r', QStringLiteral("\\r"))
+                     .replace('\n', QStringLiteral("\\n")),
+                 true);
+    if (!e.serial) {
+        const auto *db = tx_->databaseForChannel(e.channel);
+        if (const auto *m = db ? db->find(e.can.id, e.can.extended) : nullptr) {
+            out += section(QStringLiteral("DBC 解码 · %1 / %2").arg(e.channel, m->name));
+            QMap<QString, double> decoded;
+            QMap<QString, qint64> rawDecoded;
+            QString de;
+            if (db->decode(*m, e.can.data, &decoded, &de, &rawDecoded)) {
+                if (!m->sendable)
+                    out += note(QStringLiteral("只读解码；不验证 CRC/E2E 等协议规则。") + m->issue);
+                for (const auto &sig : m->fields) {
+                    if (!decoded.contains(sig.name))
+                        continue;
+                    QString shown = QString::number(decoded.value(sig.name), 'g', 10);
+                    if (!sig.choices.isEmpty() && sig.factor != 0) {
+                        const auto k = rawDecoded.value(sig.name);
+                        shown += QStringLiteral(" · ") + (sig.choices.contains(k)
+                                                              ? sig.choices.value(k)
+                                                              : QStringLiteral("未知枚举 (%1)").arg(k));
+                    }
+                    if (!sig.unit.isEmpty())
+                        shown += " " + sig.unit;
+                    out += field(sig.name, shown, true);
+                }
+            } else
+                out += field(QStringLiteral("无法解码"), de);
+        }
+    }
+    out += section(QStringLiteral("来源身份与时标 · SOURCE"));
+    out += field(QStringLiteral("来源 / 源序号 / Epoch"),
+                 e.sourceKey + QStringLiteral(" / ") + QString::number(e.sourceSeq) + QStringLiteral(" / ") +
+                     QString::number(e.epoch),
+                 true);
+    if (e.captureMonoNs >= 0)
+        out += field(QStringLiteral("采集线程主机时间"), "T+" + fmtSeconds(e.captureMonoNs) + "s", true);
+    out += field(QStringLiteral("设备原始时标"),
+                 e.deviceTimestampNs < 0
+                     ? QStringLiteral("未提供")
+                     : QString::number(e.deviceTimestampNs) + QStringLiteral(" ns（设备时基）"),
+                 true);
+    if (!e.note.isEmpty())
+        out += field(QStringLiteral("事件备注"), e.note);
+    out += field(QStringLiteral("±100ms 邻近事件数"), QString::number(near));
+    out += note(QStringLiteral("时间邻近不是因果，也不是硬件同步。设备时标待正式 SDK 适配验证。"));
+    set(out);
+}
+void MainWindow::updateTimeline() {
+    timeline_->select(selectedUnavailable_ ? 0 : selected_, markers_);
+}
+void MainWindow::refreshBatch(const QVector<rd::RawEvent> &events) {
+    timeline_->appendEvents(events);
+    if (selected_ == 0 && !events.isEmpty()) {
+        selected_ = events.first().seq;
+        updateInspector();
+    }
+    updateWatches(events);
+}
+void MainWindow::activateBookmarks() {
+    markers_.clear();
+    markerTimes_.clear();
+    markerLabels_.clear();
+    const auto file = openingReplayPath_.isEmpty() ? recordPath_ : openingReplayPath_;
+    QVector<Bookmark> active;
+    for (const auto &mark : bookmarks_) {
+        if (hub_->replayMode() ? (!file.isEmpty() && mark.file == file) : (mark.scene == sceneGeneration_))
+            active.append(mark);
+    }
+    std::sort(active.begin(), active.end(), [](const Bookmark &a, const Bookmark &b) {
+        return a.monoNs == b.monoNs ? a.seq < b.seq : a.monoNs < b.monoNs;
+    });
+    for (const auto &mark : active) {
+        if (markers_.contains(mark.seq))
+            continue;
+        markers_.append(mark.seq);
+        markerTimes_[mark.seq] = mark.monoNs;
+        markerLabels_[mark.seq] = mark.label;
+    }
+    markSession_ = hub_->replayMode() ? file : QString();
+}
+bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label) {
+    if (!seq || monoNs < 0)
+        return false;
+    QString file;
+    if (hub_->replayMode())
+        file = recordPath_;
+    else if (recordScene_ == sceneGeneration_ && !liveRecordPath_.isEmpty() && seq >= recordStartSeq_ &&
+             (hub_->recording() || (recordEndSeq_ >= recordStartSeq_ && seq <= recordEndSeq_)))
+        file = liveRecordPath_;
+    const auto normalizedLabel = label.left(128);
+    for (auto &existing : bookmarks_) {
+        if (existing.seq != seq || existing.monoNs != monoNs)
+            continue;
+        const bool same = hub_->replayMode() ? (!file.isEmpty() && existing.file == file)
+                                             : (existing.scene == sceneGeneration_);
+        if (!same)
+            continue;
+        if (existing.label != normalizedLabel && !existing.label.contains(normalizedLabel))
+            existing.label = (existing.label + QStringLiteral(" / ") + normalizedLabel).left(128);
+        if (existing.file.isEmpty() && !file.isEmpty())
+            existing.file = file;
+        activateBookmarks();
+        updateTree();
+        updateTimeline();
+        return true;
+    }
+    if (bookmarks_.size() >= 500) {
+        statusBar()->showMessage(QStringLiteral("书签上限 500；请保存/另建项目或删除书签"), 3500);
+        return false;
+    }
+    bookmarks_.append(
+        Bookmark{seq, monoNs, file, normalizedLabel, hub_->replayMode() ? 0 : sceneGeneration_});
+    activateBookmarks();
+    updateTree();
+    updateTimeline();
+    return true;
+}
+void MainWindow::mark() {
+    if (selectedUnavailable_) {
+        statusBar()->showMessage(QStringLiteral("当前书签原始事件未定位；不能对替代报文建书签。"), 3500);
+        return;
+    }
+    const auto events = hub_->snapshot();
+    if (!selected_ && !events.isEmpty())
+        selected_ = events.last().seq;
+    const auto it = std::find_if(events.cbegin(), events.cend(),
+                                 [this](const RawEvent &e) { return e.seq == selected_; });
+    if (it == events.cend()) {
+        statusBar()->showMessage(QStringLiteral("所选原始事件已不在当前有界历史，不能建立准确书签。"), 3500);
+        return;
+    }
+    if (addBookmark(it->seq, it->monoNs, QStringLiteral("手动书签")))
+        statusBar()->showMessage(
+            QStringLiteral("已添加事件书签 #%1（只有关联原始记录的书签跨会话可定位）").arg(it->seq), 4000);
+}
+void MainWindow::addAutoBookmark(const TriggerHit &hit) {
+    if (!triggerPanel_ || !triggerPanel_->armed() || hub_->replayMode() || restoring_)
+        return;
+    if (addBookmark(hit.lastSeq, hit.lastMonoNs,
+                    QStringLiteral("规则：%1 / %2").arg(hit.rule, hit.channel))) {
+        statusBar()->showMessage(QStringLiteral("被动规则命中 #%1：%2").arg(hit.lastSeq).arg(hit.rule), 3500);
+        appendDiagnostic(
+            QStringLiteral("被动书签 #%1 / %2 / %3").arg(hit.lastSeq).arg(hit.rule, hit.channel));
+    }
+}
+void MainWindow::refreshState() {
+    if (!startAction_)
+        return;
+    bool active = hub_->isMockRunning() || (canDevicePanel_ && canDevicePanel_->isBusy());
+#ifdef RADARDESK_HAVE_SERIALPORT
+    active = active || (serialPanel_ && serialPanel_->isOpen());
+#endif
+    const auto measurementText = active ? QStringLiteral("停止采集") : QStringLiteral("开始 Mock");
+    if (startAction_->text() != measurementText) {
+        startAction_->setText(measurementText);
+        if (auto *toolbar = findChild<QToolBar *>("mainToolbar"))
+            if (auto *b = qobject_cast<QToolButton *>(toolbar->widgetForAction(startAction_)))
+                theme::setRole(b, active ? "danger" : "success");
+        startAction_->setIcon(
+            theme::icon(active ? "stop" : "play", active ? theme::Tone::Danger : theme::Tone::Success));
+    }
+    const bool realGate = hub_->externalCanActive();
+    const bool realReceiving = canDevicePanel_ && canDevicePanel_->isReceiving();
+    const int mockMode = hub_->replayMode()      ? 2
+                         : realGate              ? (realReceiving ? (hub_->externalCanTxMode() ? 5 : 4) : 3)
+                         : hub_->isMockRunning() ? 1
+                                                 : 0;
+    if (tree_ && mockMode != treeMockMode_) {
+        treeMockMode_ = mockMode;
+        for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
+            auto *now = *it;
+            const auto key = now->data(0, Qt::UserRole).toString();
+            if (key == "group:can") {
+                now->setText(0, realGate             ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 200U · 主动台架") : QStringLiteral("ZLG 200U · 只听"))
+                                : hub_->replayMode() ? QStringLiteral("CAN · 历史记录")
+                                                     : QStringLiteral("CAN 接口 · Mock / ZLG"));
+                now->setToolTip(0, now->text(0));
+            }
+            if (key == "can0" || key == "can1") {
+                const auto ch = key == "can0" ? QStringLiteral("CAN0") : QStringLiteral("CAN1");
+                const bool selectedReal = realGate && hub_->externalCanChannels().contains(ch);
+                now->setIcon(0, theme::icon(mockMode == 2 ? "session" : "connect",
+                                            (mockMode == 1 || (selectedReal && realReceiving))
+                                                ? theme::Tone::Success
+                                            : mockMode == 2 ? theme::Tone::Primary
+                                            : selectedReal  ? theme::Tone::Warning
+                                                            : theme::Tone::Muted));
+                now->setText(0, ch + (mockMode == 2   ? QStringLiteral(" · 回放")
+                                      : mockMode == 1 ? QStringLiteral(" · Mock")
+                                      : selectedReal  ? (realReceiving ? (hub_->externalCanTxMode() ? QStringLiteral(" · ZLG 主动") : QStringLiteral(" · ZLG RX"))
+                                                                       : QStringLiteral(" · RX占用"))
+                                      : realGate      ? QStringLiteral(" · 未启用")
+                                                      : QStringLiteral(" · 停止")));
+                now->setToolTip(0, now->text(0));
+            }
+        }
+    }
+    startAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
+                             (!realGate || (canDevicePanel_ && canDevicePanel_->isBusy())));
+    recordAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
+                              (!realGate || realReceiving || hub_->recording()));
+    replayAction_->setEnabled(!acceptanceOnly_ && !realGate);
+    recordAction_->setText(hub_->recording() ? QStringLiteral("停止记录") : QStringLiteral("记录"));
+    replayAction_->setText(hub_->replayMode() ? QStringLiteral("退出回放") : QStringLiteral("回放"));
+    const auto armText = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实TX已授权") : QStringLiteral("仿真已许可"))
+                                        : QStringLiteral("TX 锁定");
+    if (armAction_->text() != armText) {
+        armAction_->setText(armText);
+        armAction_->setIcon(theme::icon(hub_->txArmed() ? "unlock" : "lock",
+                                        hub_->txArmed() ? theme::Tone::Warning : theme::Tone::Neutral));
+    }
+    armAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
+                           ((!realGate && hub_->isMockRunning()) || (realReceiving && hub_->externalCanTxMode())));
+
+    const auto hs = hub_->health();
+    healthLabel_->setText(
+        QStringLiteral("事件 %1   ·   丢弃 入 %2 / 显 %3 / 录 %4   ·   %5   ·   TX %6")
+            .arg(hs.accepted)
+            .arg(hs.ingressDropped)
+            .arg(hs.displayDropped)
+            .arg(hs.recordDropped)
+            .arg(storyRunning_ ? QStringLiteral("验收注入")
+                 : realGate ? (realReceiving ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG主动台架") : QStringLiteral("ZLG只听")) : QStringLiteral("ZLG占用"))
+                 : hub_->isMockRunning() ? QStringLiteral("Mock 采集")
+                 : hub_->replayMode()    ? QStringLiteral("只读回放")
+                                         : QStringLiteral("离线"))
+            .arg(hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实授权") : QStringLiteral("仿真授权")) : QStringLiteral("锁定")));
+    timeLabel_->setText((selectedUnavailable_ ? QStringLiteral("书签 #%1 未定位  |  %2")
+                                              : QStringLiteral("Session · 事件 #%1  |  %2"))
+                            .arg(selected_)
+                            .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    if (txFocus_)
+        updateInspector();
+    if (triggerPanel_)
+        triggerPanel_->setReplayMode(hub_->replayMode());
+    syncSessionUi();
+    updateModeBanner();
+    updateReplayControls();
+}
+void MainWindow::stopTx() {
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (serialPanel_)
+        serialPanel_->stopAllSerialTx();
+#endif
+    tx_->stopAll();
+    hub_->stopAllTx();
+    hub_->setTxArmed(false);
+    refreshState();
+}
+void MainWindow::syncSessionUi() {
+    if (!sessions_)
+        return;
+    const bool recording = hub_->recording();
+    if (wasRecording_ && !recording && recordScene_ == sceneGeneration_) {
+        recordEndSeq_ = hub_->health().lastRecordedSequence;
+    }
+    wasRecording_ = recording;
+    if (sessionUiPath_ != recordPath_ || sessionUiRecording_ != recording) {
+        sessionUiPath_ = recordPath_;
+        sessionUiRecording_ = recording;
+        sessions_->setActiveSession(recordPath_, recording);
+    }
+}
+bool MainWindow::startRecordingAt(const QString &path, QString *error) {
+    if (error)
+        error->clear();
+    if (hub_->externalCanActive() && (!canDevicePanel_ || !canDevicePanel_->isReceiving())) {
+        if (error)
+            *error = QStringLiteral("真实 CAN RX 尚未确认运行，或正在停止/故障占用");
+        return false;
+    }
+    if (hub_->replayMode() || hub_->recording()) {
+        if (error)
+            *error = QStringLiteral("请先停止记录并退出回放");
+        return false;
+    }
+    QString normalized, why;
+    if (!SessionCatalog::validateNewTracePath(path, &normalized, &why)) {
+        if (error)
+            *error = why;
+        return false;
+    }
+    const auto previous = recordPath_;
+    recordPath_ = normalized;
+    if (!hub_->startRecording(normalized, recordingMetadata(), error)) {
+        recordPath_ = previous;
+        syncSessionUi();
+        return false;
+    }
+    const auto events = hub_->snapshot();
+    liveRecordPath_ = normalized;
+    recordScene_ = sceneGeneration_;
+    recordStartSeq_ = events.isEmpty() ? 1 : events.last().seq + 1;
+    recordEndSeq_ = 0;
+    referencedRecordPath_ = normalized;
+    activateBookmarks();
+    updateTree();
+    updateTimeline();
+    refreshState();
+    return true;
+}
+void MainWindow::stopRecording() {
+    if (!hub_->recording())
+        return;
+    hub_->stopRecording();
+    syncSessionUi();
+    updateTree();
+    refreshState();
+    if (sessions_)
+        sessions_->refresh();
+}
+void MainWindow::chooseRecord() {
+    if (hub_->recording()) {
+        stopRecording();
+        return;
+    }
+    if (hub_->replayMode())
+        return;
+    const QString p = QFileDialog::getSaveFileName(
+        this, QStringLiteral("保存原始 JSONL 会话"),
+        QStringLiteral("RadarDesk_%1.jsonl").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+        QStringLiteral("RadarDesk trace (*.jsonl)"), nullptr, QFileDialog::DontConfirmOverwrite);
+    if (p.isEmpty())
+        return;
+    QString error;
+    if (!startRecordingAt(p, &error))
+        QMessageBox::warning(this, QStringLiteral("记录失败"), error);
+}
+bool MainWindow::openReplayAt(const QString &path, QString *error) {
+    if (error)
+        error->clear();
+    if (hub_->externalCanActive() || (canDevicePanel_ && canDevicePanel_->isBusy())) {
+        if (error)
+            *error = QStringLiteral("请先完成真实 CAN RX 断开；故障占用时需重启应用。");
+        return false;
+    }
+    if (hub_->recording()) {
+        if (error)
+            *error = QStringLiteral("请先停止记录，完成文件校验结尾");
+        return false;
+    }
+    if (!localPathShape(path) || !QFileInfo(path).isFile() || QFileInfo(path).isSymLink()) {
+        if (error)
+            *error = QStringLiteral("会话须为普通本地文件，不自动访问符号链接或远程路径");
+        return false;
+    }
+    const auto normalized = QFileInfo(path).absoluteFilePath();
+    if (replaySeekDebounce_) replaySeekDebounce_->stop();
+    pendingReplaySeek_ = -1;
+    stopTx();
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (serialPanel_)
+        serialPanel_->closePort();
+#endif
+    triggerPanel_->resetScene();
+    openingReplayPath_ = normalized;
+    auto archive = runReplayWork<EventHub::ReplayArchivePtr>(
+        this, QStringLiteral("验证全部原始字节、校验和并建立有界索引…"),
+        [&](QString *why, EventHub::ReplayCancel cancel, EventHub::ReplayProgress progress) {
+            return EventHub::prepareReplay(normalized, why, std::move(cancel), std::move(progress));
+        }, error);
+    if (!archive || !hub_->installPreparedReplay(archive, error)) {
+        openingReplayPath_.clear();
+        activateBookmarks();
+        updateTree();
+        refreshState();
+        return false;
+    }
+    recordPath_ = normalized;
+    referencedRecordPath_ = normalized;
+    openingReplayPath_.clear();
+    replayBaseNs_ = hub_->replayStartNs();
+    liveRecordPath_.clear();
+    recordScene_ = 0;
+    recordStartSeq_ = recordEndSeq_ = 0;
+    activateBookmarks();
+    sessions_->markValidated(normalized);
+    showTrace();
+    updateTree();
+    updateReplayControls();
+    refreshState();
+    return true;
+}
+bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
+    if (!hub_->replayMode() || replaySeeking_)
+        return false;
+    if (replaySeekDebounce_) replaySeekDebounce_->stop();
+    pendingReplaySeek_ = -1;
+    replaySeeking_ = true;
+    hub_->pauseReplay();
+    auto archive = hub_->replayArchive();
+    bool cancelled = false;
+    QString why;
+    auto prepared = runReplayWork<EventHub::PreparedSeekPtr>(
+        this, QStringLiteral("定位索引块、复核原始字节并读取有界历史…"),
+        [archive, relativeNs](QString *why, EventHub::ReplayCancel cancel, EventHub::ReplayProgress progress) {
+            return EventHub::prepareReplaySeek(archive, relativeNs, why, std::move(cancel), std::move(progress));
+        }, &why, &cancelled);
+    replaySeeking_ = false;
+    if (!prepared) {
+        if (!cancelled)
+            hub_->rejectPreparedReplayRead(archive, why);
+        if (error) *error = why;
+        updateReplayControls();
+        return false;
+    }
+    const bool applied = hub_->applyPreparedReplaySeek(prepared, error);
+    updateReplayControls();
+    return applied;
+}
+void MainWindow::chooseReplay() {
+    if (hub_->replayMode()) {
+        hub_->pauseReplay();
+        hub_->leaveReplay();
+        liveRecordPath_.clear();
+        recordScene_ = 0;
+        refreshState();
+        updateTree();
+        return;
+    }
+    if (hub_->recording()) {
+        QMessageBox::information(this, QStringLiteral("记录正在运行"), QStringLiteral("请先停止记录再回放"));
+        return;
+    }
+    const auto p = QFileDialog::getOpenFileName(this, QStringLiteral("打开离线会话"), {},
+                                                QStringLiteral("RadarDesk trace (*.jsonl);;所有文件 (*)"));
+    if (p.isEmpty())
+        return;
+    QString error;
+    if (!openReplayAt(p, &error))
+        QMessageBox::warning(this, QStringLiteral("无法回放"), error);
+}
+void MainWindow::chooseRecoverTrace() {
+    if (hub_->recording()) {
+        QMessageBox::information(this, QStringLiteral("记录正在运行"),
+                                 QStringLiteral("请先停止记录。恢复操作不会修改原文件。"));
+        return;
+    }
+    const auto input = QFileDialog::getOpenFileName(this, QStringLiteral("选择中断或损坏的原始会话"), {},
+                                                    QStringLiteral("RadarDesk trace (*.jsonl)"));
+    if (input.isEmpty())
+        return;
+    const auto defaultPath = QFileInfo(input).absoluteDir().filePath(QFileInfo(input).completeBaseName() +
+                                                                     QStringLiteral("_recovered.jsonl"));
+    const auto output = QFileDialog::getSaveFileName(this, QStringLiteral("另建恢复前缀文件（禁止覆盖）"),
+                                                     defaultPath, QStringLiteral("RadarDesk trace (*.jsonl)"),
+                                                     nullptr, QFileDialog::DontConfirmOverwrite);
+    if (output.isEmpty())
+        return;
+    QString normalized, error;
+    if (!SessionCatalog::validateNewTracePath(output, &normalized, &error)) {
+        QMessageBox::warning(this, QStringLiteral("输出路径无效"), error);
+        return;
+    }
+    RecoveryResult result;
+    if (!EventHub::recoverPrefix(input, normalized, &result, &error)) {
+        QMessageBox::warning(this, QStringLiteral("未恢复"), error);
+        return;
+    }
+    sessions_->addSessionPath(normalized);
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("恢复前缀已写入独立文件"),
+        QStringLiteral(
+            "有效连续前缀：%1 "
+            "个事件。\n%"
+            "2\n原文件未修改。原始完整性和遗失数据未知，新文件校验仅覆盖恢复前缀。\n现在打开只读回放？")
+            .arg(result.eventCount)
+            .arg(result.reason));
+    if (answer == QMessageBox::Yes && !openReplayAt(normalized, &error))
+        QMessageBox::warning(this, QStringLiteral("无法回放"), error);
+}
+void MainWindow::chooseDbc() {
+    bool ok = false;
+    const QString ch = QInputDialog::getItem(this, QStringLiteral("选择 DBC 映射通道"),
+                                             QStringLiteral("导入后只作用于此逻辑 CAN 通道"),
+                                             {"CAN0", "CAN1"}, 0, false, &ok);
+    if (!ok)
+        return;
+    const auto p = QFileDialog::getOpenFileName(this, QStringLiteral("导入 DBC · ") + ch, {},
+                                                QStringLiteral("CAN database (*.dbc);;所有文件 (*)"));
+    if (p.isEmpty())
+        return;
+    stopTx();
+    QString err;
+    if (!tx_->loadDbc(ch, p, &err)) {
+        QMessageBox::warning(this, QStringLiteral("DBC 导入失败"), err);
+        return;
+    }
+    if (ch == "CAN0")
+        dbcPath_ = p;
+    showTx();
+    updateTree();
+}
+bool MainWindow::saveProject(const QString &path, QString *error) {
+    if (error)
+        error->clear();
+    if (!localPathShape(path) || QFileInfo(path).isSymLink()) {
+        if (error)
+            *error = QStringLiteral("工程须保存为普通本地文件");
+        return false;
+    }
+    QJsonObject o{
+        {"version", 4},
+        {"workspace", workspaceName_},
+        {"namedLayouts", namedLayouts_},
+        {"layout",
+         QString::fromLatin1(
+             (workspaceFocus_ && !layoutBeforeTx_.isEmpty() ? layoutBeforeTx_ : saveState(2)).toBase64())},
+        {"geometry", QString::fromLatin1(saveGeometry().toBase64())},
+        {"dbc", dbcPath_},
+        {"physicalCanAutoConnect", false},
+        {"txAuthorizationPersisted", false}};
+    QJsonArray docks;
+    for (auto *d : extraDocks_)
+        docks.append(QJsonObject{{"id", d->objectName()}, {"title", d->windowTitle()}});
+    o["extraDocks"] = docks;
+    o["trace"] = trace_->config();
+    auto tc = tx_->config();
+    auto mappings = tc.value("dbcPaths").toObject();
+    const auto base = QFileInfo(path).absoluteDir();
+    for (const auto &key : mappings.keys()) {
+        const auto src = mappings.value(key).toString();
+        if (!src.isEmpty() && QDir::isAbsolutePath(src)) {
+            const auto rel = base.relativeFilePath(src);
+            if (!rel.startsWith("..") && !QDir::isAbsolutePath(rel))
+                mappings[key] = rel;
+        }
+    }
+    tc["dbcPaths"] = mappings;
+    tc["dbcPath"] = mappings.value("CAN0");
+    o["dbc"] = mappings.value("CAN0"); // legacy alias mirrors the portable primary mapping
+    o["tx"] = tc;
+    o["primaryView"] = currentPrimaryView();
+    o["scope"] = scope_->config();
+    o["faultRules"] = triggerPanel_->config();
+    o["timelineVisible"] = timelineAction_ && timelineAction_->isChecked();
+    QJsonObject terms;
+    for (auto *d : findChildren<QDockWidget *>())
+        if (auto *panel = qobject_cast<TerminalPanel *>(d->widget()))
+            terms[d->objectName()] = panel->config();
+    o["terminals"] = terms;
+    const auto portableRef = [&](const QString &file) {
+        if (file.isEmpty())
+            return QString();
+        const auto rel = base.relativeFilePath(file);
+        return !rel.startsWith("..") && !QDir::isAbsolutePath(rel) ? rel : file;
+    };
+    QJsonArray marks;
+    for (const auto &m : bookmarks_)
+        if (!m.file.isEmpty())
+            marks.append(QJsonObject{{"seq", QString::number(m.seq)},
+                                     {"monoNs", QString::number(m.monoNs)},
+                                     {"file", portableRef(m.file)},
+                                     {"label", m.label}});
+    o["bookmarksV3"] = marks;
+    o["recordPath"] = portableRef(recordPath_.isEmpty() ? referencedRecordPath_ : recordPath_);
+    QJsonArray wa;
+    for (const auto &w : watches_)
+        wa.append(QJsonObject{{"channel", w.channel},
+                              {"id", QString::number(w.id)},
+                              {"extended", w.extended},
+                              {"signal", w.signalName}});
+    o["watches"] = wa;
+    const auto bytes = QJsonDocument(o).toJson(QJsonDocument::Indented);
+    if (bytes.size() > 1048576) {
+        if (error)
+            *error = QStringLiteral("工程配置超过 1MB");
+        return false;
+    }
+    QSaveFile f(path);
+    f.setDirectWriteFallback(false);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    if (f.write(bytes) != bytes.size() || !f.commit()) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    projectPath_ = QFileInfo(path).absoluteFilePath();
+    updateTree();
+    statusBar()->showMessage(
+        QStringLiteral("已保存工程、布局、草稿、规则与关联记录书签；不保存授权或原始数据"), 4500);
+    return true;
+}
+bool MainWindow::openProject(const QString &path, QString *error) {
+    if (error)
+        error->clear();
+    if (hub_->externalCanActive() || (canDevicePanel_ && canDevicePanel_->isBusy())) {
+        if (error)
+            *error = QStringLiteral("请先完成真实 CAN RX 断开再载入工程；工程不会自动连接设备。");
+        return false;
+    }
+    if (hub_->recording() || hub_->replayMode()) {
+        if (error)
+            *error = QStringLiteral("请先停止原始录制并退出回放，再载入工程。");
+        return false;
+    }
+    if (!localPathShape(path) || !QFileInfo(path).isFile() || QFileInfo(path).isSymLink()) {
+        if (error)
+            *error = QStringLiteral("工程须为普通本地文件");
+        return false;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = f.errorString();
+        return false;
+    }
+    if (f.size() > 1048576) {
+        if (error)
+            *error = QStringLiteral("项目配置文件超过 1MB 上限");
+        return false;
+    }
+    QJsonParseError pe{};
+    auto doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    const int version = doc.object()["version"].toInt(-1);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject() || version < 1 || version > 4) {
+        if (error)
+            *error = QStringLiteral("不支持的项目配置");
+        return false;
+    }
+    stopTx();
+    if (canDevicePanel_)
+        canDevicePanel_->resetSafetyState();
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (serialPanel_)
+        serialPanel_->closePort();
+#endif
+    triggerPanel_->resetScene();
+    showTrace();
+    auto o = doc.object();
+    restoring_ = true;
+    for (auto *d : extraDocks_) {
+        removeDockWidget(d);
+        delete d;
+    }
+    extraDocks_.clear();
+    logCount_ = consoleCount_ = 1;
+    for (const auto &v : o["extraDocks"].toArray()) {
+        auto s = v.isObject() ? v.toObject().value("id").toString() : v.toString();
+        const QString title = v.isObject() ? v.toObject().value("title").toString().left(80) : QString();
+        if (extraDocks_.size() >= 10)
+            break;
+        if (findChild<QDockWidget *>(s))
+            continue;
+        if (s.startsWith("logDock")) {
+            bool ok = false;
+            int n = s.mid(7).toInt(&ok);
+            if (ok && n > 1 && n < 100) {
+                logCount_ = qMax(logCount_, n);
+                extraDocks_.append(
+                    addTerminal("log", s, title.isEmpty() ? QStringLiteral("CAN Log #%1").arg(n) : title));
+            }
+        } else if (s.startsWith("consoleDock")) {
+            bool ok = false;
+            int n = s.mid(11).toInt(&ok);
+            if (ok && n > 1 && n < 100) {
+                consoleCount_ = qMax(consoleCount_, n);
+                extraDocks_.append(addTerminal(
+                    "console", s, title.isEmpty() ? QStringLiteral("CAN Console #%1").arg(n) : title));
+            }
+        }
+    }
+    namedLayouts_ = QJsonObject();
+    const auto layouts = o.value("namedLayouts").toObject();
+    for (auto it = layouts.begin(); it != layouts.end() && namedLayouts_.size() < 8; ++it) {
+        const auto name = it.key();
+        const auto entry = it.value().toObject();
+        const auto raw = entry.value("layout").toString();
+        const auto view = entry.value("view").toString();
+        if (name.trimmed() != name || name.isEmpty() || name.size() > 40 || name.contains(QChar(0)) ||
+            raw.size() > 90000 || QByteArray::fromBase64(raw.toLatin1()).isEmpty() ||
+            QByteArray::fromBase64(raw.toLatin1()).size() > 65536 ||
+            !QStringList{"trace", "tx", "scope", "dbc", "sessions", "stats"}.contains(view))
+            continue;
+        namedLayouts_[name] =
+            QJsonObject{{"layout", raw}, {"view", view}, {"timeline", entry.value("timeline").toBool()}};
+    }
+    workspaceName_ = o["workspace"].toString("daily");
+    if (!QStringList{"daily", "fault", "dual", "signal", "measurement"}.contains(workspaceName_) &&
+        !(workspaceName_.startsWith("custom:") && namedLayouts_.contains(workspaceName_.mid(7))))
+        workspaceName_ = "daily";
+    refreshWorkspaceList();
+    setWorkspace(workspaceName_);
+    showTrace();
+    // Project docking is portable; retain the current outer window and monitor.
+    // Restoring the recorded desktop geometry on another monitor can shrink the
+    // viewport and make otherwise valid terminal splits overlap.
+    const auto layout = QByteArray::fromBase64(o["layout"].toString().toLatin1());
+    if (!layout.isEmpty() && layout.size() < 524288 && !restoreState(layout, 2) && !defaultLayout_.isEmpty())
+        restoreState(defaultLayout_, 2);
+    ensureActivityRail();
+    if (o["trace"].isObject())
+        trace_->applyConfig(o["trace"].toObject());
+    if (timelineAction_)
+        timelineAction_->setChecked(o["timelineVisible"].toBool(height() >= 860));
+    if (o["tx"].isObject()) {
+        auto tc = o["tx"].toObject();
+        auto maps = tc.value("dbcPaths").toObject();
+        const auto base = QFileInfo(path).absoluteDir();
+        for (const auto &key : maps.keys()) {
+            const auto p = maps.value(key).toString();
+            if (!p.isEmpty() && localPathShape(p) && !QDir::isAbsolutePath(p))
+                maps[key] = base.absoluteFilePath(p);
+        }
+        if (!maps.isEmpty()) {
+            tc["dbcPaths"] = maps;
+            tc["dbcPath"] = maps.value("CAN0");
+        }
+        tx_->applyConfig(tc);
+        dbcPath_ = tx_->dbcPath();
+    } else {
+        const QString db = o["dbc"].toString();
+        if (!db.isEmpty()) {
+            QString dbError;
+            if (tx_->loadDbc(db, &dbError))
+                dbcPath_ = db;
+            else
+                statusBar()->showMessage(QStringLiteral("DBC 路径无法恢复：") + dbError, 5500);
+        }
+    }
+    const QJsonObject terms = o["terminals"].toObject();
+    for (auto *d : findChildren<QDockWidget *>())
+        if (auto *panel = qobject_cast<TerminalPanel *>(d->widget()))
+            if (terms.value(d->objectName()).isObject())
+                panel->applyConfig(terms.value(d->objectName()).toObject());
+    bookmarks_.clear();
+    const auto base = QFileInfo(path).absoluteDir();
+    const auto localReference = [&](const QString &p) -> QString {
+        if (p.size() > 2048 || !localPathShape(p))
+            return {};
+        // Explicit path only; no file access or auto-opening here.
+        return QDir::isAbsolutePath(p) ? QDir::cleanPath(p) : base.absoluteFilePath(p);
+    };
+    if (version >= 3) {
+        for (const auto &v : o["bookmarksV3"].toArray()) {
+            if (bookmarks_.size() >= 500)
+                break;
+            const auto m = v.toObject();
+            bool seqOk = false, timeOk = false;
+            const auto seq = m["seq"].toString().toULongLong(&seqOk);
+            const auto ns = m["monoNs"].toString().toLongLong(&timeOk);
+            const auto file = localReference(m["file"].toString());
+            if (seqOk && seq && timeOk && ns >= 0 && !file.isEmpty())
+                bookmarks_.append(Bookmark{seq, ns, file, m["label"].toString().left(128), 0});
+        }
+    } else {
+        const auto legacyFile = localReference(o["markSession"].toString());
+        const auto times = o["markerTimes"].toObject();
+        for (const auto &v : o["bookmarks"].toArray()) {
+            if (bookmarks_.size() >= 500)
+                break;
+            bool seqOk = false, timeOk = false;
+            const auto seq = v.toString().toULongLong(&seqOk);
+            const auto ns = times[v.toString()].toString().toLongLong(&timeOk);
+            if (seqOk && seq && timeOk && ns >= 0 && !legacyFile.isEmpty())
+                bookmarks_.append(Bookmark{seq, ns, legacyFile, QStringLiteral("旧版书签"), 0});
+        }
+    }
+    referencedRecordPath_ = localReference(o["recordPath"].toString());
+    // Project load never opens an archived recording or relabels live event IDs.
+    recordPath_.clear();
+    liveRecordPath_.clear();
+    recordScene_ = recordStartSeq_ = recordEndSeq_ = 0;
+    activateBookmarks();
+    watches_.clear();
+    watchProgress_.clear();
+    scope_->clear();
+    for (const auto &v : o["watches"].toArray()) {
+        if (watches_.size() >= 16)
+            break;
+        const auto y = v.toObject();
+        bool ok = false;
+        auto id = y.value("id").toString().toUInt(&ok);
+        const auto ch = y.value("channel").toString();
+        const auto name = y.value("signal").toString().left(128);
+        const bool ext = y.value("extended").toBool();
+        if (ok && id <= (ext ? 0x1fffffffU : 0x7ffU) && (ch == "CAN0" || ch == "CAN1") && !name.isEmpty() &&
+            !std::any_of(watches_.cbegin(), watches_.cend(), [&](const Watch &w) {
+                return w.channel == ch && w.id == id && w.extended == ext && w.signalName == name;
+            })) {
+            Watch w;
+            w.channel = ch;
+            w.id = id;
+            w.extended = ext;
+            w.signalName = name;
+            w.value = QStringLiteral("—");
+            w.status = QStringLiteral("等待事件");
+            watches_.append(w);
+        }
+    }
+    syncScopeSeries();
+    scope_->applyConfig(o["scope"].toObject());
+    updateWatches(hub_->snapshot(), -1, true);
+    refreshWatchTable();
+    QString ruleError;
+    if (!triggerPanel_->applyConfig(o["faultRules"].toObject(), &ruleError))
+        appendDiagnostic(QStringLiteral("被动规则配置无效（保持关闭）：") + ruleError);
+    projectPath_ = QFileInfo(path).absoluteFilePath();
+    restoring_ = false;
+    updateTree();
+    updateTimeline();
+    refreshState();
+    setPrimaryView(o["primaryView"].toString());
+    statusBar()->showMessage(
+        QStringLiteral("工程已恢复；不自动打开真实 CAN/串口，不恢复 TX 或自动规则。") +
+            (o["watches"].toArray().size() > 16 ? QStringLiteral(" 仅恢复前16个信号。") : QString()),
+        5500);
+    return true;
+}
+
+void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
+    replayBar_ = new QWidget(parent);
+    replayBar_->setObjectName("replayTransport");
+    auto *row = new QHBoxLayout(replayBar_);
+    row->setContentsMargins(6, 3, 6, 3);
+    row->setSpacing(6);
+    auto *label = new QLabel(QStringLiteral("REPLAY · 只读"), replayBar_);
+    theme::setRole(label, "pill");
+    theme::setState(label, "info");
+    playReplay_ = new QPushButton(QStringLiteral("播放"), replayBar_);
+    playReplay_->setObjectName("replayPlayPause");
+    previousMarker_ = new QPushButton(QStringLiteral("‹ 书签"), replayBar_);
+    nextMarker_ = new QPushButton(QStringLiteral("书签 ›"), replayBar_);
+    replaySlider_ = new QSlider(Qt::Horizontal, replayBar_);
+    replaySlider_->setObjectName("replayPosition");
+    replaySlider_->setRange(0, 10000);
+    replayTime_ = new QLabel("0.000 / 0.000 s", replayBar_);
+    replayTime_->setObjectName("replayTime");
+    replaySpeed_ = new QComboBox(replayBar_);
+    replaySpeed_->setObjectName("replaySpeed");
+    for (double f : {0.25, 0.5, 1.0, 2.0, 4.0, 8.0})
+        replaySpeed_->addItem(QString::number(f, 'g', 3) + "x", f);
+    replaySpeed_->setCurrentIndex(2);
+    exportCsv_ = new QPushButton(QStringLiteral("导出 CSV"), replayBar_);
+    exportCsv_->setObjectName("exportCsv");
+    row->addWidget(label);
+    row->addWidget(playReplay_);
+    row->addWidget(previousMarker_);
+    row->addWidget(nextMarker_);
+    row->addWidget(replaySlider_, 1);
+    row->addWidget(replayTime_);
+    row->addWidget(replaySpeed_);
+    row->addWidget(exportCsv_);
+    layout->addWidget(replayBar_);
+    replayBar_->hide();
+    connect(playReplay_, &QPushButton::clicked, this, [this] {
+        if (!hub_->replayMode())
+            return;
+        if (hub_->replayPlaying())
+            hub_->pauseReplay();
+        else
+            hub_->playReplay();
+        updateReplayControls();
+    });
+    connect(replaySpeed_, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { hub_->setReplaySpeed(replaySpeed_->currentData().toDouble()); });
+    const auto target = [this](int v) {
+        return qint64(static_cast<long double>(hub_->replayDurationNs()) * v / 10000.0L);
+    };
+    auto seek = [this] {
+        if (!hub_->replayMode() || pendingReplaySeek_ < 0 || replaySeeking_)
+            return;
+        const qint64 pos = pendingReplaySeek_;
+        pendingReplaySeek_ = -1;
+        if (pos != hub_->replayPositionNs()) {
+            QString error;
+            if (!seekReplayAt(pos, &error))
+                statusBar()->showMessage(error, 6000);
+        }
+        updateReplayControls();
+    };
+    replaySeekDebounce_ = new QTimer(this);
+    replaySeekDebounce_->setSingleShot(true);
+    replaySeekDebounce_->setInterval(85);
+    connect(replaySeekDebounce_, &QTimer::timeout, this, seek);
+    connect(replaySlider_, &QSlider::sliderPressed, this, [this] {
+        if (hub_->replayMode()) {
+            replaySeekDebounce_->stop();
+            pendingReplaySeek_ = -1;
+            hub_->pauseReplay();
+        }
+    });
+    connect(replaySlider_, &QSlider::sliderReleased, this, [this, target, seek] {
+        replaySeekDebounce_->stop();
+        pendingReplaySeek_ = target(replaySlider_->value());
+        seek();
+    });
+    connect(replaySlider_, &QSlider::valueChanged, this, [this, target](int v) {
+        if (!hub_->replayMode() || replaySeeking_)
+            return;
+        const qint64 pos = target(v);
+        replayTime_->setText(fmtSeconds(pos) + " / " + fmtSeconds(hub_->replayDurationNs()) + " s");
+        if (!replaySlider_->isSliderDown()) {
+            // Snapshot the requested time before periodic UI refresh can
+            // reposition the slider; rapid keyboard/wheel changes coalesce.
+            pendingReplaySeek_ = pos;
+            hub_->pauseReplay();
+            playReplay_->setEnabled(false);
+            replaySeekDebounce_->start();
+        }
+    });
+    connect(previousMarker_, &QPushButton::clicked, this, [this] { markerStep(-1); });
+    connect(nextMarker_, &QPushButton::clicked, this, [this] { markerStep(1); });
+    connect(exportCsv_, &QPushButton::clicked, this, &MainWindow::exportSession);
+}
+void MainWindow::updateReplayControls() {
+    if (!replayBar_ || !timeline_)
+        return;
+    const bool on = hub_->replayMode();
+    replayBar_->setVisible(on && !txFocus_);
+    if (!on) {
+        pendingReplaySeek_ = -1;
+        if (replaySeekDebounce_) replaySeekDebounce_->stop();
+        return;
+    }
+    playReplay_->setEnabled(pendingReplaySeek_ < 0 && !replaySeeking_);
+    playReplay_->setText(hub_->replayPlaying() ? QStringLiteral("暂停") : QStringLiteral("播放"));
+    const qint64 dur = hub_->replayDurationNs(), pos = hub_->replayPositionNs();
+    const auto metadata = hub_->replayConfig();
+    const auto title = metadata.value("workspace").toString();
+    if (metadata["recovery"].isObject()) {
+        replayBar_->setToolTip(
+            QStringLiteral("恢复前缀；原记录完整性和原始丢失未知，新校验仅覆盖派生数据。"));
+    } else
+        replayBar_->setToolTip(
+            title.isEmpty() ? QStringLiteral("只读回放；会话未保存工程配置")
+                            : QStringLiteral("会话工作区：%1；仅展示元数据，未应用设备/发送配置").arg(title));
+    if (!replaySlider_->isSliderDown() && pendingReplaySeek_ < 0 && !replaySeeking_) {
+        QSignalBlocker block(replaySlider_);
+        replaySlider_->setValue(dur > 0 ? qBound(0, int(static_cast<long double>(pos) * 10000 / dur), 10000)
+                                        : 0);
+        replayTime_->setText(fmtSeconds(pos) + " / " + fmtSeconds(dur) + " s");
+    }
+    previousMarker_->setEnabled(!markers_.isEmpty());
+    nextMarker_->setEnabled(!markers_.isEmpty());
+    const int n = replaySpeed_->findData(hub_->replaySpeed());
+    if (n >= 0) {
+        QSignalBlocker b(replaySpeed_);
+        replaySpeed_->setCurrentIndex(n);
+    }
+}
+void MainWindow::exportSession() {
+    const bool replay = hub_->replayMode();
+    const auto path = QFileDialog::getSaveFileName(
+        this,
+        replay ? QStringLiteral("导出完整离线会话 CSV（不改变原始记录）")
+               : QStringLiteral("导出当前有界内存历史 CSV（完整原始流请使用记录）"),
+        "RadarDesk_trace.csv", QStringLiteral("CSV (*.csv)"));
+    if (path.isEmpty())
+        return;
+    QString error;
+    if (!hub_->exportCsv(path, &error))
+        QMessageBox::warning(this, QStringLiteral("CSV 导出失败"), error);
+    else
+        statusBar()->showMessage(QStringLiteral("CSV 导出完成，未改变原始会话"), 5000);
+}
+QJsonObject MainWindow::recordingMetadata() const {
+    QJsonObject terms;
+    for (auto *d : findChildren<QDockWidget *>())
+        if (auto *t = qobject_cast<TerminalPanel *>(d->widget())) {
+            auto config = t->config();
+            config.remove("filter");
+            terms.insert(d->objectName(), config);
+        }
+    QJsonObject maps;
+    for (const QString &ch : QStringList{"CAN0", "CAN1"})
+        maps[ch] = tx_->databaseForChannel(ch) ? QStringLiteral("mapped") : QStringLiteral("unmapped");
+    QJsonObject metadata{
+        {"workspace", workspaceName_},
+        {"project", QFileInfo(projectPath_).completeBaseName()},
+        {"productVersion", QStringLiteral(RADARDESK_VERSION)},
+        {"canMode", hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("physical-active") : QStringLiteral("physical-rx")) : QStringLiteral("mock")},
+        {"profiles", terms},
+        {"dbcChannels", maps},
+        {"trace", trace_->config()},
+        {"txPermissionPersisted", false}};
+    if (acceptanceOnly_ && !storyToken_.isEmpty())
+        metadata["acceptance"] = QJsonObject{{"fixture", "RadarDesk synthetic evidence walkthrough"},
+                                             {"run", storyToken_},
+                                             {"hardware", false}};
+    return metadata;
+}
+void MainWindow::exportFaultWindow() {
+    if (selectedUnavailable_) {
+        statusBar()->showMessage(QStringLiteral("书签原始事件未定位，请先打开匹配记录再导出故障片段。"),
+                                 4000);
+        return;
+    }
+    if (faultExportPending_) {
+        statusBar()->showMessage(QStringLiteral("已有故障片段待写入，请等待后3秒采集完成"), 3500);
+        return;
+    }
+    const auto es = hub_->snapshot();
+    if (es.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("当前没有可导出的原始事件"), 3500);
+        return;
+    }
+    qint64 center = es.last().monoNs;
+    bool found = selected_ == 0;
+    for (const auto &e : es)
+        if (e.seq == selected_) {
+            center = e.monoNs;
+            found = true;
+            break;
+        }
+    if (!found && markerTimes_.contains(selected_)) {
+        center = markerTimes_.value(selected_);
+        found = true;
+    }
+    if (!found) {
+        statusBar()->showMessage(QStringLiteral("所选事件已不在当前会话历史中，请选择可用事件"), 4500);
+        return;
+    }
+    const auto path =
+        QFileDialog::getSaveFileName(this, QStringLiteral("导出原始故障片段（前5s/后3s，可用历史范围）"),
+                                     QStringLiteral("RadarDesk_fault_%1.jsonl")
+                                         .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+                                     QStringLiteral("RadarDesk trace (*.jsonl)"));
+    if (path.isEmpty())
+        return;
+    // Future collection is explicit. Under bounded retention the file records the requested and available
+    // range.
+    int delay = 0;
+    bool capturing = hub_->isMockRunning();
+#ifdef RADARDESK_HAVE_SERIALPORT
+    capturing = capturing || (serialPanel_ && serialPanel_->isOpen());
+#endif
+    if (!hub_->replayMode() && capturing && es.last().monoNs < center + 3000000000LL)
+        delay = qBound(0, int((center + 3000000000LL - es.last().monoNs) / 1000000), 3000);
+    faultExportPending_ = true;
+    const bool wasReplay = hub_->replayMode();
+    const auto generation = sceneGeneration_;
+    const auto rec = recordPath_;
+    const auto project = projectPath_;
+    statusBar()->showMessage(delay ? QStringLiteral("正在等待后3秒的可用事件，随后写入故障片段")
+                                   : QStringLiteral("正在导出可用原始故障片段…"),
+                             qMax(3500, delay + 1000));
+    QTimer::singleShot(delay, this, [this, path, center, wasReplay, generation, rec, project] {
+        faultExportPending_ = false;
+        if (hub_->replayMode() != wasReplay || sceneGeneration_ != generation || recordPath_ != rec ||
+            projectPath_ != project) {
+            statusBar()->showMessage(QStringLiteral("会话已切换，取消故障片段写入，避免混合不同来源"), 5000);
+            return;
+        }
+        QString error;
+        if (!hub_->exportWindow(path, center, 5000000000LL, 3000000000LL, &error))
+            QMessageBox::warning(this, QStringLiteral("原始片段导出失败"), error);
+        else
+            statusBar()->showMessage(
+                QStringLiteral("故障片段已写入。文件元数据标明实际可用时间范围与可能的截断。"), 6500);
+    });
+}
+void MainWindow::goMarker(quint64 seq) {
+    const auto find = [this, seq] {
+        const auto es = hub_->snapshot();
+        return std::any_of(es.cbegin(), es.cend(), [this, seq](const RawEvent &e) {
+            return e.seq == seq && (!markerTimes_.contains(seq) || markerTimes_.value(seq) == e.monoNs);
+        });
+    };
+    if (find()) {
+        chooseEvent(seq);
+        return;
+    }
+    if (hub_->replayMode() && markerTimes_.contains(seq)) {
+        const auto ns = markerTimes_.value(seq) - hub_->replayStartNs();
+        if (ns >= 0 && ns <= hub_->replayDurationNs()) {
+            hub_->pauseReplay();
+            QString error;
+            if (seekReplayAt(ns, &error) && find()) {
+                chooseEvent(seq);
+                return;
+            }
+        }
+    }
+    // Keep the requested bookmark identity, but clear every exact event selection.
+    // A same sequence in a different scene/time must not be selected as a substitute.
+    selected_ = seq;
+    selectedUnavailable_ = true;
+    terminalEvidenceSeq_ = nearbyAnchorSeq_ = 0;
+    terminalEvidence_.clear();
+    trace_->selectSeq(0);
+    for (auto *panel : findChildren<TerminalPanel *>())
+        panel->selectSeq(0);
+    scope_->syncExternalEvent(0, -1);
+    updateInspector();
+    updateTimeline();
+    refreshState();
+    statusBar()->showMessage(
+        QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq), 5500);
+}
+void MainWindow::markerStep(int delta) {
+    if (markers_.isEmpty())
+        return;
+    int index = markers_.indexOf(selected_);
+    index = index < 0 ? (delta > 0 ? 0 : markers_.size() - 1)
+                      : qBound(0, index + delta, int(markers_.size() - 1));
+    goMarker(markers_.at(index));
+}
+void MainWindow::buildHealthDock() {
+    healthDock_ = new QDockWidget(QStringLiteral("健康 · 队列 / 性能"), this);
+    healthDock_->setObjectName("healthDock");
+    healthDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    auto *panel = new QWidget(healthDock_);
+    auto *l = new QVBoxLayout(panel);
+    l->setContentsMargins(5, 5, 5, 5);
+    l->setSpacing(5);
+    auto *row = new QHBoxLayout;
+    row->addWidget(new QLabel(QStringLiteral("Mock 目标帧/s"), panel));
+    rateControl_ = new QSpinBox(panel);
+    rateControl_->setObjectName("mockRateControl");
+    rateControl_->setRange(1, 10000);
+    rateControl_->setValue(qBound(1, hub_->mockRate(), 10000));
+    rateControl_->setToolTip(QStringLiteral("仅后台模拟产生速率，不是实车总线带宽；超容量时明确计数。"));
+    row->addWidget(rateControl_, 1);
+    auto *apply = new QPushButton(QStringLiteral("应用"), panel);
+    apply->setObjectName("applyMockRate");
+    row->addWidget(apply);
+    l->addLayout(row);
+    connect(apply, &QPushButton::clicked, this, [this] {
+        if (hub_->replayMode() || hub_->externalCanActive())
+            return;
+        hub_->setMockRate(rateControl_->value());
+        appendDiagnostic(QStringLiteral("Mock 目标速率已设置为 %1 帧/s").arg(rateControl_->value()));
+        refreshHealth();
+    });
+    healthView_ = new QTextBrowser(panel);
+    healthView_->setObjectName("pipelineHealth");
+    healthView_->setOpenExternalLinks(false);
+    l->addWidget(healthView_, 2);
+    l->addWidget(new QLabel(QStringLiteral("诊断消息（最多 200 行）"), panel));
+    diagnosticLog_ = new QPlainTextEdit(panel);
+    diagnosticLog_->setObjectName("diagnosticLog");
+    diagnosticLog_->setReadOnly(true);
+    diagnosticLog_->setMaximumBlockCount(200);
+    l->addWidget(diagnosticLog_, 1);
+    healthDock_->setWidget(panel);
+    healthDock_->setMinimumWidth(270);
+    addDockWidget(Qt::RightDockWidgetArea, healthDock_);
+}
+void MainWindow::appendDiagnostic(const QString &s) {
+    if (!diagnosticLog_)
+        return;
+    diagnosticLog_->appendPlainText(QDateTime::currentDateTime().toString("HH:mm:ss") + "  " + s.left(1000));
+}
+void MainWindow::refreshHealth() {
+    if (!healthView_)
+        return;
+    if (!hub_->replayMode() && healthClock_.isValid()) {
+        bool change = false;
+        const auto now = healthClock_.elapsed();
+        for (auto &w : watches_)
+            if (w.status == QStringLiteral("已更新") && now - w.wallMs > 3000) {
+                w.status = QStringLiteral("3s 未更新");
+                change = true;
+            }
+        if (change)
+            refreshWatchTable();
+    }
+    const auto stats = hub_->health();
+    const qint64 now = healthClock_.isValid() ? healthClock_.elapsed() : 0;
+    if (now > lastHealthMs_ + 200) {
+        if (stats.accepted >= lastHealthAccepted_)
+            measuredRate_ =
+                double(stats.accepted - lastHealthAccepted_) * 1000.0 / double(now - lastHealthMs_);
+        else
+            measuredRate_ = 0;
+        lastHealthMs_ = now;
+        lastHealthAccepted_ = stats.accepted;
+    }
+    rateControl_->setEnabled(!hub_->replayMode() && !hub_->externalCanActive());
+    if (auto *apply = findChild<QPushButton *>("applyMockRate"))
+        apply->setEnabled(!hub_->replayMode() && !hub_->externalCanActive());
+    auto size = [](qint64 b) { return QString::number(double(b) / 1048576, 'f', 2) + " MiB"; };
+    const auto &p = theme::tokens();
+    auto row = [&p](const QString &k, const QString &v, const QString &color = QString()) {
+        return QStringLiteral("<tr><td style='padding:5px 2px;color:%1;border-bottom:1px solid "
+                              "%2'>%3</td><td style='padding:5px 2px;border-bottom:1px solid "
+                              "%2;color:%4;font-family:monospace'><b>%5</b></td></tr>")
+            .arg(p.secondary.name(), p.line.name(), html(k), color.isEmpty() ? p.text.name() : color,
+                 html(v));
+    };
+    QString out =
+        QStringLiteral("<body style='color:%1'><h3 style='margin:3px 0 7px;color:%1'>后台采集与记录</h3><p "
+                       "style='background:%2;color:%3;padding:6px'>%4 · 主机近期开收 %5 事件/s</p><table "
+                       "width='100%' cellspacing='0'>")
+            .arg(p.text.name(), p.infoFill.name(), p.infoText.name(),
+                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 主动台架") : QStringLiteral("ZLG 只听"))
+                                           : QStringLiteral("Mock 目标 %1 帧/s").arg(hub_->mockRate()))
+            .arg(measuredRate_, 0, 'f', 0);
+    out += row(QStringLiteral("接受事件"), QString::number(stats.accepted));
+    out += row(QStringLiteral("入口队列"),
+               QString::number(stats.ingressDepth) + " / " + size(stats.ingressBytes));
+    out += row(QStringLiteral("ZLG软件接收丢弃（入口子集）"), QString::number(stats.externalCanDropped),
+               stats.externalCanDropped ? p.dangerText.name() : p.successText.name());
+    out += row(QStringLiteral("入口丢失"), QString::number(stats.ingressDropped),
+               stats.ingressDropped ? p.dangerText.name() : p.successText.name());
+    out += row(QStringLiteral("显示队列 / 丢失"),
+               QStringLiteral("%1 / %2").arg(stats.displayDepth).arg(stats.displayDropped),
+               stats.displayDropped ? p.warningText.name() : p.successText.name());
+    out += row(QStringLiteral("滚动历史 / 淘汰"),
+               size(stats.historyBytes) + "/" + QString::number(stats.historyEvicted));
+    out +=
+        row(QStringLiteral("录制队列"), QString::number(stats.recordDepth) + " / " + size(stats.recordBytes));
+    out += row(QStringLiteral("已写入 / 录制丢失"),
+               QStringLiteral("%1 / %2").arg(stats.recorded).arg(stats.recordDropped),
+               stats.recordDropped ? p.dangerText.name() : p.successText.name());
+    out += row(QStringLiteral("TX 排队 / 拒绝"),
+               QStringLiteral("%1 / %2").arg(stats.txDepth).arg(stats.txRejected));
+    out += QStringLiteral("</table><p style='background:%1;color:%2;padding:6px'>仅本机 Mock "
+                          "性能，不是物理总线利用率或设备保证。入口/"
+                          "录制丢失与滚动淘汰不同；留意队列与错误提示。</p></body>")
+               .arg(p.warningFill.name(), p.warningText.name());
+    if (lastHealthHtml_ != out && healthDock_->isVisible()) {
+        lastHealthHtml_ = out;
+        healthView_->setHtml(out);
+    }
+}
+void MainWindow::buildWatchDock() {
+    watchDock_ = new QDockWidget(QStringLiteral("DBC Signal Watch"), this);
+    watchDock_->setObjectName("watchDock");
+    watchDock_->setMinimumWidth(260);
+    auto *panel = new QWidget(watchDock_);
+    auto *l = new QVBoxLayout(panel);
+    l->setContentsMargins(5, 5, 5, 5);
+    l->setSpacing(4);
+    auto *desc = new QLabel(
+        QStringLiteral("从 DBC 字典或事件固定信号，按独立映射匹配 RX；每个有效样本进入趋势。"), panel);
+    desc->setWordWrap(true);
+    l->addWidget(desc);
+    watchTable_ = new QTableWidget(0, 4, panel);
+    watchTable_->setObjectName("signalWatchTable");
+    watchTable_->setHorizontalHeaderLabels(
+        {QStringLiteral("信号"), QStringLiteral("物理值"), QStringLiteral("来源"), QStringLiteral("状态")});
+    watchTable_->verticalHeader()->hide();
+    watchTable_->setAlternatingRowColors(true);
+    watchTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    watchTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    watchTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    watchTable_->setColumnWidth(0, 100);
+    watchTable_->setColumnWidth(1, 74);
+    watchTable_->setColumnWidth(2, 95);
+    watchTable_->horizontalHeader()->setStretchLastSection(true);
+    l->addWidget(watchTable_, 1);
+    auto *row = new QHBoxLayout;
+    auto *pin = new QPushButton(QStringLiteral("＋ 固定当前信号"), panel);
+    auto *del = new QPushButton(QStringLiteral("删除选中"), panel);
+    row->addWidget(pin);
+    row->addWidget(del);
+    l->addLayout(row);
+    auto *nav = new QHBoxLayout;
+    auto *dictionary = new QPushButton(QStringLiteral("DBC 字典"), panel);
+    auto *curve = new QPushButton(QStringLiteral("信号曲线"), panel);
+    dictionary->setObjectName("watchBrowseDbc");
+    curve->setObjectName("watchShowScope");
+    nav->addWidget(dictionary);
+    nav->addWidget(curve);
+    l->addLayout(nav);
+    connect(dictionary, &QPushButton::clicked, this, &MainWindow::showDbcBrowser);
+    connect(curve, &QPushButton::clicked, this, &MainWindow::showScope);
+    connect(pin, &QPushButton::clicked, this, &MainWindow::pinWatch);
+    connect(del, &QPushButton::clicked, this, [this] {
+        const int r = watchTable_->currentRow();
+        if (r >= 0 && r < watches_.size()) {
+            watches_.removeAt(r);
+            syncScopeSeries();
+            refreshWatchTable();
+        }
+    });
+    watchDock_->setWidget(panel);
+    addDockWidget(Qt::RightDockWidgetArea, watchDock_);
+}
+void MainWindow::pinWatch() {
+    if (selectedUnavailable_) {
+        statusBar()->showMessage(QStringLiteral("原始事件未定位，不能从替代事件固定信号"), 3000);
+        return;
+    }
+    const auto history = hub_->snapshot();
+    auto it = std::find_if(history.cbegin(), history.cend(),
+                           [this](const RawEvent &e) { return e.seq == selected_; });
+    if (it == history.cend() || it->serial) {
+        statusBar()->showMessage(QStringLiteral("请先选中带 DBC 映射的 CAN 帧"), 4000);
+        return;
+    }
+    const auto *db = tx_->databaseForChannel(it->channel);
+    const auto *msg = db ? db->find(it->can.id, it->can.extended) : nullptr;
+    QMap<QString, double> vals;
+    QString error;
+    if (!msg || !db->decode(*msg, it->can.data, &vals, &error) || vals.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("此事件没有可解码的 DBC 信号：") + error, 4000);
+        return;
+    }
+    bool ok = false;
+    const auto name = QInputDialog::getItem(
+        this, QStringLiteral("固定 DBC 信号"),
+        QStringLiteral("请选择 %1 / %2 的活动信号").arg(it->channel, msg->name), vals.keys(), 0, false, &ok);
+    if (ok)
+        addWatch(it->channel, it->can.id, it->can.extended, name);
+}
+void MainWindow::refreshDbBrowser(const QString &channel) {
+    if (!dbcBrowser_ || !tx_)
+        return;
+    const auto path = tx_->dbcPathForChannel(channel);
+    const auto *db = tx_->databaseForChannel(channel);
+    QHash<quint64, QString> names;
+    if (db)
+        for (const auto &message : db->messages())
+            names.insert(quint64(message.id) | (message.extended ? 0x80000000ULL : 0ULL), message.name);
+    if (trace_)
+        trace_->setDbcNames(channel, names);
+    dbcBrowser_->setDatabase(channel, db,
+                             path.isEmpty()
+                                 ? (db ? QStringLiteral("Demo_Radar（合成）") : QStringLiteral("未映射"))
+                                 : QFileInfo(path).fileName());
+}
+void MainWindow::syncScopeSeries() {
+    if (!scope_)
+        return;
+    QVector<ScopeSample> descriptors;
+    for (auto &w : watches_) {
+        const auto *db = tx_->databaseForChannel(w.channel);
+        const auto *msg = db ? db->find(w.id, w.extended) : nullptr;
+        w.unit.clear();
+        w.definitionKey.clear();
+        if (db)
+            w.definitionKey = QString::fromLatin1(db->fingerprint().toHex());
+        if (msg)
+            for (const auto &f : msg->fields)
+                if (f.name == w.signalName) {
+                    w.unit = f.unit;
+                    break;
+                }
+        ScopeSample descriptor;
+        descriptor.channel = w.channel;
+        descriptor.id = w.id;
+        descriptor.extended = w.extended;
+        descriptor.signal = w.signalName;
+        descriptor.unit = w.unit;
+        descriptor.definitionKey = w.definitionKey;
+        descriptors.append(descriptor);
+    }
+    scope_->setSeries(descriptors);
+}
+bool MainWindow::addWatch(const QString &channel, quint32 id, bool ext, const QString &name) {
+    const auto *db = tx_->databaseForChannel(channel);
+    const auto *msg = db ? db->find(id, ext) : nullptr;
+    if (!msg || !msg->decodable || name.isEmpty() || name.size() > 128 ||
+        !std::any_of(msg->fields.cbegin(), msg->fields.cend(),
+                     [&](const auto &f) { return f.name == name; })) {
+        statusBar()->showMessage(QStringLiteral("信号未映射、不可解码或名称超过边界"), 4000);
+        return false;
+    }
+    for (const auto &w : watches_)
+        if (w.channel == channel && w.id == id && w.extended == ext && w.signalName == name) {
+            watchDock_->show();
+            watchDock_->raise();
+            statusBar()->showMessage(QStringLiteral("信号已监视"), 2500);
+            return true;
+        }
+    // Scope retains 16 independent signal series. Keep Watch and Scope counts
+    // aligned, rather than silently dropping graph series past their limit.
+    if (watches_.size() >= 16) {
+        statusBar()->showMessage(QStringLiteral("信号趋势与 Watch 上限 16，请先删除"), 4000);
+        return false;
+    }
+    Watch w;
+    w.channel = channel;
+    w.id = id;
+    w.extended = ext;
+    w.signalName = name;
+    w.value = QStringLiteral("—");
+    w.status = QStringLiteral("等待事件");
+    watches_.append(w);
+    syncScopeSeries();
+    // Backfill only this newly added definition from current bounded raw
+    // history. Do not duplicate/reorder or clear the other retained series.
+    updateWatches(hub_->snapshot(), watches_.size() - 1, true);
+    refreshWatchTable();
+    watchDock_->show();
+    watchDock_->raise();
+    statusBar()->showMessage(
+        QStringLiteral("已添加 RX 信号 %1 / %2；趋势使用当前保留的真实样本").arg(channel, name), 3500);
+    return true;
+}
+void MainWindow::addDemoWatches() {
+    const auto *db = tx_->databaseForChannel("CAN0");
+    if (!db || !tx_->dbcPathForChannel("CAN0").isEmpty() || !db->find(0x321)) {
+        statusBar()->showMessage(QStringLiteral("仅适用于内置合成 DBC；不会覆盖已导入数据库。"), 5000);
+        return;
+    }
+    addWatch("CAN0", 0x321, false, "DemoLevel");
+    addWatch("CAN0", 0x321, false, "DemoValue");
+    addWatch("CAN0", 0x321, false, "Mode");
+    showScope();
+}
+void MainWindow::updateWatches(const QVector<rd::RawEvent> &events, int onlyWatch, bool historical) {
+    if (events.isEmpty())
+        return;
+    QHash<QString, WatchProgress> localProgress;
+    auto &sourceProgress = historical ? localProgress : watchProgress_;
+    QVector<ScopeSample> samples;
+    samples.reserve(qMin(4096, int(events.size() * qMax(1, int(watches_.size())))));
+    bool changed = false;
+    auto selectedWatch = [&](int i) { return onlyWatch < 0 || i == onlyWatch; };
+    for (const auto &e : events) {
+        if (e.serial || e.tx)
+            continue; // deliberately RX-only engineering trend
+        bool sourceGap = false;
+        if (e.sourceSeq > 0 && !e.sourceKey.isEmpty() && e.sourceKey != e.channel) {
+            if (sourceProgress.size() >= 128 && !sourceProgress.contains(e.sourceKey)) {
+                sourceProgress.erase(sourceProgress.begin());
+                sourceGap = true;
+            }
+            auto it = sourceProgress.find(e.sourceKey);
+            if (it == sourceProgress.end()) {
+                sourceGap = e.sourceSeq != 1;
+                sourceProgress.insert(e.sourceKey, {e.epoch, e.sourceSeq});
+            } else {
+                const auto prev = it.value();
+                sourceGap = prev.epoch != e.epoch || e.sourceSeq <= prev.last || e.sourceSeq - prev.last != 1;
+                it.value() = {e.epoch, e.sourceSeq};
+            }
+        }
+        if (sourceGap)
+            for (int i = 0; i < watches_.size(); ++i)
+                if (selectedWatch(i) && watches_[i].channel == e.channel)
+                    watches_[i].pendingGap = true;
+        QVector<int> matching;
+        for (int i = 0; i < watches_.size(); ++i) {
+            const auto &w = watches_[i];
+            if (selectedWatch(i) && w.channel == e.channel && w.id == e.can.id &&
+                w.extended == e.can.extended && e.seq > w.lastSeq)
+                matching.append(i);
+        }
+        if (matching.isEmpty())
+            continue;
+        const auto *db = tx_->databaseForChannel(e.channel);
+        const auto *msg = db ? db->find(e.can.id, e.can.extended) : nullptr;
+        QMap<QString, double> values;
+        QMap<QString, qint64> raws;
+        QString error;
+        const bool decoded = msg && db->decode(*msg, e.can.data, &values, &error, &raws);
+        for (int i : matching) {
+            auto &w = watches_[i];
+            changed = true;
+            ScopeSample a;
+            a.channel = e.channel;
+            a.id = e.can.id;
+            a.extended = e.can.extended;
+            a.signal = w.signalName;
+            a.unit = w.unit;
+            a.definitionKey = w.definitionKey;
+            a.seq = e.seq;
+            a.monoNs = e.monoNs;
+            a.sourceKey = e.sourceKey;
+            a.sourceSeq = e.sourceSeq;
+            a.epoch = e.epoch;
+            a.tx = false;
+            if (w.pendingGap)
+                a.gapReason = QStringLiteral("源序号/边界不连续；不能归因到特定 ID");
+            else if (w.lastSeq && (w.sourceKey != e.sourceKey || w.epoch != e.epoch))
+                a.gapReason = QStringLiteral("源/epoch 变更");
+            w.pendingGap = false;
+            w.lastSeq = e.seq;
+            w.sourceKey = e.sourceKey;
+            w.epoch = e.epoch;
+            w.timeNs = e.monoNs;
+            w.wallMs = healthClock_.isValid() ? healthClock_.elapsed() : 0;
+            a.valid = decoded && values.contains(w.signalName);
+            if (!a.valid) {
+                if (a.gapReason.isEmpty())
+                    a.gapReason = !msg       ? QStringLiteral("无映射")
+                                  : !decoded ? QStringLiteral("解码拒绝：") + error.left(120)
+                                             : QStringLiteral("非活跃/不存在");
+                w.value = QStringLiteral("—");
+                w.status = !msg       ? QStringLiteral("无映射")
+                           : !decoded ? QStringLiteral("解码拒绝")
+                                      : QStringLiteral("非活跃/不存在");
+            } else {
+                a.value = values.value(w.signalName);
+                a.rawKnown = raws.contains(w.signalName);
+                a.raw = raws.value(w.signalName);
+                w.value = QString::number(a.value, 'g', 9);
+                w.status = QStringLiteral("已更新");
+                if (msg)
+                    for (const auto &f : msg->fields)
+                        if (f.name == w.signalName) {
+                            if (!f.choices.isEmpty() && a.rawKnown) {
+                                if (f.choices.contains(a.raw)) {
+                                    a.enumLabel = f.choices.value(a.raw);
+                                    w.value = a.enumLabel;
+                                } else
+                                    w.status = QStringLiteral("未知枚举 (%1)").arg(a.raw);
+                            }
+                            break;
+                        }
+            }
+            samples.append(a);
+            if (samples.size() >= 4096) {
+                scope_->ingest(samples);
+                samples.clear();
+            }
+        }
+    }
+    if (!samples.isEmpty())
+        scope_->ingest(samples);
+    if (historical && onlyWatch < 0)
+        watchProgress_ = std::move(localProgress);
+    if (changed) {
+        watchUiDirty_ = true;
+        if (historical || !watchUiClock_.isValid() || watchUiClock_.elapsed() >= 50) {
+            watchUiDirty_ = false;
+            watchUiClock_.restart();
+            refreshWatchTable();
+        }
+    }
+}
+void MainWindow::refreshWatchTable() {
+    if (!watchTable_)
+        return;
+    QSignalBlocker block(watchTable_);
+    if (watchTable_->rowCount() != watches_.size())
+        watchTable_->setRowCount(watches_.size());
+    for (int i = 0; i < watches_.size(); ++i) {
+        const auto &w = watches_.at(i);
+        const QStringList cells = {w.signalName,
+                                   w.value + (w.unit.isEmpty() ? QString() : QStringLiteral(" ") + w.unit),
+                                   w.channel + " " + formatId(w.id), w.status};
+        for (int col = 0; col < cells.size(); ++col) {
+            auto *item = watchTable_->item(i, col);
+            if (!item) {
+                item = new QTableWidgetItem;
+                watchTable_->setItem(i, col, item);
+            }
+            if (item->text() != cells[col])
+                item->setText(cells[col]);
+            item->setToolTip(QStringLiteral("%1 / %2 / RX T+%3s / #%4 / %5")
+                                 .arg(w.channel, w.signalName, fmtSeconds(w.timeNs))
+                                 .arg(w.lastSeq)
+                                 .arg(w.sourceKey));
+        }
+    }
+}
+void MainWindow::treeMenu(const QPoint &pos) {
+    auto *node = tree_->itemAt(pos);
+    if (!node)
+        return;
+    const auto k = node->data(0, Qt::UserRole).toString();
+    if (k.startsWith("mark:")) {
+        const auto seq = k.mid(5).toULongLong();
+        QMenu menu(tree_);
+        auto *remove = menu.addAction(QStringLiteral("删除此书签（不删除原始记录）"));
+        if (menu.exec(tree_->viewport()->mapToGlobal(pos)) == remove) {
+            for (int i = bookmarks_.size() - 1; i >= 0; --i) {
+                const auto &m = bookmarks_[i];
+                const bool current = hub_->replayMode() ? m.file == recordPath_ : m.scene == sceneGeneration_;
+                if (current && m.seq == seq && markerTimes_.value(seq, -1) == m.monoNs)
+                    bookmarks_.removeAt(i);
+            }
+            activateBookmarks();
+            updateTree();
+            updateTimeline();
+        }
+        return;
+    }
+    QDockWidget *dock = nullptr;
+    if (k.startsWith("dock:"))
+        dock = findChild<QDockWidget *>(k.mid(5));
+    else if (k == "console")
+        dock = consoleDock_;
+    else if (k == "log")
+        dock = logDock_;
+    else if (k == "uart")
+        dock = uartDock_;
+    if (!dock)
+        return;
+    QMenu menu(tree_);
+    auto *show = menu.addAction(QStringLiteral("显示并聚焦"));
+    auto *hide = menu.addAction(QStringLiteral("隐藏面板"));
+    QAction *rename = nullptr;
+    QAction *remove = nullptr;
+    const bool extra = extraDocks_.contains(dock);
+    if (extra) {
+        menu.addSeparator();
+        rename = menu.addAction(QStringLiteral("重命名"));
+        remove = menu.addAction(QStringLiteral("删除此附加面板"));
+    }
+    auto *action = menu.exec(tree_->viewport()->mapToGlobal(pos));
+    if (action == show) {
+        dock->show();
+        dock->raise();
+    } else if (action == hide)
+        dock->hide();
+    else if (rename && action == rename) {
+        bool ok = false;
+        auto name = QInputDialog::getText(this, QStringLiteral("面板名称"), QStringLiteral("新名称"),
+                                          QLineEdit::Normal, dock->windowTitle(), &ok)
+                        .trimmed()
+                        .left(80);
+        if (ok && !name.isEmpty()) {
+            dock->setWindowTitle(name);
+            updateTree();
+        }
+    } else if (remove && action == remove) {
+        extraDocks_.removeAll(dock);
+        hiddenForTx_.removeAll(dock);
+        removeDockWidget(dock);
+        delete dock;
+        updateTree();
+    }
+}
+void MainWindow::updateModeBanner() {
+    bool serialOpen = false, serialTx = false;
+#ifdef RADARDESK_HAVE_SERIALPORT
+    serialOpen = serialPanel_ && serialPanel_->isOpen();
+    serialTx = serialPanel_ && serialPanel_->anyTxArmed();
+#endif
+    auto *banner = findChild<QLabel *>("simulationBanner");
+    if (!banner)
+        return;
+    QString mode, description, status, state;
+    if (hub_->replayMode()) {
+        mode = QStringLiteral("REPLAY ONLY");
+        description = hub_->replayConfig()["recovery"].isObject()
+                          ? QStringLiteral("恢复前缀 · 原件完整性及损失未知；仅派生校验有效 · TX 禁止")
+                          : QStringLiteral("历史会话只读 · 所有 TX 与真实串口禁止");
+        if (hub_->replayCanMode().startsWith("physical-")) {
+            mode = QStringLiteral("REPLAY · ZLG 来源");
+            if (!hub_->replayConfig()["recovery"].isObject())
+                description = QStringLiteral("真实来源记录只读复盘 · 无设备连接 · 无任何 TX");
+        }
+        status = QStringLiteral("回放 · 禁发");
+        state = "info";
+    } else if (hub_->externalCanActive()) {
+        const bool receiving = canDevicePanel_ && canDevicePanel_->isReceiving();
+        const bool active = hub_->externalCanTxMode();
+        mode = active ? QStringLiteral("ZLG ACTIVE BENCH") : QStringLiteral("ZLG LISTEN ONLY");
+        description = !receiving ? QStringLiteral("真实 CAN 占用/过渡或故障 · 禁止 Mock 与 TX，等待明确关闭")
+                    : active ? (hub_->txArmed() ? QStringLiteral("隔离主动台架 · 真实CAN TX已授权 · 单发/Console · SDK接受≠线上成功")
+                                                : QStringLiteral("隔离主动台架 · 电气参与 · TX锁定"))
+                             : QStringLiteral("200U 只听接收 · 不发CAN · 硬件同步/丢失未知");
+        status = receiving ? (active ? (hub_->txArmed() ? QStringLiteral("ZLG真实TX授权") : QStringLiteral("ZLG主动·TX锁定"))
+                                      : QStringLiteral("ZLG只听")) : QStringLiteral("ZLG占用");
+        state = "warning";
+    } else if (serialOpen) {
+        mode = hub_->isMockRunning() ? QStringLiteral("MOCK CAN / UART") : QStringLiteral("SERIAL");
+        description = (hub_->isMockRunning() ? QStringLiteral("CAN仍模拟") : QStringLiteral("CAN离线")) +
+                      (serialTx ? QStringLiteral(" · 真实串口TX已授权（驱动确认≠线上成功）") : QStringLiteral(" · 真实串口RX，TX锁定"));
+        status = serialTx ? QStringLiteral("UART真实TX授权") : QStringLiteral("UART RX · TX锁定");
+        state = "warning";
+    } else if (!acceptanceOnly_ && !hub_->isMockRunning()) {
+        mode = QStringLiteral("CAN IDLE");
+        description = QStringLiteral("CAN 未连接 · 选择 Mock 或设备面板手动开启 ZLG（默认只听）");
+        status = QStringLiteral("CAN 离线 · TX锁定");
+        state = "muted";
+    } else {
+        mode = QStringLiteral("MOCK CAN");
+        description = QStringLiteral("合成总线 · TX 仅写入虚拟事件池 · 真实串口默认关闭");
+        status = QStringLiteral("MOCK · 无物理 CAN");
+        state = "warning";
+    }
+    if (hub_->externalCanActive() && serialTx)
+        description += QStringLiteral(" · UART真实TX授权");
+    if (banner->text() != description) {
+        banner->setText(description);
+        banner->setToolTip(description);
+    }
+    if (modeChip_) {
+        if (modeChip_->text() != mode)
+            modeChip_->setText(mode);
+        theme::setState(modeChip_, state);
+    }
+    if (simLabel_) {
+        if (simLabel_->text() != status)
+            simLabel_->setText(status);
+        theme::setState(simLabel_, state);
+    }
+}
+MainWindow::~MainWindow() {
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (serialPanel_)
+        serialPanel_->closePort();
+#endif
+    if (hub_) {
+        hub_->pauseReplay();
+        hub_->stopMock();
+        hub_->stopRecording();
+    }
+}
+void MainWindow::closeEvent(QCloseEvent *event) {
+    if (canDevicePanel_ && canDevicePanel_->isBusy()) {
+        closeAfterCan_ = true;
+        canDevicePanel_->requestStop();
+        statusBar()->showMessage(QStringLiteral("等待真实 CAN RX 工作线程收尾与关闭；未强制中断SDK"), 5000);
+        event->ignore();
+        return;
+    }
+    if (storyRunning_)
+        failStory(QStringLiteral("验收窗口关闭，保留已录制的部分证据；不是完整场景。"));
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if (serialPanel_)
+        serialPanel_->closePort();
+#endif
+    stopTx();
+    hub_->pauseReplay();
+    hub_->stopMock();
+    hub_->stopRecording();
+    QMainWindow::closeEvent(event);
+}
+
+} // namespace rd
+#include "mainwindow.moc"
