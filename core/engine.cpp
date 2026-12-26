@@ -1950,15 +1950,15 @@ bool EventHub::exportCsv(const QString &path, QString *error) const {
                                QByteArray::number(e.epoch),
                                csv(e.channel),
                                csv(e.tx ? "TX" : "RX"),
-                               csv(e.serial ? "" : formatId(e.can.id)),
-                               e.serial ? "" : QByteArray::number(e.can.fd),
-                               e.serial ? "" : QByteArray::number(e.can.extended),
-                               e.serial ? "" : QByteArray::number(e.can.brs),
+                               csv(e.serial ? QString() : formatId(e.can.id)),
+                               e.serial ? QByteArray() : QByteArray::number(e.can.fd),
+                               e.serial ? QByteArray() : QByteArray::number(e.can.extended),
+                               e.serial ? QByteArray() : QByteArray::number(e.can.brs),
                                QByteArray::number(e.data.size()),
                                csv(hexBytes(e.data)),
                                csv(e.note),
                                QByteArray::number(e.txOwner),
-                               e.serial ? "" : QByteArray::number(e.can.esi)};
+                               e.serial ? QByteArray() : QByteArray::number(e.can.esi)};
         return write(v.join(',') + "\r\n") || fail(error, f.errorString());
     };
     bool ok = true;

@@ -3,6 +3,8 @@
 #include "ui/theme.h"
 #include <QFileInfo>
 #include <QApplication>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QDebug>
 #include <QLabel>
 #include <QProgressBar>
@@ -13,6 +15,30 @@
 using namespace rd;
 namespace {
 int checks = 0, failures = 0;
+void settleLayout(){
+    // The real QWidget/QScrollArea layout and queued follow run in distinct
+    // event turns on different Qt minor versions. No pixel/font assumptions
+    // or wall-clock sleeps are needed.
+    for(int i=0;i<6;++i){
+        QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+        QCoreApplication::processEvents();
+    }
+}
+bool verticallyVisible(const QWidget *widget,const QScrollArea *scroll){
+    if(!widget||!scroll||!scroll->viewport()||!widget->isVisible()||scroll->viewport()->height()<=0)return false;
+    const int top=widget->mapTo(scroll->viewport(),QPoint(0,0)).y();
+    return top>=0&&top+widget->height()<=scroll->viewport()->height();
+}
+bool targetVisible(QWidget *card,QPushButton *action,QScrollArea *scroll){
+    if(!card||!action||!scroll)return false;
+    return card->height()<=scroll->viewport()->height()?verticallyVisible(card,scroll):verticallyVisible(action,scroll);
+}
+bool insidePanel(QWidget *widget,QWidget *panel){
+    if(!widget||!widget->isVisible())return false;
+    const QPoint pos=widget->mapTo(panel,QPoint(0,0));
+    return pos.y()>=0&&pos.y()+widget->height()<=panel->height();
+}
+
 #define CHECK(x)                                                                                             \
     do {                                                                                                     \
         ++checks;                                                                                            \
@@ -119,18 +145,80 @@ int main(int argc, char **argv) {
         {"bookmark", DemoGuideStatus::Pending, {}, false},
         {"reopen", DemoGuideStatus::Pending, {}, false},
         {"stop", DemoGuideStatus::Pending, {}, true}};
+
+    // Prove the fixture actually starts with the actionable card offscreen,
+    // rather than assuming the same scrollbar coordinates on every Qt/font.
+    auto beforeConsole=snapshot;
+    for(auto &step:beforeConsole.steps)if(step.key=="console")step.enabled=false;
+    panel.resize(268,540);
+    panel.applySnapshot(beforeConsole);
+    settleLayout();
+    auto *bar=scroll->verticalScrollBar();
+    auto *consoleCard=panel.findChild<QWidget*>("storyCard_console");
+    bar->setValue(bar->minimum());
+    settleLayout();
+    const int consoleBefore=bar->value();
+    CHECK(scroll->viewport()->height()>0&&bar->maximum()>bar->minimum());
+    CHECK(consoleCard&&!verticallyVisible(action("console"),scroll));
     panel.applySnapshot(snapshot);
-    app.processEvents();
-    CHECK(scroll->verticalScrollBar()->value() > 0); // jump once to newly actionable Console
-    scroll->verticalScrollBar()->setValue(0);
-    app.processEvents();
+    settleLayout();
+    CHECK(targetVisible(consoleCard,action("console"),scroll));
+    CHECK(bar->value()!=consoleBefore); // proven offscreen -> one real move
+    bar->setValue(bar->minimum());
+    settleLayout();
+    const int manual=bar->value();
     panel.applySnapshot(snapshot);
-    app.processEvents();
-    CHECK(scroll->verticalScrollBar()->value() == 0); // same snapshot respects manual position
+    settleLayout();
+    CHECK(bar->value()==manual); // repeated snapshot preserves manual scroll
+
+    // A different newly actionable step, and a size change before its queued
+    // follow: actual geometry must be used after that resize as well.
+    auto beforeReopen=snapshot;
+    for(auto &step:beforeReopen.steps){
+        if(step.key=="console"){step.status=DemoGuideStatus::Pass;step.enabled=false;step.detail=QStringLiteral("测试证据");}
+        if(step.key=="reopen")step.enabled=false;
+    }
+    panel.applySnapshot(beforeReopen);settleLayout();bar->setValue(bar->minimum());settleLayout();
+    auto *reopenCard=panel.findChild<QWidget*>("storyCard_reopen");
+    CHECK(reopenCard&&!verticallyVisible(action("reopen"),scroll));
+    auto afterReopen=beforeReopen;
+    for(auto &step:afterReopen.steps)if(step.key=="reopen")step.enabled=true;
+    const int reopenBefore=bar->value();
+    panel.applySnapshot(afterReopen);
+    panel.resize(268,600);
+    settleLayout();
+    CHECK(targetVisible(reopenCard,action("reopen"),scroll)&&bar->value()!=reopenBefore);
+    bar->setValue(bar->minimum());settleLayout();panel.applySnapshot(afterReopen);settleLayout();
+    CHECK(bar->value()==bar->minimum());
+    CHECK(insidePanel(action("start"),&panel)&&insidePanel(action("stop"),&panel));
+
+    // Larger viewport: a newly enabled card already in view must cause no
+    // scroll change, even though the action key has changed.
+    panel.resize(360,1050);
+    auto beforeVisible=snapshot;
+    for(auto &step:beforeVisible.steps){
+        if(step.key=="console")step.enabled=false;
+        if(step.key=="uart"){step.status=DemoGuideStatus::Pending;step.enabled=false;}
+    }
+    panel.applySnapshot(beforeVisible);settleLayout();bar->setValue(bar->minimum());settleLayout();
+    auto *uartCard=panel.findChild<QWidget*>("storyCard_uart");
+    CHECK(targetVisible(uartCard,action("uart"),scroll));
+    const int visibleBefore=bar->value();
+    auto afterVisible=beforeVisible;
+    for(auto &step:afterVisible.steps)if(step.key=="uart")step.enabled=true;
+    panel.applySnapshot(afterVisible);settleLayout();
+    CHECK(targetVisible(uartCard,action("uart"),scroll)&&bar->value()==visibleBefore);
+
+    // Restore original representative 268x680 screenshot and evidence state.
+    panel.resize(268,680);
+    panel.applySnapshot(snapshot);
+    settleLayout();
+    bar->setValue(bar->minimum());
+    settleLayout();
     CHECK(progress->value() == 4);
     CHECK(scroll->verticalScrollBar()->maximum() > 0 && scroll->horizontalScrollBar()->maximum() == 0);
     CHECK(action("start")->isVisible() && action("stop")->isVisible());
-    CHECK(action("stop")->geometry().bottom() <= panel.height());
+    CHECK(insidePanel(action("stop"),&panel)&&insidePanel(action("start"),&panel));
     const auto shot = panel.grab();
     CHECK(!shot.isNull() && shot.width() == 268 && shot.height() == 680);
     if (argc > 1)

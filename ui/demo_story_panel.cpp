@@ -2,6 +2,9 @@
 #include "ui/demo_story_panel.h"
 #include "ui/theme.h"
 #include <QEvent>
+#include <QCoreApplication>
+#include <QShowEvent>
+#include <QResizeEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QFrame>
@@ -108,7 +111,9 @@ QLabel *plainLabel(const QString &text, QWidget *parent, bool wrap = true) {
     label->setTextFormat(Qt::PlainText);
     label->setWordWrap(wrap);
     label->setMinimumWidth(0);
-    label->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    QSizePolicy policy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    policy.setHeightForWidth(wrap);
+    label->setSizePolicy(policy);
     return label;
 }
 class StepMarker final : public QWidget {
@@ -255,6 +260,9 @@ DemoStoryPanel::DemoStoryPanel(QWidget *parent) : QWidget(parent) {
     scroll->setWidgetResizable(true);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setFrameShape(QFrame::NoFrame);
+    // A deliberate scroll gesture takes precedence over a queued guide move.
+    connect(scroll->verticalScrollBar(), &QScrollBar::sliderPressed, this, &DemoStoryPanel::cancelFollow);
+    connect(scroll->verticalScrollBar(), &QScrollBar::actionTriggered, this, [this](int) { cancelFollow(); });
     auto *content = new QWidget(scroll);
     content->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Minimum);
     auto *list = new QVBoxLayout(content);
@@ -449,6 +457,14 @@ void DemoStoryPanel::changeEvent(QEvent *event) {
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
         refreshTheme();
 }
+void DemoStoryPanel::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    queueFollow();
+}
+void DemoStoryPanel::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    queueFollow();
+}
 void DemoStoryPanel::render(StepControls &c) {
     const auto &state = c.state;
     c.badge->setText(statusText(state.status));
@@ -540,6 +556,8 @@ void DemoStoryPanel::guideNextAction() {
     if (next == m_nextActionKey)
         return;
     const QString previous = m_nextActionKey;
+    ++m_followGeneration;
+    m_pendingFollowKey.clear();
     m_nextActionKey = next;
     for (const auto &k : {previous, next})
         if (!k.isEmpty()) {
@@ -557,16 +575,80 @@ void DemoStoryPanel::guideNextAction() {
             m_scroll->verticalScrollBar()->setValue(0);
         return;
     }
-    // Follow the next newly available action once. Repeated snapshots do not
-    // pull the scroll position away from a user's manual investigation.
-    QTimer::singleShot(0, this, [this, next] {
-        if (m_nextActionKey != next)
+    // Follow only a newly available action; render() may have changed card,
+    // footer, and summary heights. Qt versions differ in when scroll-area
+    // layout requests are delivered, so measure after the layout settles.
+    m_pendingFollowKey = next;
+    queueFollow();
+}
+void DemoStoryPanel::cancelFollow() {
+    if (m_pendingFollowKey.isEmpty())
+        return;
+    m_pendingFollowKey.clear();
+    ++m_followGeneration;
+}
+void DemoStoryPanel::queueFollow() {
+    if (m_pendingFollowKey.isEmpty() || m_followQueued || !m_scroll || !isVisible())
+        return;
+    m_followQueued = true;
+    const quint64 generation = m_followGeneration;
+    QTimer::singleShot(0, this, [this, generation] {
+        if (generation != m_followGeneration || m_pendingFollowKey.isEmpty()) {
+            m_followQueued = false;
+            queueFollow();
             return;
-        const auto it = m_steps.constFind(next);
-        if (it != m_steps.cend() && it->card)
-            m_scroll->ensureWidgetVisible(it->card, 0, 5);
+        }
+        // Settle root and scroll-content geometry before the next event turn.
+        // Sending only the content's pending layout event avoids unrelated
+        // application callbacks and lets QScrollArea recalculate its range.
+        if (layout())
+            layout()->activate();
+        if (auto *content = m_scroll->widget()) {
+            if (content->layout())
+                content->layout()->activate();
+            content->updateGeometry();
+            QCoreApplication::sendPostedEvents(content, QEvent::LayoutRequest);
+        }
+        QTimer::singleShot(0, this, [this, generation] { finishFollow(generation); });
     });
 }
+void DemoStoryPanel::finishFollow(quint64 generation) {
+    m_followQueued = false;
+    if (generation != m_followGeneration) {
+        queueFollow();
+        return;
+    }
+    if (m_pendingFollowKey.isEmpty() || !m_scroll || !isVisible())
+        return;
+    auto *viewport = m_scroll->viewport();
+    if (!viewport || viewport->height() <= 0)
+        return; // show/resize will retry a still-pending transition
+    const auto it = m_steps.constFind(m_pendingFollowKey);
+    if (it == m_steps.cend() || !it->card || m_nextActionKey != m_pendingFollowKey) {
+        m_pendingFollowKey.clear();
+        return;
+    }
+    auto *bar = m_scroll->verticalScrollBar();
+    QWidget *target = it->card;
+    // A long evidence card may be taller than the viewport. In that case the
+    // actionable button is the meaningful visibility target, not its full text.
+    if (target->height() > viewport->height() && it->action)
+        target = it->action;
+    const int top = target->mapTo(viewport, QPoint(0, 0)).y();
+    const int bottom = top + target->height();
+    const int height = viewport->height();
+    m_pendingFollowKey.clear(); // one transition, one decision (including no-op)
+    if (top >= 0 && bottom <= height)
+        return; // already visible: keep manual position and avoid cosmetic jumps
+    const int margin = qMin(5, qMax(0, (height - target->height()) / 2));
+    int delta = 0;
+    if (top < 0 || target->height() > height)
+        delta = top - margin;
+    else if (bottom > height)
+        delta = bottom - height + margin;
+    bar->setValue(qBound(bar->minimum(), bar->value() + delta, bar->maximum()));
+}
+
 void DemoStoryPanel::updateProgress() {
     int passed = 0, failed = 0, running = 0;
     for (const auto &def : definitions) {

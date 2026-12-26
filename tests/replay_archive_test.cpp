@@ -118,6 +118,36 @@ bool changeFirstBlock(const QString &path) {
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QTemporaryDir temp;
+    // Exact mixed-type CSV fixture: serial CAN-only columns stay empty,
+    // while CAN flags remain numeric; avoid compiler-dependent conversions.
+    {
+        const auto path = temp.filePath("csv-types.rdl");
+        const auto csvPath = temp.filePath("csv-types.csv");
+        QFile fixture(path);
+        const auto head = line({{"type", "radardesk"}, {"schema", 1}, {"source", "mock"}});
+        const auto can = line({{"type", "event"}, {"seq", "77"}, {"monoNs", "123"},
+                               {"channel", "CAN0"}, {"serial", false}, {"tx", false},
+                               {"id", 801}, {"fd", true}, {"extended", true}, {"brs", true},
+                               {"esi", true}, {"data64", "AQI="}, {"note", "can"}});
+        const auto serial = line({{"type", "event"}, {"seq", "78"}, {"monoNs", "124"},
+                                  {"channel", "COM7"}, {"serial", true}, {"tx", false},
+                                  {"data64", "AEL/"}, {"note", "serial"}});
+        const bool written = fixture.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+                             fixture.write(head) == head.size() && fixture.write(can) == can.size() &&
+                             fixture.write(serial) == serial.size() && fixture.flush();
+        fixture.close();
+        EventHub csvHub;
+        QString why;
+        QFile exported(csvPath);
+        const QByteArray expected =
+            "seq,mono_ns,capture_ns,device_ns,source,source_seq,epoch,channel,direction,id,fd,extended,"
+            "brs,len,hex,note,tx_owner,esi\r\n"
+            "77,123,123,-1,\"CAN0\",77,0,\"CAN0\",\"RX\",\"0x321\",1,1,1,2,\"01 02\",\"can\",0,1\r\n"
+            "78,124,124,-1,\"COM7\",78,0,\"COM7\",\"RX\",\"\",,,,3,\"00 42 FF\",\"serial\",0,\r\n";
+        check(written && csvHub.loadReplay(path, &why) && csvHub.exportCsv(csvPath, &why) &&
+                  exported.open(QIODevice::ReadOnly) && exported.readAll() == expected,
+              "mixed CSV exact bytes: serial blank CAN-only fields, CAN flags numeric");
+    }
     const auto legacy = temp.filePath("schema1.rdl");
     {
         QFile f(legacy);

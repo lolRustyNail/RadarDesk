@@ -12,6 +12,8 @@ class QProgressBar;
 class QFrame;
 class QScrollArea;
 class QEvent;
+class QShowEvent;
+class QResizeEvent;
 
 namespace rd {
 enum class DemoGuideStatus { Pending, Running, Pass, Fail };
@@ -49,6 +51,8 @@ class DemoStoryPanel final : public QWidget {
 
   protected:
     void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
   private:
     struct StepControls {
@@ -69,10 +73,15 @@ class DemoStoryPanel final : public QWidget {
     QProgressBar *m_progress = nullptr;
     QPushButton *m_folder = nullptr;
     QScrollArea *m_scroll = nullptr;
-    QString m_nextActionKey;
+    QString m_nextActionKey, m_pendingFollowKey;
+    quint64 m_followGeneration = 0;
+    bool m_followQueued = false;
     bool m_refreshingTheme = false;
     void updateProgress();
     void guideNextAction();
+    void queueFollow();
+    void finishFollow(quint64 generation);
+    void cancelFollow();
     void render(StepControls &);
     void request(const QString &key);
 };
