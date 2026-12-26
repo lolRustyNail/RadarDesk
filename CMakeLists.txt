@@ -89,6 +89,20 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    set(_rd_gui_test_env "QT_QPA_PLATFORM=offscreen")
+    # The Qt offscreen plugin on Windows uses FreeType's directory font
+    # database, not the native Windows font database. Official Qt kits no
+    # longer bundle fonts. Supply existing system fonts to headless tests,
+    # never copy/install fonts or alter the application runtime environment.
+    # Respect an explicit QT_QPA_FONTDIR present at CMake configure time.
+    if(WIN32 AND CMAKE_HOST_WIN32 AND "$ENV{QT_QPA_FONTDIR}" STREQUAL ""
+       AND NOT "$ENV{WINDIR}" STREQUAL "")
+        file(TO_CMAKE_PATH "$ENV{WINDIR}/Fonts" _rd_windows_test_fonts)
+        if(IS_DIRECTORY "${_rd_windows_test_fonts}")
+            list(APPEND _rd_gui_test_env "QT_QPA_FONTDIR=${_rd_windows_test_fonts}")
+        endif()
+    endif()
+
     foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive external_can capture_contract)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_core)
@@ -102,14 +116,21 @@ if(BUILD_TESTING)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_ui)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
-        set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+        set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+
+    # Re-run the exact acceptance panel workflow at a fractional device scale.
+    # Keep the default test at the host's normal DPI too.
+    add_test(NAME demo_story_panel_hidpi_tests COMMAND demo_story_panel_tests)
+    set_tests_properties(demo_story_panel_hidpi_tests PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
 
     foreach(test IN ITEMS zlg_adapter can_rx_controller can_device_panel)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_can_rx)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
-        set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 40)
+        set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 40)
     endforeach()
     if(TARGET radardesk_serial AND UNIX AND NOT APPLE)
         add_executable(serial_tests tests/serial_test.cpp)
@@ -123,7 +144,7 @@ if(BUILD_TESTING)
     add_test(NAME settings_gui_smoke COMMAND RadarDesk --settings-smoke --window-size 1366x768)
     add_test(NAME bookmark_gui_smoke COMMAND RadarDesk --bookmark-smoke --window-size 1366x768)
     add_test(NAME can_device_gui_smoke COMMAND RadarDesk --can-device-smoke --window-size 1366x768)
-    set_tests_properties(gui_smoke acceptance_gui_smoke settings_gui_smoke bookmark_gui_smoke can_device_gui_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    set_tests_properties(gui_smoke acceptance_gui_smoke settings_gui_smoke bookmark_gui_smoke can_device_gui_smoke PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
 endif()
 # Opt-in sustained native workload. Never runs by default or on physical CAN.
 option(RADARDESK_BUILD_STRESS_TEST "Build opt-in synthetic native GUI stress test" OFF)

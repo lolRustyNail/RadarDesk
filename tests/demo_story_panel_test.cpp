@@ -2,10 +2,14 @@
 #include "ui/demo_story_panel.h"
 #include "ui/theme.h"
 #include <QFileInfo>
+#include <QByteArray>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>
-#include <QDebug>
+#include <QFontInfo>
+#include <QRawFont>
+#include <QScreen>
+#include <cstdio>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
@@ -44,7 +48,8 @@ bool insidePanel(QWidget *widget,QWidget *panel){
         ++checks;                                                                                            \
         if (!(x)) {                                                                                          \
             ++failures;                                                                                      \
-            qCritical().noquote() << "FAIL" << __LINE__ << #x;                                               \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x);                                       \
+            std::fflush(stderr);                                                                             \
         }                                                                                                    \
     } while (false)
 } // namespace
@@ -55,6 +60,11 @@ int main(int argc, char **argv) {
     panel.resize(288, 680);
     panel.show();
     app.processEvents();
+    const QByteArray platform = app.platformName().toUtf8();
+    std::fprintf(stderr, "demo story panel: Qt %s QPA %s DPR %.3f logical DPI %.2f\n",
+                 qVersion(), platform.constData(), double(panel.devicePixelRatioF()),
+                 panel.screen() ? double(panel.screen()->logicalDotsPerInch()) : 0.0);
+    std::fflush(stderr);
     const auto action = [&](const QString &key) {
         return panel.findChild<QPushButton *>("storyAction_" + key);
     };
@@ -65,7 +75,18 @@ int main(int argc, char **argv) {
     auto *progress = panel.findChild<QProgressBar *>("storyProgress");
     auto *progressText = panel.findChild<QLabel *>("storyProgressText");
     auto *scroll = panel.findChild<QScrollArea *>("storyScroll");
+    // The Windows offscreen plugin can start with no real fonts and render
+    // fallback boxes. QRawFont alone may still look valid in that state;
+    // require a genuinely resolved family as well as a usable Latin glyph.
+    const QString fontFamily = QFontInfo(app.font()).family();
+    const QRawFont font = QRawFont::fromFont(app.font());
+    std::fprintf(stderr, "resolved UI font: %s\n", fontFamily.toUtf8().constData());
+    std::fflush(stderr);
+    CHECK(!fontFamily.isEmpty() && font.isValid() && font.supportsCharacter(QChar('A')));
+    if (qEnvironmentVariableIntValue("RADARDESK_EXPECT_HIDPI") == 1)
+        CHECK(panel.devicePixelRatioF() > 1.0);
     CHECK(progress && progressText && scroll);
+    if (!progress || !progressText || !scroll) return 1;
     CHECK(panel.minimumWidth() == 250 && scroll->horizontalScrollBar()->maximum() == 0);
     panel.resize(250, 650);
     app.processEvents();
@@ -219,8 +240,20 @@ int main(int argc, char **argv) {
     CHECK(scroll->verticalScrollBar()->maximum() > 0 && scroll->horizontalScrollBar()->maximum() == 0);
     CHECK(action("start")->isVisible() && action("stop")->isVisible());
     CHECK(insidePanel(action("stop"),&panel)&&insidePanel(action("start"),&panel));
+    // QWidget dimensions are logical pixels; a grabbed QPixmap stores device
+    // pixels. A 268x680 logical widget at 125% produces a 335x850 raster.
+    // Verify both the requested layout size and the actual screenshot density,
+    // allowing at most a single device pixel for fractional-scale rounding.
+    CHECK(panel.size() == QSize(268, 680));
     const auto shot = panel.grab();
-    CHECK(!shot.isNull() && shot.width() == 268 && shot.height() == 680);
+    CHECK(!shot.isNull() && shot.devicePixelRatio() > 0.0);
+    const qreal dpr = shot.devicePixelRatio();
+    CHECK(qAbs(dpr - panel.devicePixelRatioF()) < 0.001);
+    CHECK(qAbs(shot.width() - panel.width() * dpr) <= 1.0 &&
+          qAbs(shot.height() - panel.height() * dpr) <= 1.0);
+    std::fprintf(stderr, "screenshot: logical %dx%d raster %dx%d DPR %.3f\n",
+                 panel.width(), panel.height(), shot.width(), shot.height(), double(dpr));
+    std::fflush(stderr);
     if (argc > 1)
         CHECK(shot.save(QString::fromLocal8Bit(argv[1])));
     const auto lightStyle = panel.styleSheet();
@@ -244,6 +277,7 @@ int main(int argc, char **argv) {
     CHECK(requested.last() == "stop" && badge("stop")->text() == QStringLiteral("待验证"));
     panel.setStepState({"stop", DemoGuideStatus::Pass, QStringLiteral("锁定经父流程确认"), false});
     CHECK(progressText->text().contains(QStringLiteral("已确认锁定")));
-    qInfo() << "demo story panel checks" << checks << "failures" << failures;
+    std::fprintf(stderr, "demo story panel checks %d failures %d\n", checks, failures);
+    std::fflush(stderr);
     return failures ? 1 : 0;
 }
