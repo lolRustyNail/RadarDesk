@@ -12,6 +12,8 @@
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QJsonArray>
+#include <limits>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTemporaryDir>
@@ -84,5 +86,59 @@ int main(int argc,char **argv){
     auto fits=[&panel](QWidget *w){const QPoint p=w->mapTo(&panel,QPoint(0,0));return w->isVisible()&&p.x()>=0&&p.y()>=0&&p.x()+w->width()<=panel.width()&&p.y()+w->height()<=panel.height();};
     check(panel.height()<=610&&panel.width()<=430&&fits(start)&&fits(stop)&&fits(arm)&&fits(disarm),"large-font compact 610-height pane keeps connection and arm/stop controls visible");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);check(panel.grab().save(dir+"/can_passive_compact_dark.png"),"actual compact dark panel image");}
+    // Managed profile churn is intentionally offline. The index is an
+    // endpoint, not a stable profile identity: remove/readd or replace must
+    // reset drafts even when the same numeric index is reused.
+    panel.setWorkspaceDevice(-1);
+    const auto defaults=panel.workspaceConfig();
+    check(panel.workspaceDeviceIndex()==-1&&!index->isEnabled()&&!start->isEnabled()&&!arm->isEnabled(),
+          "managed empty CAN workspace cannot connect or arm");
+    auto channels=defaults.value("channels").toArray();
+    auto channel0=channels[0].toObject(),channel1=channels[1].toObject();
+    channel0["arbitrationBps"]=250000;channel0["dataBps"]=4000000;channel0["nonIso"]=true;
+    channel1["enabled"]=true;channel1["arbitrationBps"]=125000;channel1["dataBps"]=1000000;
+    const QJsonArray configured{channel0,channel1};
+    const QJsonObject requested{{"schema",1},{"channels",configured},{"mode",1},{"armed",true},
+                                {"sdkPath","not-a-restorable-path"},{"termination",2}};
+    QString configError;
+    bool churn=true;
+    for(int n=0;n<100;++n){
+        const int selected=n%32;
+        panel.setWorkspaceDevice(selected);
+        churn &= panel.workspaceConfig()==defaults && panel.workspaceDeviceIndex()==selected &&
+                 index->value()==selected&&!index->isEnabled()&&!panel.isBusy()&&!hub.externalCanActive();
+        churn &= panel.applyWorkspaceConfig(requested,&configError)&&
+                 panel.workspaceConfig().value("channels").toArray()==configured&&
+                 !panel.workspaceConfig().contains("mode")&&!panel.workspaceConfig().contains("armed")&&
+                 !panel.workspaceConfig().contains("sdkPath")&&
+                 mode->currentData().toInt()==0&&t0->currentData().toInt()==0;
+        const auto generation=panel.sessionGeneration();
+        panel.setWorkspaceDevice(selected);
+        churn &= panel.sessionGeneration()==generation&&panel.workspaceConfig().value("channels").toArray()==configured;
+        // Even a programmatic edit of the disabled spin must not bypass it.
+        index->setValue((selected+1)%32);
+        churn &= index->value()==selected&&!panel.physicalTxArmed()&&!hub.externalCanActive();
+        mode->setCurrentIndex(mode->findData(1));t0->setCurrentIndex(t0->findData(2));
+        panel.setWorkspaceDevice(-1);
+        churn &= panel.workspaceConfig()==defaults&&mode->currentData().toInt()==0&&
+                 t0->currentData().toInt()==0&&!start->isEnabled()&&!arm->isEnabled();
+        // New profile with the same numerical endpoint never inherits it.
+        panel.setWorkspaceDevice(selected);
+        churn &= panel.workspaceConfig()==defaults&&!panel.isBusy()&&!hub.externalCanActive();
+        panel.setWorkspaceDevice(-1);
+    }
+    check(churn,"100 offline CAN remove/readd cycles preserve safe defaults; same index no stale settings or authorization");
+    panel.setWorkspaceDevice(3);
+    check(panel.applyWorkspaceConfig(requested,&configError),"CAN safe configuration applies to added profile");
+    auto bad=requested;auto invalid=channel0;invalid["arbitrationBps"]=333333;bad["channels"]=QJsonArray{invalid,channel1};
+    const auto good=panel.workspaceConfig();
+    check(!panel.applyWorkspaceConfig(bad,&configError)&&panel.workspaceConfig()==good,"invalid CAN rate atomic reject");
+    bad["channels"]=QJsonArray{channel0,channel0};
+    check(!panel.applyWorkspaceConfig(bad,&configError)&&panel.workspaceConfig()==good,"duplicate CAN channel atomic reject");
+    invalid=channel0;invalid["dataBps"]=std::numeric_limits<double>::infinity();bad["channels"]=QJsonArray{invalid,channel1};
+    check(!panel.applyWorkspaceConfig(bad,&configError)&&panel.workspaceConfig()==good,"nonfinite CAN rate atomic reject");
+    panel.setWorkspaceDevice(4);
+    check(panel.workspaceConfig()==defaults&&!panel.isBusy()&&!panel.physicalTxArmed(),
+          "direct offline CAN index change resets previous device draft");
     return failures?1:0;
 }

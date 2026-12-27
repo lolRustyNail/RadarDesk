@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "ui/device_workspace_widgets.h"
+#include "ui/free_workspace_canvas.h"
+#include "ui/elided_label.h"
 #include "ui/trace_terminal.h"
 #include "ui/tx_panel.h"
 #include "ui/signal_scope.h"
@@ -105,7 +108,12 @@ void MainWindow::buildActivityRail() {
         views->addAction(a);
         activityViews_.append(a);
         connect(a, &QAction::triggered, this, [this, i] {
-            setPrimaryView(ViewKeys.at(i));
+            if (deviceFirst_) {
+                switch (i) {
+                case 0: showTrace(); break; case 1: showTx(); break; case 2: showScope(); break;
+                case 3: showDbcBrowser(); break; case 4: showStats(); break; case 5: showSessions(); break;
+                }
+            } else setPrimaryView(ViewKeys.at(i));
             syncActivityRail();
         });
         railButton(activityRail_, a);
@@ -155,6 +163,12 @@ void MainWindow::buildActivityRail() {
                 }
                 syncActivityRail();
             });
+    if(deviceFirst_){
+        // Keep every shortcut from the compact navigation toolbar live even
+        // when the classic engineering workspace chooses to hide its chrome.
+        for(auto *a:activityRail_->actions())if(!a->isSeparator()&&!a->shortcut().isEmpty())addAction(a);
+        activityRail_->setVisible(classicRailVisible_);
+    }
     syncActivityRail();
 }
 void MainWindow::ensureActivityRail() {
@@ -162,13 +176,32 @@ void MainWindow::ensureActivityRail() {
         return;
     if (toolBarArea(activityRail_) != Qt::LeftToolBarArea)
         addToolBar(Qt::LeftToolBarArea, activityRail_);
-    activityRail_->show();
+    activityRail_->setVisible(!deviceFirst_||classicRailVisible_);
+    if(deviceFirst_&&classicRailAction_){QSignalBlocker block(classicRailAction_);classicRailAction_->setChecked(classicRailVisible_);}
+    if(deviceFirst_){
+        // Restore old QMainWindow project states without accidentally hiding
+        // the new common safety strip or the new functional category strip.
+        if(auto *ribbon=findChild<QToolBar*>("workspaceRibbonToolbar"))ribbon->show();
+        if(auto *common=findChild<QToolBar*>("mainToolbar")) common->show();
+    }
     syncActivityRail();
 }
 void MainWindow::syncActivityRail() {
     if (!activityRail_)
         return;
-    const int index = ViewKeys.indexOf(currentPrimaryView());
+    QString key=currentPrimaryView();
+    if(deviceFirst_)if(const auto p=registry_.view(key)){
+        switch(p->kind){
+        case ViewKind::Trace:key="trace";break;
+        case ViewKind::Tx:key="tx";break;
+        case ViewKind::Scope:key="scope";break;
+        case ViewKind::Dbc:key="dbc";break;
+        case ViewKind::Statistics:key="stats";break;
+        case ViewKind::Sessions:key="sessions";break;
+        default:break;
+        }
+    }
+    const int index = ViewKeys.indexOf(key);
     for (int i = 0; i < activityViews_.size(); ++i) {
         QSignalBlocker b(activityViews_.at(i));
         activityViews_.at(i)->setChecked(i == index);
@@ -179,7 +212,8 @@ void MainWindow::syncActivityRail() {
     }
     if (activityInspector_) {
         bool open = false;
-        for (auto *d : {propertyDock_, healthDock_, watchDock_, triggerDock_, serialDock_, canDeviceDock_})
+        if(deviceFirst_)open=workspaceKindVisible(ViewKind::Inspector);
+        else for (auto *d : {propertyDock_, healthDock_, watchDock_, triggerDock_, serialDock_, canDeviceDock_})
             open |= d && d->isVisible();
         QSignalBlocker b(activityInspector_);
         activityInspector_->setChecked(open);
@@ -202,6 +236,12 @@ void MainWindow::toggleExplorer() {
 void MainWindow::toggleInspectorSidebar() {
     if (!propertyDock_)
         return;
+    if(deviceFirst_){
+        if(workspaceKindVisible(ViewKind::Inspector)){
+            for(const auto &v:registry_.views())if(v.kind==ViewKind::Inspector){hideWorkspaceView(v.id);break;}
+        }else ensureWorkspaceView(ViewKind::Inspector);
+        syncActivityRail();return;
+    }
     bool open = false;
     for (auto *d : {propertyDock_, healthDock_, watchDock_, triggerDock_, serialDock_, canDeviceDock_})
         open |= d && d->isVisible();
@@ -245,20 +285,24 @@ void MainWindow::updateWorkspaceHeader() {
     const auto view = currentPrimaryView();
     const int index = ViewKeys.indexOf(view);
     const auto project = acceptanceOnly_          ? QStringLiteral("合成验收")
-                         : projectPath_.isEmpty() ? QStringLiteral("RadarBench")
+                         : projectPath_.isEmpty() ? (deviceFirst_ ? QStringLiteral("未命名工程") : QStringLiteral("RadarBench"))
                                                   : QFileInfo(projectPath_).completeBaseName();
-    const QString text =
-        project + QStringLiteral("  /  ") + (index >= 0 ? ViewNames.at(index) : QStringLiteral("工作台"));
-    if (workspaceHeader_->text() != text) {
-        workspaceHeader_->setText(text);
-        workspaceHeader_->setToolTip(text);
-    }
+    const auto profile=deviceFirst_?registry_.view(view):std::optional<ViewProfile>();
+    const QString text = project + QStringLiteral("  /  ") +
+        (profile ? profile->title : index >= 0 ? ViewNames.at(index) : QStringLiteral("工作台"));
+    if(auto *elided=dynamic_cast<ElidedLabel*>(workspaceHeader_))elided->setFullText(text);
+    else if(workspaceHeader_->text()!=text){workspaceHeader_->setText(text);workspaceHeader_->setToolTip(text);}
 }
 void MainWindow::refreshAppearance() {
     if (refreshingAppearance_)
         return;
     refreshingAppearance_ = true;
-    if (tabs_)
+    if (deviceFirst_) {
+        if (welcome_) welcome_->refreshTheme();
+        if (freeCanvas_) freeCanvas_->refreshTheme();
+        updateDeviceToolbarDensity();
+        for (const auto &m : workspaceViews_) { if (m.pane) m.pane->refreshTheme(); if (m.trace) m.trace->refreshTheme(); }
+    } else if (tabs_)
         for (int i = 0; i < qMin(int(ViewIcons.size()), tabs_->count()); ++i)
             tabs_->setTabIcon(i, theme::icon(ViewIcons.at(i)));
     if (trace_)
@@ -290,7 +334,7 @@ void MainWindow::refreshAppearance() {
     if (startAction_) {
         const bool active = startAction_->text() == QStringLiteral("停止采集");
         startAction_->setIcon(
-            theme::icon(active ? "stop" : "play", active ? theme::Tone::Danger : theme::Tone::Success));
+            theme::icon(active ? "stop" : deviceFirst_ ? "connect" : "play", active ? theme::Tone::Danger : theme::Tone::Success));
     }
     if (armAction_)
         armAction_->setIcon(theme::icon(hub_->txArmed() ? "unlock" : "lock",

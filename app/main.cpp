@@ -2,7 +2,15 @@
 #include <QAction>
 #include <QCheckBox>
 #include "app/mainwindow.h"
+#include "app/workspace_regression.h"
+#include "app/free_workspace_regression.h"
+#include "app/workspace_ui_audit.h"
+#include "app/terminal_highlight_regression.h"
+#include "app/compact_workspace_regression.h"
 #include "drivers/can_device_panel.h"
+#ifdef RADARDESK_HAVE_SERIALPORT
+#include "drivers/serial_panel.h"
+#endif
 #include "drivers/can_rx_backend.h"
 #include "ui/theme.h"
 #include "ui/channel_stats.h"
@@ -62,6 +70,10 @@
 #include <QTabBar>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QDir>
+#include "ui/device_workspace_widgets.h"
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
@@ -113,10 +125,22 @@ int main(int argc, char **argv) {
                                        "Explicit local synthetic long trace: test cancellation, strict open, rapid seek, screenshots.",
                                        "jsonl");
     parser.addOption(replayFileSmoke);
+    QCommandLineOption workspaceSmoke("workspace-smoke", "Test clean device-first workspace, offline bindings and project restore; no hardware.");
+    parser.addOption(workspaceSmoke);
+    QCommandLineOption workspaceLifecycle("workspace-lifecycle", "Run extended native offline device/control/project/layout and lifecycle regression.");
+    parser.addOption(workspaceLifecycle);
+    QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
+    parser.addOption(freeWorkspaceRegression);
+    QCommandLineOption uiAudit("ui-audit", "Run actual native UI accessibility, compact toolbar and free-canvas viewport audit; no hardware.");
+    parser.addOption(uiAudit);
+    QCommandLineOption highlightAudit("terminal-highlight-audit", "Run native terminal rule editing, replay and project validation; no hardware.");
+    parser.addOption(highlightAudit);
+    QCommandLineOption compactAudit("compact-workspace-audit", "Run actual per-control compact title, movement, docking, persistence and lifecycle checks; no hardware.");
+    parser.addOption(compactAudit);
     parser.process(app);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
-                          parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke);
+                          parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) || parser.isSet(workspaceSmoke) || parser.isSet(workspaceLifecycle) || parser.isSet(freeWorkspaceRegression) || parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit);
     app.setProperty("radarTestMode", testMode);
     QSettings uiPreferences;
     const QString requested = parser.isSet(appearance) ? parser.value(appearance).trimmed().toLower()
@@ -156,7 +180,7 @@ int main(int argc, char **argv) {
         }
         acceptanceBase = automaticFolder->path();
     }
-    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke));
+    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke), testMode && !parser.isSet(workspaceSmoke) && !parser.isSet(workspaceLifecycle) && !parser.isSet(freeWorkspaceRegression) && !parser.isSet(uiAudit) && !parser.isSet(highlightAudit) && !parser.isSet(compactAudit));
     if (parser.isSet(windowSize)) {
         const auto m = QRegularExpression("^(\\d+)x(\\d+)$", QRegularExpression::CaseInsensitiveOption)
                            .match(parser.value(windowSize));
@@ -164,6 +188,167 @@ int main(int argc, char **argv) {
             w.resize(qBound(1080, m.captured(1).toInt(), 3840), qBound(610, m.captured(2).toInt(), 2160));
     }
     w.show();
+    if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
+    if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
+    if(parser.isSet(compactAudit))return rd::runCompactWorkspaceRegression(w,parser.value(captures));
+    if(parser.isSet(freeWorkspaceRegression))return rd::runFreeWorkspaceRegression(w,parser.value(captures));
+    if(parser.isSet(workspaceLifecycle)){
+        w.setWorkspaceFreeLayout(false);
+        const auto dir=parser.value(captures);
+        QTimer::singleShot(260,&w,[&w,&app,dir]{app.exit(rd::runWorkspaceRegression(w,dir));});
+        return app.exec();
+    }
+    if (parser.isSet(workspaceSmoke)) {
+        w.setWorkspaceFreeLayout(false);
+        const QString shots=parser.value(captures);
+        QTimer::singleShot(260,&w,[&w,&app,shots]{
+            bool ok=true;int checks=0;
+            auto check=[&](bool result,const QString &label){++checks;ok &= result;
+                qInfo().noquote()<<(result?"PASS":"FAIL")<<label;};
+            auto settle=[](int ms=100){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+            auto shot=[&](const QString &name){
+                settle(180);if(shots.isEmpty())return;
+                if(w.statusBar())w.statusBar()->clearMessage();
+                QApplication::processEvents();
+                QDir().mkpath(shots);
+                check(w.grab().save(QDir(shots).filePath(name+".png")),QStringLiteral("capture ")+name);
+            };
+            auto *tabs=w.findChild<QTabWidget*>("primaryTabs");
+            auto *tree=w.findChild<QTreeWidget*>("projectTree");
+            auto *welcome=w.findChild<rd::WorkspaceWelcome*>();
+            QString error,can,serial,eth;
+            check(w.deviceWorkspaceMode()&&!w.hub()->mockAllowed()&&w.workspaceRegistry().devices().isEmpty()&&w.workspaceRegistry().views().isEmpty(),"clean normal workspace, zero configured devices and widgets");
+            check(tabs&&tabs->count()==0&&welcome&&welcome->isVisible(),"native welcome visible and no default views");
+            w.hub()->startMock();w.hub()->seedDemo();settle();
+            check(!w.hub()->isMockRunning()&&w.hub()->snapshot().isEmpty()&&!w.hub()->txArmed(),"normal Mock ingress disabled");
+            check(w.txPanel()->config().value("jobs").toArray().isEmpty()&&!w.txPanel()->databaseForChannel("CAN0"),"no synthetic TX drafts or DBC");
+            shot("01-empty");
+            bool dialogConfirmed=false;
+            if(auto *action=w.findChild<QAction*>("workspaceAddDevice")){
+                QTimer::singleShot(50,&w,[&]{
+                    if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                        auto *button=dialog->findChild<QPushButton*>("confirmAddDevice");
+                        dialogConfirmed=button!=nullptr;if(button)button->click();else dialog->reject();
+                    }
+                });
+                action->trigger();
+            }
+            check(dialogConfirmed&&w.workspaceRegistry().devices().size()==1,"actual add-device dialog adds disconnected CAN profile");
+            if(!w.workspaceRegistry().devices().isEmpty())can=w.workspaceRegistry().devices().first().id;
+            auto *canSettings=w.findChild<rd::drivers::CanDevicePanel*>();
+            check(canSettings&&!can.isEmpty()&&!canSettings->isBusy(),"device configuration open with hardware still disconnected");
+            const QJsonObject requestedCan{{"schema",1},{"channels",QJsonArray{
+                QJsonObject{{"index",0},{"enabled",true},{"arbitrationBps",250000},{"dataBps",2000000},{"nonIso",false}},
+                QJsonObject{{"index",1},{"enabled",true},{"arbitrationBps",500000},{"dataBps",2000000},{"nonIso",true}}}}};
+            check(canSettings&&canSettings->applyWorkspaceConfig(requestedCan,&error),"apply safe CAN bitrates offline");
+            shot("02a-device-config");
+            if(auto *dock=w.findChild<QDockWidget*>("canDeviceDock"))dock->hide();
+            check(w.addWorkspaceDevice(rd::DeviceKind::Serial,"调试串口", "COM3",0,&serial,&error),"add disconnected serial profile");
+            check(w.addWorkspaceDevice(rd::DeviceKind::EthernetPlanned,"Ethernet",{},0,&eth,&error),"add planned Ethernet placeholder");
+            check(w.workspaceRegistry().endpoints().size()==3&&!w.hub()->externalCanActive(),"only ZLG two CAN and serial one endpoint; Ethernet no adapter");
+            check(tree&&tree->topLevelItemCount()==1,"device/project tree exists");
+            shot("02-device-profiles");
+            bool viewDialog=false;
+            if(auto *action=w.findChild<QAction*>("workspaceAddView")){
+                QTimer::singleShot(50,&w,[&]{
+                    if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                        auto *button=dialog->findChild<QPushButton*>("confirmAddView");
+                        viewDialog=button!=nullptr;if(button)button->click();else dialog->reject();
+                    }
+                });
+                action->trigger();
+            }
+            check(viewDialog&&w.workspaceRegistry().view("trace").has_value(),"actual add-widget dialog creates an unbound Trace");
+            shot("02b-unbound-trace");
+#ifdef RADARDESK_HAVE_SERIALPORT
+            auto *serialSettings=w.findChild<rd::drivers::SerialPanel*>();
+            const QJsonObject requestedSerial{{"schema",1},{"baud",57600},{"dataBits",7},{"parity","E"},{"stopBits",2}};
+            check(serialSettings&&serialSettings->applyWorkspaceConfig("SERIAL:COM3",requestedSerial,&error),"apply safe UART draft offline");
+#endif
+            check(w.addWorkspaceView(rd::ViewKind::Console,"consoleDock",{},nullptr,&error),"add CLI independently");
+            check(w.addWorkspaceView(rd::ViewKind::Log,"logDock",{},nullptr,&error),"add RX-only Log independently");
+            check(w.addWorkspaceView(rd::ViewKind::Uart,"uartDock",{},nullptr,&error),"add UART independently");
+            check(w.addWorkspaceView(rd::ViewKind::Tx,"tx",{},nullptr,&error),"add TX independently");
+            check(w.addWorkspaceView(rd::ViewKind::Trace,"trace2",QStringLiteral("第二个 Trace"),nullptr,&error),"second Trace independently");
+            check(w.workspaceRegistry().view("consoleDock")->binding.isEmpty()&&w.workspaceRegistry().view("logDock")->binding.isEmpty(),"new widgets never bind by default");
+            check(w.bindWorkspaceView("trace",can+"/can0",&error)&&w.bindWorkspaceView("consoleDock",can+"/can0",&error)&&w.bindWorkspaceView("logDock",can+"/can0",&error)&&w.bindWorkspaceView("tx",can+"/can1",&error)&&w.bindWorkspaceView("uartDock",serial+"/uart",&error),"same CAN0 simultaneously and independent source bindings");
+            check(!w.bindWorkspaceView("trace2",serial+"/uart",&error)&&w.workspaceRegistry().view("trace2")->binding.isEmpty(),"incompatible source rejected atomically");
+            w.showWorkspaceView("trace");
+            // Keep separate terminals visible; remove unneeded visual clutter only by actual close controls.
+            check(w.findChild<rd::SourcePane*>("workspacePane_consoleDock")&&w.findChild<rd::SourcePane*>("workspacePane_logDock")&&w.findChild<rd::SourcePane*>("workspacePane_uartDock"),"independent native source panes");
+            check(!w.hub()->isMockRunning()&&!w.hub()->externalCanActive()&&!w.hub()->txArmed()&&w.hub()->snapshot().isEmpty(),"offline bindings no fake traffic or TX");
+            shot("03-bound-debug-widgets");
+            w.showWorkspaceView("tx");
+            auto *focus=w.findChild<QAction*>("workspaceFocusAction");
+            auto *logDock=w.findChild<QDockWidget*>("logDock");
+            if(focus)focus->trigger();
+            settle();
+            check(focus&&logDock&&logDock->isHidden()&&w.workspaceRegistry().view("logDock")->binding==can+"/can0","focus hides dock without dissolving independent binding");
+            shot("04-tx-bound-offline-focus");
+            if(focus)focus->trigger();
+            settle();
+            check(logDock&&!logDock->isHidden(),"focus restore preserves dock");
+            w.moveWorkspaceViewToDock("trace2");settle();
+            check(w.findChild<QDockWidget*>("workspacePrimary_trace2")!=nullptr,"independent main control can move to native dock");
+            QTemporaryDir temp;
+            const auto path=temp.filePath("workspace.rdp");
+            check(temp.isValid()&&w.saveProject(path,&error),"save v5 project");
+            QFile f(path);check(f.open(QIODevice::ReadOnly),"read saved project");
+            const auto saved=QJsonDocument::fromJson(f.readAll()).object();f.close();
+            check(saved.value("version").toInt()==5&&saved.value("deviceWorkspace").isObject()&&!saved.value("physicalCanAutoConnect").toBool()&&!saved.value("txAuthorizationPersisted").toBool(),"v5 only configuration persisted");
+            check(saved.value("deviceSettings").toObject().value(can).toObject()==requestedCan,"CAN parameters saved without runtime state");
+#ifdef RADARDESK_HAVE_SERIALPORT
+            check(saved.value("deviceSettings").toObject().value(serial).toObject()==requestedSerial,"UART settings saved without TX permission");
+#endif
+            check(w.removeWorkspaceDevice(can,&error)&&w.workspaceRegistry().view("trace")->binding.isEmpty()&&w.workspaceRegistry().view("logDock")->binding.isEmpty()&&!w.workspaceRegistry().view("uartDock")->binding.isEmpty(),"removing device clears only its dependent widgets");
+            QString newCan;check(w.addWorkspaceDevice(rd::DeviceKind::Zlg200U,"替换 200U",{},0,&newCan,&error)&&newCan!=can&&w.workspaceRegistry().view("trace")->binding.isEmpty(),"replacement never inherits old bindings");
+            const bool restored=w.openProject(path,&error);check(restored,"restore project: "+error);
+            check(w.workspaceRegistry().devices().size()==3&&w.workspaceRegistry().views().size()==6&&w.workspaceRegistry().view("consoleDock")->binding==can+"/can0"&&w.workspaceRegistry().view("trace2")->binding.isEmpty(),"restored exact configured endpoint identities");
+            settle();
+            check(!w.hub()->isMockRunning()&&!w.hub()->txArmed()&&!w.hub()->externalCanActive()&&w.hub()->snapshot().isEmpty(),"restored project remains offline and locked");
+            check(canSettings&&canSettings->workspaceConfig()==requestedCan,"safe CAN parameters restored; no connection");
+#ifdef RADARDESK_HAVE_SERIALPORT
+            check(serialSettings&&serialSettings->workspaceConfig("SERIAL:COM3")==requestedSerial,"UART settings restored to exact source");
+#endif
+            check(w.findChild<QDockWidget*>("workspacePrimary_trace2")!=nullptr,"dock presentation restored");
+            auto bad=saved;auto reg=bad["deviceWorkspace"].toObject();auto nodes=reg["views"].toArray();
+            for(const auto &node:nodes)if(node.toObject()["kind"].toString()=="tx"){
+                auto duplicate=node.toObject();duplicate["id"]="anotherTx";nodes.append(duplicate);break;
+            }
+            reg["views"]=nodes;bad["deviceWorkspace"]=reg;
+            const auto badPath=temp.filePath("invalid.rdp");QFile badFile(badPath);bool invalidWrote=badFile.open(QIODevice::WriteOnly);
+            if(invalidWrote){badFile.write(QJsonDocument(bad).toJson());badFile.close();}
+            check(invalidWrote&&!w.openProject(badPath,&error)&&w.workspaceRegistry().views().size()==6,"duplicate singleton project rejected without replacing active registry");
+            check(w.removeWorkspaceView("consoleDock")&&w.addWorkspaceView(rd::ViewKind::Console,"consoleDock",{},nullptr,&error)&&w.workspaceRegistry().view("consoleDock")->binding.isEmpty(),"remove/re-add fixed console lifecycle does not retain binding");
+            // A separate explicit synthetic fixture is written; the normal
+            // workspace never activates its Mock producer.
+            const auto replay=temp.filePath("isolated-fixture.jsonl");
+            rd::EventHub fixture;
+            bool fixtureOk=fixture.startRecording(replay,&error);
+            if(fixtureOk){
+                rd::RawEvent event;event.channel="CAN1";event.can.id=0x123;event.can.data=QByteArray::fromHex("0123");event.data=event.can.data;
+                fixture.injectMock(event);settle(80);fixture.stopRecording();
+            }
+            const bool replayOpened=fixtureOk&&w.openReplayAt(replay,&error);check(replayOpened,"explicit normal-workspace replay opens a recorded synthetic fixture: "+error);
+            check(w.bindWorkspaceView("trace","replay:CAN1",&error)&&w.workspaceRegistry().view("trace")->binding==can+"/can0"&&!w.hub()->txArmed(),"recorded-channel selection transient; persisted physical binding unchanged and TX locked");
+            check(!w.bindWorkspaceView("tx","replay:CAN1",&error),"TX cannot bind a replay source");
+            w.hub()->leaveReplay();settle();
+            check(!w.hub()->replayMode()&&w.workspaceRegistry().view("trace")->binding==can+"/can0"&&!w.hub()->txArmed()&&!w.hub()->isMockRunning(),"return from replay keeps physical configuration offline and locked");
+
+            // Legacy v4 migration: view settings exist, but old synthetic aliases are never interpreted as physical.
+            QJsonObject legacy{{"version",4},{"primaryView","trace"}};
+            const auto legacyPath=temp.filePath("legacy.rdp");QFile old(legacyPath);
+            bool wrote=old.open(QIODevice::WriteOnly);if(wrote){old.write(QJsonDocument(legacy).toJson());old.close();}
+            error.clear();const bool legacyOpened=wrote&&w.openProject(legacyPath,&error);check(legacyOpened,"legacy project opens through explicit migration: "+error);
+            bool allUnbound=true;for(const auto &v:w.workspaceRegistry().views())allUnbound&=v.binding.isEmpty();
+            check(w.workspaceRegistry().devices().isEmpty()&&allUnbound&&!w.hub()->isMockRunning()&&!w.hub()->txArmed(),"legacy aliases do not manufacture physical sources or arm TX");
+            rd::MainWindow demo(nullptr,true);demo.resize(1366,768);demo.show();settle();
+            check(!demo.deviceWorkspaceMode()&&demo.hub()->mockAllowed()&&!w.hub()->mockAllowed()&&w.workspaceRegistry().devices().isEmpty(),"explicit separate synthetic acceptance remains independent");
+            if(!shots.isEmpty())check(demo.grab().save(QDir(shots).filePath("05-isolated-acceptance.png")),"capture isolated acceptance");
+            demo.close();qInfo().noquote()<<"DEVICE WORKSPACE checks"<<checks<<(ok?"ALL PASS":"FAILED");app.exit(ok?0:1);
+        });
+        return app.exec();
+    }
     if (parser.isSet(replayFileSmoke)) {
         const auto path = parser.value(replayFileSmoke);
         const auto shots = parser.value(captures);

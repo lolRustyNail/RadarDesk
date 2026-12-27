@@ -1,24 +1,61 @@
 // SPDX-License-Identifier: MIT
 #include "ui/trace_terminal.h"
+#include "ui/theme.h"
 #include <QApplication>
+#include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDebug>
+#include <QCoreApplication>
 #include <QEventLoop>
+#include <QFontInfo>
+#include <QRect>
+#include <QStyle>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTableView>
 #include <QTimer>
+#include <cstdio>
 #include <cstdlib>
 using namespace rd;
 namespace {
 void check(bool ok, const char *text) {
-    if (!ok) {
-        qCritical() << "FAIL" << text;
+    // Keep CTest diagnostics visible on Windows, where Qt logging may go to
+    // the debugger instead of the process's standard error.
+    std::fprintf(stderr, "%s %s\n", ok ? "PASS" : "FAIL", text);
+    std::fflush(stderr);
+    if (!ok)
         std::exit(1);
+}
+void checkCompactTerminal(TerminalPanel &log, const char *appearance) {
+    const QByteArray family = QFontInfo(log.font()).family().toUtf8();
+    const QByteArray style = log.style()->objectName().toUtf8();
+    std::fprintf(stderr, "compact %s: font=%s style=%s DPR=%.3f minimum=%dx%d\n",
+                 appearance, family.constData(), style.constData(), double(log.devicePixelRatioF()),
+                 log.minimumSizeHint().width(), log.minimumSizeHint().height());
+    std::fflush(stderr);
+    // This is a strict product requirement in logical pixels. Also exercise
+    // the actual requested compact geometry rather than only its size hint.
+    check(log.minimumSizeHint().width() < 300, "terminal remains compact for 1366 window");
+    log.resize(300, 310);
+    for (int turn = 0; turn < 3; ++turn)
+        QCoreApplication::processEvents();
+    check(log.width() == 300, "terminal can actually occupy 300 logical pixels");
+    const char *essential[] = {"terminalChannel", "terminalRxId", "terminalState", "terminalFilter",
+                               "terminalHex", "terminalNext", "terminalViewSettings", "terminalLines"};
+    bool contained = true;
+    for (const char *name : essential) {
+        auto *widget = log.findChild<QWidget *>(QString::fromLatin1(name));
+        const QRect rect = widget ? QRect(widget->mapTo(&log, QPoint(0, 0)), widget->size()) : QRect();
+        const bool visible = widget && widget->isVisible() && !rect.isEmpty() && log.rect().contains(rect);
+        if (!visible) {
+            std::fprintf(stderr, "compact %s: %s missing, hidden or clipped (%d,%d %dx%d)\n",
+                         appearance, name, rect.x(), rect.y(), rect.width(), rect.height());
+            contained = false;
+        }
     }
-    qInfo() << "PASS" << text;
+    std::fflush(stderr);
+    check(contained, "all essential terminal controls visible inside the compact panel");
 }
 RawEvent can(quint64 seq, quint64 sourceSeq, QString channel, QString source, QByteArray data,
              bool ext = false, bool fd = true) {
@@ -53,6 +90,10 @@ quint64 selected(QTableView *t) {
 } // namespace
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    // Match the real desktop workbench. Offscreen Windows FreeType otherwise
+    // may pick an unrelated default system font (e.g. a CAD/symbol family),
+    // making an unthemed widget's dimensions unlike those of the product.
+    theme::apply(app, theme::Density::Compact, theme::Appearance::Light);
     EventHub hub;
     TracePanel trace(&hub);
     TerminalPanel log(&hub, TerminalPanel::Kind::Log);
@@ -171,8 +212,14 @@ int main(int argc, char **argv) {
     log.resize(330, 310);
     log.show();
     app.processEvents();
-    check(log.minimumSizeHint().width() < 300, "terminal remains compact for 1366 window");
-    if (argc > 1)
+    checkCompactTerminal(log, "light");
+    if (argc > 1) {
+        log.resize(330, 310);
+        app.processEvents();
         check(log.grab().save(QString::fromLocal8Bit(argv[1])), "actual native terminal feedback screenshot");
+    }
+    theme::setAppearance(app, theme::Appearance::Dark);
+    app.processEvents();
+    checkCompactTerminal(log, "dark");
     return 0;
 }

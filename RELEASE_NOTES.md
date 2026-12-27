@@ -1,3 +1,71 @@
+# RadarDesk 0.9.7-preview — Compact window edge refinement
+
+- Exact Windows v0.9.6 source baseline. Visual-only compact frame refinement: 1 logical px outward stroke, same 4 logical px hit target, matching inner fill and source/header chrome, all corners continuous, active accent without wider outline, 12px grip with flat 24×1 mark. Native dock standard splitter unchanged; compact dock grip uses the same flat marker.
+- Explicit source header/scroll callbacks and ancestry cleanup before QWidget teardown or reparenting. No title painter, custom style proxy, new deferred callback, geometry/snap change, data protocol or permission change.
+- Windows Qt6.8.3/MSVC x64: full 55/55 CTest 53.44 s; actual deployed qwindows light and dark 125% copies 45/45 each, exit 0. Twelve sampled edge points at each theme, corners continuous, 1 physical px at100%, 1–2 at125%. 52 exact synthetic fragments, 8 lines per terminal, unchanged geometry; existing keyword and all lifecycle tests retained.
+- Focused canvas tests 215/215 normal, 216/216 at125%; dock tests 27/27 both. No physical hardware/real sends or Linux v0.9.7 recompile; no vendor library redistribution.
+- [Actual screenshot comparison and implementation](docs/COMPACT_EDGE_REFINEMENT_V097.md); [verification](TESTING.md).
+
+# RadarDesk 0.9.6-preview — Compact workspace controls
+
+- Exact v0.9.5 Windows source baseline. Existing severity/keyword highlighting and native Winfix retained.
+- Independent per-control compact title preference; actual free MDI titleless grip with drag, eight edge/corner regions, double-click maximize/restore, standard keyboard-accessible restore button. 12px grip/4px edges: measured content start 24→16 pixels.
+- Standard Qt dock compact title, 11px grip; floating temporarily restores native title and redocking remembers preference. Tree menu, Ctrl+Alt+T and Window ribbon action; regular title mode unchanged.
+- Saved per-view presentation, named layouts, free/dock transitions; invalid field rejected atomically, older absent field normal. No modifications to raw transport, bindings, capture, keyword configuration, TX authorization or replay.
+- Windows native Qt6.8.3 MSVC x64 Release: 55/55 final CTest (47.96 s), actual deployed qwindows with screenshots 42/42 normal and 42/42 dark/125%, exit 0. Complete original synthetic record 52 fragments with 8 lines per terminal, unchanged raw bytes/geometry, replay locked. Canvas focused 206/206 normal and 207/207 125%; dock focused 24/24 each. See [feature and genuine native screenshots](docs/COMPACT_WORKSPACE_V096.md) and [verification](TESTING.md).
+- No actual hardware connection or transmission; Linux v0.9.6 not rebuilt during this Windows-focused release.
+
+# RadarDesk 0.9.5-preview — Terminal highlights
+
+- Based on the exact Windows 0.9.4 Winfix source (all existing platform fixes retained).
+- Independent terminal keyword rule engine, bounded regex, partial/whole-line rendering, light/dark colors, bold, ordering, real editor and preview. Default six severity words.
+- Per-control project persistence and atomic validation, compatible with older workspace files. Raw capture, line assembly, independent routing, receive filters, read-only replay and TX guards unchanged.
+- Native Qt 6.8.3 Windows x64 Release/MSVC 19.44. Exact executable: 50/50 CTest, 46.18 s; real deployed qwindows normal light and 125% dark integrated audits 22/22 each, exit 0. 50 exact original synthetic fragments, 8 lines per terminal; 2505-line stress retained 2505 accepted and recorded, zero ingress/record drops, 2000 visible lines as intended.
+- No actual physical CAN/UART device attached or transmission; ANSI/VT100 compatibility remains planned. Prior Linux evidence below belongs to prior releases. Native 0.9.5 Linux execution not rerun for this Windows-focused change.
+- [New feature guide](docs/TERMINAL_HIGHLIGHT_V095.md), [verification](TESTING.md).
+
+# v0.9.4-preview — Classic engineering workspace
+
+- Original restrained silver/steel-blue, flat rectangular engineering theme and neutral dark alternative; dense grid/header and accessible semantic states.
+- Functional categorized native ribbon (Home, Devices, Analysis, Windows, Sessions); all commands reuse original menus/actions. Common acquisition, TX lock/stop and layout commands remain always visible.
+- Bottom named desktop tabs use the existing exact geometry/visibility restore and never apply on silent model refresh. Live Current is not a reset. Save invokes the existing native dialog; long names are elided with stable full keys.
+- Default compact resource tree without IDE-like shortcut rail (optional restore). Conventional native setup panel; no auto-connect, simulated traffic, or fake devices. Fixed compact unbound explanation clipping.
+- Preserves free native MDI/docking, independent sources/filters, safety, old project and testing. New Windows runtime and physical device behavior remain unverified.
+- Reference workflows are independently implemented; no Vector assets copied or proprietary compatibility implied.
+
+# v0.9.3-preview — Checked native UI and compact independent panes
+
+- Native high-contrast MDI palette without QProxyStyle/painter/style ownership; keep native resize and title buttons, body theme independent. Some Qt live-theme repaint sequences may use native default title chrome until reopening.
+- Responsive actual toolbar keeps device/control, TX stop, layout mode, tile and layout restore commands visible; keyboard shortcuts and direct named-layout entries, full accessible labels and tooltips.
+- SourcePane pinned binding and explicit safety state over independently scrollable body in free mode; complete CAN/COM channel suffix prioritized, no rebinding or permission change.
+- Managed terminal removes duplicate disabled source status strip; direct follow/HEX/filter and concise all-count summary, full tooltip/accessible semantics, unchanged native protocol/routing. Trace status elides instead of forcing width.
+- Preserve prior free/dock/record/DBC workflows; new normal/compact-high-DPI actual app UI regression. New Windows/physical adapter not validated.
+
+# v0.9.2-preview — Independent native free-canvas control geometry
+
+- Default device-first workspaces gain actual internal QMdiSubWindow widgets: individually move and resize with mouse, overlap and focus, maximize/restore, hide and show; inner overflow scrollbars retain usable control minima. Tile/cascade are explicit batch commands. Existing native dock/tab/floating layout remains an alternative.
+- Presentation schema 2 stores free geometry, stacking, active/hidden/max state, compatibility dock arrangement, and validates references before project replacement; legacy v5 schema-1 dock layouts still open.
+- No data subscription, hardware connection, source binding, recording or TX authority is owned by layout. Live controls are reparented rather than recreated on mode switch.
+- See docs/FREE_WORKSPACE_V092.md for workflows, test coverage and limitations; Windows and physical devices are not validated in this release.
+
+# v0.9.1-preview — Device/control lifecycle and workspace fidelity
+
+- Stable rename and atomic explicit identity replacement, safe defaults and invalidation of dependent source bindings, driver config and stale session grants. Input validation and offline-only physical edit; no implicit disconnect of active UART on project/replay.
+- Complete project and named presentation snapshot under schema v5, including actual central-tab order, visibility, bidirectional main-tab/native-dock placement, floating geometry and explorer state. Removed views pruned from named snapshots; Qt state is not blindly reused across changed topology.
+- Strict v5 JSON/QMainWindow state preflight; malformed structural fields reject before hub reset or device stop. Safe record/DBC save-path guard and inactive historical reference when exiting replay.
+- Clear deleted fixed control configuration, drafts, and TX jobs while preserving project DBC maps. Strengthen fake capture/session epoch guard and stale TX acknowledgement/revoke ordering.
+- Native source-selector popup stability, distinct empty/missing binding states, focus/accessibility and compact long-status handling. New native overlap, picker, high-DPI and app lifecycle regressions.
+- Linux x86_64 Qt6.8.2 release verification; no v0.9.1 Windows execution or physical hardware validation. No Ethernet implementation or vendor SDK bundled.
+
+# v0.9.0-preview — Device-first project and independent controls
+
+- Empty, offline default desktop; no implicit mock ingestion, DBC or sample TX tasks. Explicit isolated acceptance and synthetic examples preserve prior workflows.
+- Stable project device/endpoint/view IDs, explicit per-view source selector, independent Trace, CAN CLI, RX-only Log and UART controls. One supported ZLG 200U profile / two CAN channels, up to eight serial profiles; Ethernet placeholder with no implemented endpoint. Additional analysis widgets are project-level. QDockWidget windows, primary tabs, docking, focus/restore and named layouts.
+- Strict v5 metadata registry, safe device-specific CAN and UART format/bitrate settings, source-specific configuration, project migration from v1–4 without inventing configured devices. No auto-connect, mode, authorization, hardware termination write or replay TX.
+- Exact source/epoch gates for live RX and confirmed TX. Rebind/removal invalidates stale drafts/authorization; disconnected source history is read-only. Separate recorded-channel selection, never physical send.
+- Qt application-level smoke plus new registry, binding, configuration and TX guard regression. See TESTING.md and docs/DEVICE_WORKSPACE_V090.md.
+- Linux native validation only for this new UI; previous Windows toolchain installed and validated on earlier baseline. Real manufacturer hardware and v0.9 Windows build remain pending. Existing physical periodic/batch sending remains intentionally unavailable.
+
 # v0.8.0 — Indexed long capture and explicitly authorized hardware TX preview
 
 - Recorder/replay now share 2GiB/5M-event cap; recorder reserves footer, counts discarded events and automatically finalizes at the first limit. Strict streaming validation and per-block SHA index, bounded history, cancellable native open/seek worker and exact source identity. Legacy JSONL, streaming exports, safe prefix recovery, file mutation detection. See docs/REPLAY_V080.md.

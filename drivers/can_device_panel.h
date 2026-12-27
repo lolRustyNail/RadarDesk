@@ -2,6 +2,7 @@
 #pragma once
 #include "drivers/can_rx_backend.h"
 #include <QPointer>
+#include <QJsonObject>
 #include <QWidget>
 #include <array>
 class QCheckBox;
@@ -34,6 +35,14 @@ class CanDevicePanel final : public QWidget {
     void requestStop();
     QString stateText() const;
     void refreshTheme();
+    // Workspace ownership binds connection consent to one configured index.
+    // Legacy unmanaged construction remains available for isolated tools/tests.
+    void setWorkspaceDevice(int index);
+    int workspaceDeviceIndex() const;
+    int activeDeviceIndex() const;
+    quint64 sessionGeneration() const { return sessionGeneration_; }
+    QJsonObject workspaceConfig() const;
+    bool applyWorkspaceConfig(const QJsonObject &, QString *error = nullptr);
   protected:
     void changeEvent(QEvent*) override;
   signals:
@@ -55,6 +64,8 @@ class CanDevicePanel final : public QWidget {
     std::array<Channel,2> channels_;
     bool probeOk_=false,buildOk_=false,armRequested_=false,wasBusy_=false,resettingSafety_=false;
     quint64 sessionGeneration_=0;
+    bool workspaceManaged_=false,workspaceResetPending_=false;
+    int workspaceDeviceIndex_=-1;
     CanRxConfig activeConfig_;
     QString probePath_,probeDetail_,localError_;
     CanRxConfig configuration()const;

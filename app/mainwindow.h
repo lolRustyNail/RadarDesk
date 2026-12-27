@@ -6,15 +6,19 @@
 #include <QStringList>
 #include <QMap>
 #include <QHash>
+#include <QSet>
 #include <QElapsedTimer>
 #include <QJsonObject>
 #include "core/engine.h"
+#include "core/workspace_registry.h"
 #include "core/demo_story.h"
 #include "ui/demo_story_panel.h"
 #include "ui/theme.h"
 class QAction;
 class QLabel;
 class QTabWidget;
+class QStackedWidget;
+class QCheckBox;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QDockWidget;
@@ -28,6 +32,7 @@ class QSpinBox;
 class QPlainTextEdit;
 class QTableWidget;
 class QCloseEvent;
+class QResizeEvent;
 class QToolButton;
 class QToolBar;
 class QLineEdit;
@@ -35,6 +40,10 @@ class QVBoxLayout;
 class QPoint;
 namespace rd {
 class TracePanel;
+class SourcePane;
+class WorkspaceWelcome;
+class WorkspaceDesktopStrip;
+class FreeWorkspaceCanvas;
 class TerminalPanel;
 class TxPanel;
 class TimelineWidget;
@@ -52,8 +61,32 @@ class CanDevicePanel;
 class MainWindow final : public QMainWindow {
     Q_OBJECT
   public:
-    explicit MainWindow(QWidget *parent = nullptr, bool acceptanceOnly = false);
+    explicit MainWindow(QWidget *parent = nullptr, bool acceptanceOnly = false, bool demoWorkspace = false);
     ~MainWindow() override;
+    bool deviceWorkspaceMode() const { return deviceFirst_; }
+    const WorkspaceRegistry &workspaceRegistry() const { return registry_; }
+    bool addWorkspaceDevice(DeviceKind, const QString &label, const QString &port = {},
+                            int canIndex = 0, QString *id = nullptr, QString *error = nullptr);
+    bool removeWorkspaceDevice(const QString &id, QString *error = nullptr);
+    bool renameWorkspaceDevice(const QString &id, const QString &label, QString *error = nullptr);
+    bool editWorkspaceDevice(const QString &id, const QString &label, const QString &port, int canIndex,
+                             QString *resultId = nullptr, QString *error = nullptr);
+    bool addWorkspaceView(ViewKind, const QString &id = {}, const QString &title = {},
+                          QString *createdId = nullptr, QString *error = nullptr);
+    bool bindWorkspaceView(const QString &id, const QString &endpoint, QString *error = nullptr);
+    bool removeWorkspaceView(const QString &id);
+    bool renameWorkspaceView(const QString &id, const QString &title, QString *error = nullptr);
+    bool hideWorkspaceView(const QString &id);
+    bool workspaceViewVisible(const QString &id, bool logicalBeforeFocus = false) const;
+    bool setWorkspaceControlCompact(const QString &id, bool compact);
+    bool workspaceControlCompact(const QString &id) const;
+    void showWorkspaceView(const QString &id);
+    void moveWorkspaceViewToDock(const QString &id);
+    void moveWorkspaceViewToTabs(const QString &id);
+    bool workspaceFreeLayout() const { return deviceFirst_ && freeWorkspaceMode_; }
+    FreeWorkspaceCanvas *workspaceFreeCanvas() const { return freeCanvas_; }
+    void setWorkspaceFreeLayout(bool enabled);
+
     EventHub *hub() const {
         return hub_;
     }
@@ -116,6 +149,8 @@ class MainWindow final : public QMainWindow {
 
   protected:
     void closeEvent(QCloseEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+    QMenu *createPopupMenu() override;
   private slots:
     void chooseEvent(quint64 seq);
     void refreshState();
@@ -125,6 +160,99 @@ class MainWindow final : public QMainWindow {
   private:
     EventHub *hub_ = nullptr;
     const bool acceptanceOnly_;
+    const bool deviceFirst_;
+    WorkspaceRegistry registry_;
+    struct ManagedView {
+        SourcePane *pane = nullptr;
+        QWidget *content = nullptr;
+        QDockWidget *dock = nullptr;
+        TracePanel *trace = nullptr;
+        TerminalPanel *terminal = nullptr;
+        TxPanel *tx = nullptr;
+        QLineEdit *uartInput = nullptr;
+        QPushButton *uartSend = nullptr;
+        QCheckBox *uartHex = nullptr;
+        QComboBox *uartSuffix = nullptr;
+        QString appliedBinding;
+        bool dynamicContent = false;
+        bool compactTitle = false; // presentation only; never changes binding or receive state
+    };
+    QHash<QString, ManagedView> workspaceViews_;
+    QHash<QString, QString> replayViewBindings_; // explicit transient recorded-channel selectors
+    QStackedWidget *workspacePages_ = nullptr;
+    WorkspaceWelcome *welcome_ = nullptr;
+    FreeWorkspaceCanvas *freeCanvas_ = nullptr;
+    WorkspaceDesktopStrip *desktopStrip_ = nullptr;
+    quint64 desktopRequestGeneration_ = 0;
+    QAction *classicRailAction_ = nullptr;
+    bool classicRailVisible_ = false;
+    bool freeWorkspaceMode_ = true;
+    QJsonObject freeCanvasCache_;
+    QByteArray dockLayoutBeforeFree_;
+    QStringList dockTabsBeforeFree_;
+    QSet<QString> dockViewsBeforeFree_;
+    QAction *freeLayoutAction_ = nullptr, *canvasTileAction_ = nullptr, *canvasCascadeAction_ = nullptr;
+    QAction *deviceWorkspaceComboAction_ = nullptr;
+    void updateDeviceToolbarDensity();
+    void attachWorkspaceCanvasControl(const QString &id, bool visible);
+    void detachWorkspaceCanvasControl(const QString &id);
+    QByteArray workspaceDockState() const;
+    QStringList logicalDockTabs() const;
+    void updateCanvasActions();
+    bool workspaceKindVisible(ViewKind kind) const;
+    bool workspaceReady_ = false, workspaceRefreshing_ = false, workspaceRefreshPending_ = false;
+    bool workspacePresentationChanging_ = false, workspaceReplayWasActive_ = false;
+    QString workspaceTreeSignature_;
+    QString workspaceLastView_;
+    QString workspaceSerialConfigId_;
+    QJsonObject dormantDeviceSettings_;
+    QAction *workspaceFocusAction_ = nullptr;
+    QAction *workspaceCompactActiveAction_ = nullptr;
+    QMetaObject::Connection workspaceFocusTracking_;
+    QString workspaceCompactTarget() const;
+    void updateWorkspaceCompactAction();
+    void restoreWorkspaceCompactPreferences(const QJsonObject &nodes);
+    void initializeDeviceWorkspace();
+    void buildDeviceMenusAndToolbar();
+    void chooseWorkspaceDevice();
+    void chooseEditWorkspaceDevice(const QString &id);
+    void renameWorkspaceTreeSelection();
+    void removeWorkspaceTreeSelection();
+    QString workspaceTreeDeviceId() const;
+    bool workspaceDeviceBusy(const DeviceProfile &) const;
+    void refreshWorkspaceDeviceTitle(const QString &id);
+    void chooseWorkspaceView();
+    void showWorkspaceDevice(const QString &id);
+    void ensureWorkspaceView(ViewKind kind);
+    void updateWorkspaceTree();
+    void workspaceTreeMenu(const QPoint &);
+    void syncWorkspaceDevices();
+    QJsonObject workspaceDeviceSettings() const;
+    void restoreWorkspaceDeviceSettings(const QJsonObject &);
+    void toggleWorkspaceFocus();
+    void refreshWorkspaceBindings();
+    void hideUnregisteredDocks();
+    void syncWorkspaceCanvas();
+    void selectVisibleWorkspaceView(const QString &preferred = {}, bool preferCentral = false);
+    void placeWorkspaceMainView(const QString &id, bool docked);
+    void observeWorkspaceDock(QDockWidget *dock);
+    QJsonObject workspacePresentation() const;
+    bool validateWorkspacePresentation(const QJsonValue &, const WorkspaceRegistry &, bool allowSubset, QString *error) const;
+    void prepareWorkspacePresentation(const QJsonObject &);
+    void applyWorkspacePresentation(const QJsonObject &);
+    void forgetNamedWorkspaceView(const QString &id);
+    bool createWorkspaceViewUi(const ViewProfile &);
+    void resetWorkspaceViewBinding(ManagedView &);
+    void sendWorkspaceUart(const QString &id);
+    void chooseOpenProject();
+    void chooseSaveProject(bool as = false);
+    void replaceWorkspaceRegistry(const WorkspaceRegistry &);
+    bool validateWorkspaceRegistry(const WorkspaceRegistry &, QString *error) const;
+    void openLegacyDemo();
+    void syncWorkspaceViewSettings(const QJsonObject &, bool applyPresentation = true);
+    QJsonObject workspaceViewSettings() const;
+    TerminalPanel *terminalForDock(QDockWidget *) const;
+
     DemoStoryPanel *storyPanel_ = nullptr;
     QDockWidget *storyDock_ = nullptr;
     QTimer *storyTimer_ = nullptr;

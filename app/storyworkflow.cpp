@@ -710,6 +710,18 @@ bool MainWindow::navigateExactCan(quint64 seq, bool adjust) {
     const auto events = hub_->snapshot();
     for (const auto &e : events)
         if (e.seq == seq && !e.serial) {
+            if(deviceFirst_) {
+                for(const auto &profile:registry_.views()) {
+                    auto it=workspaceViews_.find(profile.id);
+                    if(it!=workspaceViews_.end()&&it->trace&&it->trace->revealEvent(seq,adjust)) {
+                        showWorkspaceView(profile.id);
+                        ensureWorkspaceView(ViewKind::Inspector);
+                        chooseEvent(seq);return selected_==seq;
+                    }
+                }
+                statusBar()->showMessage(QStringLiteral("请添加/绑定与此原始事件同一会话的 CAN Trace；离线历史需打开记录。"),4500);
+                return false;
+            }
             showTrace();
             propertyDock_->show();
             propertyDock_->raise();

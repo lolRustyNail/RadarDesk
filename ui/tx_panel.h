@@ -22,9 +22,14 @@ namespace rd {
 class TxPanel : public QWidget {
     Q_OBJECT
   public:
-    explicit TxPanel(EventHub *hub, QWidget *parent = nullptr);
+    explicit TxPanel(EventHub *hub, QWidget *parent = nullptr, bool demoExamples = false);
+    // Managed workspace binding: empty/unrecognized alias means unbound.
+    // Generation comes only from the device registry/actual hub lifecycle.
+    void setWorkspaceBinding(const QString &channel, bool online, quint64 generation = 0);
     ~TxPanel() override;
     void stopAll();
+    // Explicit control removal: discard drafts and permission, retain project DBC mappings.
+    void clearWorkspaceDrafts();
     void refreshTheme();
     bool loadDbc(const QString &path, QString *error = nullptr);
     bool loadDbc(const QString &channel, const QString &path, QString *error = nullptr);
@@ -109,7 +114,14 @@ class TxPanel : public QWidget {
     bool fieldValue(const QString &, double &) const;
     Job *findJob(quint64 key);
     void cancelTimers();
+    bool draftChannelAllowed(const QString &channel) const;
+    bool canTransmitChannel(const QString &channel) const;
+    bool gateEnabled() const;
+    bool mockSequenceAllowed() const;
     EventHub *hub_;
+    bool demoExamples_ = false, managedBinding_ = true, bindingOnline_ = false;
+    QString bindingChannel_;
+    quint64 bindingGeneration_ = 0, bindingRevision_ = 0;
     bool themeReady_ = false, refreshingTheme_ = false;
     DbcDatabase databases_[2];
     QString labels_[2], paths_[2];

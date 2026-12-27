@@ -177,6 +177,61 @@ int main(int argc, char **argv) {
               865,
           "three terminal docks fit laptop width");
     check(console.minimumSizeHint().height() < 330, "console minimum height fits laptop");
+    {
+        rd::EventHub compactHub;
+        rd::TerminalPanel cli(&compactHub, rd::TerminalPanel::Kind::Console);
+        rd::TerminalPanel compactLog(&compactHub, rd::TerminalPanel::Kind::Log);
+        rd::TerminalPanel compactUart(&compactHub, rd::TerminalPanel::Kind::Uart);
+        auto contained = [](QWidget &panel, const char *name) {
+            auto *w = panel.findChild<QWidget *>(QString::fromLatin1(name));
+            return w && w->isVisible() && !w->size().isEmpty() &&
+                   panel.rect().contains(QRect(w->mapTo(&panel, QPoint()), w->size()));
+        };
+        cli.setOuterBindingHeader(true);
+        compactLog.setOuterBindingHeader(true);
+        compactUart.setOuterBindingHeader(true);
+        cli.setWorkspaceBinding("CAN0", false);
+        compactLog.setWorkspaceBinding("CAN0", false);
+        compactUart.setWorkspaceBinding("SERIAL:COM3", false);
+        cli.resize(329,276);compactLog.resize(371,276);compactUart.resize(355,276);
+        cli.show();compactLog.show();compactUart.show();app.processEvents();
+        bool essential = true;
+        for(auto *p : {&cli,&compactLog,&compactUart}) {
+            for(const char *name : {"terminalFilter","terminalHex","terminalFollow","terminalNext",
+                                    "terminalViewSettings","terminalLines","terminalPending"})
+                essential &= contained(*p,name);
+            essential &= p->findChild<QComboBox *>("terminalChannel")->isHidden() &&
+                         p->findChild<QLabel *>("terminalState")->isHidden();
+            auto *data = p->findChild<QListWidget *>("terminalLines");
+            auto *pending = p->findChild<QLabel *>("terminalPending");
+            essential &= data->height() >= 96 && data->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff &&
+                         pending->accessibleName()==pending->text() &&
+                         pending->toolTip().contains(QStringLiteral("未完结")) &&
+                         pending->toolTip().contains(QStringLiteral("裁剪"));
+        }
+        essential &= cli.size()==QSize(329,276)&&compactLog.size()==QSize(371,276)&&compactUart.size()==QSize(355,276);
+        check(essential,"Managed narrow CLI/Log/UART contain real controls, readable data area and full accessible status");
+        check(contained(cli,"terminalRxId")&&contained(cli,"consoleTxId")&&contained(cli,"consoleCommand")&&
+                  contained(cli,"consoleSend")&&!cli.findChild<QPushButton *>("consoleSend")->isEnabled()&&
+                  cli.findChild<QPushButton *>("consoleSend")->toolTip().contains(QStringLiteral("离线")),
+              "Managed compact CLI retains IDs and disabled send with explicit offline reason");
+        check(contained(compactLog,"terminalRxId")&&
+                  compactUart.findChild<QWidget *>("terminalBindingBar")->isHidden()&&
+                  !compactLog.findChild<QPushButton *>("consoleSend")&&!compactUart.findChild<QPushButton *>("consoleSend"),
+              "Managed Log keeps RX ID and UART removes only redundant binding row; both remain receive-only");
+        cli.findChild<QCheckBox *>("terminalFollow")->setChecked(false);
+        check(!cli.config()["follow"].toBool(),"Direct Follow toggle retains existing configuration meaning");
+        cli.setOuterBindingHeader(false);compactUart.setOuterBindingHeader(false);app.processEvents();
+        check(contained(cli,"terminalChannel")&&contained(cli,"terminalState")&&
+                  contained(compactUart,"terminalChannel")&&contained(compactUart,"terminalState")&&
+                  !cli.findChild<QPushButton *>("consoleSend")->isEnabled(),
+              "Detaching header restores internal binding/status without changing send gate");
+    }
+    check(trace.findChild<QLabel *>("traceStatus")->accessibleName()==
+              trace.findChild<QLabel *>("traceStatus")->text()&&
+              trace.findChild<QLabel *>("traceFilterStatus")->accessibleName()==
+              trace.findChild<QLabel *>("traceFilterStatus")->text(),
+          "Trace eliding statuses preserve full accessible logical text");
     rd::TerminalPanel isolated(&hub, rd::TerminalPanel::Kind::Log);
     auto isolatedCfg = isolated.config();
     isolatedCfg["channel"] = "CAN1";

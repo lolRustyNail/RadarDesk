@@ -6,6 +6,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QSpinBox>
+#include <limits>
 #include <QPushButton>
 #include <QMessageBox>
 #include <QAbstractButton>
@@ -335,6 +337,75 @@ int main(int argc, char **argv) {
             hub.leaveReplay();
             pass &= check(panel.activeSources().isEmpty() && !panel.anyTxArmed(),
                           "Leaving replay does not reopen or re-arm SerialPanel");
+            // Transition the isolated legacy panel to managed ownership:
+            // use the already authorized virtual PTY only, no hardware.
+            nameField->setText(c1.port);allow->setChecked(false);confirm();open->click();
+            pass &= check(panel.activeSources()==QStringList{s1},"Explicit legacy PTY RX reopen for ownership test");
+            panel.setWorkspaceSources({s1,s2,s1,QStringLiteral("SERIAL:/dev/pts/\tbad")});
+            pass &= check(panel.activeSources().isEmpty()&&!panel.anyTxArmed()&&nameField->isReadOnly()&&
+                              nameField->text().isEmpty()&&send->isHidden()&&!panel.selectWorkspaceSource(QStringLiteral("SERIAL:/dev/pts/\tbad")),
+                          "Entering managed mode closes unmanaged PTY, rejects control characters, no fake source or send composer");
+            auto *baudField=panel.findChild<QSpinBox *>();
+            const auto defaults=panel.workspaceConfig(s1);
+            const QJsonObject wanted1{{"schema",1},{"baud",115200},{"dataBits",8},{"parity","N"},{"stopBits",1},{"allowTx",true},{"armed",true}};
+            const QJsonObject wanted2{{"schema",1},{"baud",57600},{"dataBits",7},{"parity","E"},{"stopBits",2},{"armed",true}};
+            bool churn=baudField!=nullptr;
+            for(int n=0;n<100&&churn;++n){
+                churn &= panel.applyWorkspaceConfig(s1,wanted1,&error)&&panel.applyWorkspaceConfig(s2,wanted2,&error)&&
+                         panel.selectWorkspaceSource(s1)&&baudField->value()==115200&&!allow->isChecked();
+                baudField->setValue(230400);allow->setChecked(true);
+                churn &= panel.selectWorkspaceSource(s2)&&baudField->value()==57600&&!allow->isChecked()&&
+                         panel.selectWorkspaceSource(s1)&&baudField->value()==230400&&!allow->isChecked();
+                panel.setWorkspaceSources({s2,s2});
+                churn &= panel.workspaceConfig(s1).isEmpty()&&!panel.selectWorkspaceSource(s1)&&
+                         !panel.sendWorkspaceBytes(s1,quint64(n+1),"blocked",&error);
+                panel.setWorkspaceSources({s1,s2,s1});
+                churn &= panel.workspaceConfig(s1)==defaults&&panel.selectWorkspaceSource(s1)&&
+                         baudField->value()==115200&&!allow->isChecked()&&!panel.workspaceConfig(s2).contains("armed")&&
+                         panel.workspaceConfig(s2).value("baud").toInt()==57600&&!panel.isOpen();
+            }
+            pass &= check(churn,"100 offline UART remove/readd cycles, separate source drafts, dedupe and no inherited TX");
+            auto bad=wanted1;bad["baud"]=115200.5;const auto prior=panel.workspaceConfig(s1);
+            pass &= check(!panel.applyWorkspaceConfig(s1,bad,&error)&&panel.workspaceConfig(s1)==prior,
+                          "Fractional UART config rejected atomically");
+            bad["baud"]=std::numeric_limits<double>::infinity();
+            pass &= check(!panel.applyWorkspaceConfig(s1,bad,&error)&&panel.workspaceConfig(s1)==prior,
+                          "Nonfinite UART config rejected atomically");
+            pass &= check(panel.selectWorkspaceSource(s1)&&panel.applyWorkspaceConfig(s1,wanted1,&error)&&!allow->isChecked(),
+                          "Managed UART restored malicious TX fields remain locked");
+            allow->setChecked(true);confirm();open->click();
+            const auto generation=panel.sourceGeneration(s1);
+            pass &= check(generation&&panel.sourceTxStatus(s1).capable&&!panel.sourceTxStatus(s1).armed&&
+                              !panel.sendWorkspaceBytes(s1,generation,"blocked",&error)&&
+                              !panel.applyWorkspaceConfig(s1,wanted2,&error),
+                          "Explicit managed virtual PTY open capability locked; active config cannot restore");
+            if(baudField){
+                baudField->setValue(230400);
+                pass &= check(baudField->value()==115200&&panel.workspaceConfig(s1).value("baud").toInt()==115200,
+                              "Programmatic edit of disabled active UART fields rolls back");
+            }
+            confirm();arm->click();
+            pass &= check(panel.sourceTxStatus(s1).armed&&!panel.sendWorkspaceBytes(s1,generation+1,"blocked",&error),
+                          "Managed PTY arm is explicit; stale generation refused");
+            panel.setWorkspaceSources({s2});
+            pass &= check(!panel.isOpen()&&!panel.anyTxArmed()&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error),
+                          "Removed active PTY closes/disarms and old binding is denied");
+            panel.setWorkspaceSources({s1,s2});panel.selectWorkspaceSource(s1);
+            pass &= check(panel.workspaceConfig(s1)==defaults&&!allow->isChecked()&&!panel.isOpen(),
+                          "Reusing canonical UART endpoint creates fresh offline draft");
+            allow->setChecked(true);confirm();open->click();const auto newer=panel.sourceGeneration(s1);
+            pass &= check(newer>generation&&!panel.sourceTxStatus(s1).armed,"Reopen generation changed, remains locked");
+            confirm();arm->click();
+            pass &= check(panel.sourceTxStatus(s1).armed&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error)&&
+                              panel.sendWorkspaceBytes(s1,newer,QByteArray::fromHex("00ff42"),&error),
+                          "Managed current generation only accepts exact synthetic PTY bytes");
+            QByteArray managedOutput;timer.restart();
+            while(timer.elapsed()<2000&&(managedOutput.size()<3||panel.hasPendingSerialTx())){
+                app.processEvents(QEventLoop::AllEvents,10);managedOutput+=readMaster(master);usleep(1000);
+            }
+            pass &= check(managedOutput==QByteArray::fromHex("00ff42")&&panel.sourceTxStatus(s1).bytesWritten==3,
+                          "Only authorized generation's bytes reached local virtual PTY");
+            panel.closePort();
         }
         panel.close();
     }

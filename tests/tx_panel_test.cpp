@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
     theme::apply(app);
     EventHub hub;
     hub.startMock();
-    TxPanel panel(&hub);
+    TxPanel panel(&hub, nullptr, true); // explicit legacy/demo fixture only
     panel.resize(780, 610);
     panel.show();
     QApplication::processEvents();
@@ -371,5 +371,233 @@ int main(int argc, char **argv) {
     arm->click();
     check(!hub.txArmed() && !consoleSend->isEnabled() && !selectedStart->isEnabled(), "physical revoke immediately disables both TX surfaces");
     hub.endExternalCan();
+
+    // Managed normal workspace: no synthetic state and no implicit alias or send.
+    {
+        EventHub normal;
+        normal.setMockAllowed(false);
+        normal.seedDemo();
+        normal.startMock();
+        RawEvent synthetic;
+        synthetic.channel = "CAN0";
+        synthetic.can.id = 0x123;
+        synthetic.can.data = QByteArray::fromHex("0102");
+        normal.injectMock(synthetic);
+        normal.setTxArmed(true);
+        QString reason;
+        check(!normal.mockAllowed() && !normal.isMockRunning() && !normal.txArmed() && normal.snapshot().isEmpty() &&
+              !normal.enqueueCan("CAN0", synthetic.can, &reason) && !normal.enqueueConsole("CAN0", 0x123, "TEST", true, false, false, &reason),
+              "normal hub rejects all synthetic start/seed/injection/arm/send paths");
+        check(!normal.injectExternalSerial("SERIAL:TEST", "legacy", &reason) && normal.externalSerialEpoch("SERIAL:TEST") == 0,
+              "normal hub rejects unregistered legacy UART injection");
+        check(normal.beginExternalSerial("SERIAL:TEST") && normal.externalSerialEpoch("SERIAL:TEST") > 0 && normal.injectExternalSerial("SERIAL:TEST", "explicit", &reason),
+              "explicit UART lifecycle remains usable with mock disabled");
+        normal.endExternalSerial("SERIAL:TEST");
+        check(normal.externalSerialEpoch("SERIAL:TEST") == 0, "closed UART lifecycle epoch hidden");
+        TxPanel managed(&normal);
+        auto *mc = managed.findChild<QComboBox *>("txChannel");
+        auto *mid = managed.findChild<QLineEdit *>("txId");
+        auto *mhex = managed.findChild<QLineEdit *>("txRawHex");
+        auto *ma = managed.findChild<QPushButton *>("txAddJob");
+        auto *ms = managed.findChild<QPushButton *>("txSendOnce");
+        auto *mt = managed.findChild<QTableWidget *>("txJobs");
+        auto *mstart = managed.findChild<QPushButton *>("txStartSelected");
+        auto *msequence = managed.findChild<QPushButton *>("txRunSequence");
+        auto *marm = managed.findChild<QPushButton *>("txArm");
+        check(!managed.databaseForChannel("CAN0") && mt->rowCount() == 0 && mid->text().isEmpty() && mhex->text().isEmpty() && !mc->isEnabled() && !ma->isEnabled() && !ms->isEnabled() && !marm->isEnabled(),
+              "fresh managed TX empty, unbound, locked even without explicit setup call");
+        managed.applyConfig(QJsonObject{});
+        check(!managed.databaseForChannel("CAN0") && mt->rowCount() == 0, "normal empty project restore does not synthesize DBC or jobs");
+        managed.setWorkspaceBinding("CAN0", false);
+        mid->setText("0x321"); mhex->setText("01 02");
+        check(mc->currentText() == "CAN0" && !mc->isEnabled() && mc->count() == 1 && ma->isEnabled() && !ms->isEnabled(),
+              "explicit disconnected endpoint permits editor draft but never sends or switches alias");
+        ma->click();
+        check(mt->rowCount() == 1 && mt->item(0,1)->text() == "CAN0", "disconnected configured draft saved for exact bound channel");
+        QVector<CanPacket> actual;
+        QObject::connect(&normal,&EventHub::physicalCanTxRequested,&managed,[&](quint64 token,const QString &ch,const CanPacket &pkt){
+            const auto cc=ch; const auto pp=pkt; actual.append(pp);
+            const auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            normal.completeExternalCanTx(token,cc,pp,true,now,"fake only");
+        });
+        check(normal.beginExternalCan({"CAN0"},true,&reason), "fake physical open remains possible with mock disabled");
+        const auto gen=normal.externalCanGeneration();
+        normal.setExternalCanTxAuthorized(true);
+        check(normal.txArmed() && !ms->isEnabled() && !marm->isEnabled(), "actual arm never implicitly binds a disconnected view");
+        managed.setWorkspaceBinding("CAN1", true, gen);
+        normal.setExternalCanTxAuthorized(true);
+        check(!ms->isEnabled() && !marm->isEnabled(), "wrong physical alias never sends even with forged online flag and arm");
+        managed.setWorkspaceBinding("CAN0",true,gen);
+        check(!normal.txArmed() && !ms->isEnabled(), "binding change revokes old device grant");
+        mid->setText("0x321"); mhex->setText("01 02");
+        normal.setExternalCanTxAuthorized(true);
+        mt->setCurrentCell(0,0);
+        check(ms->isEnabled() && mstart->isEnabled() && !msequence->isEnabled(), "bound online current epoch and deliberate device arm enable only single real request");
+        if(ms->isEnabled()) { approveDialog(); ms->click(); waitMs(90); }
+        check(actual.size()==1 && actual.first().id==0x321 && actual.first().data==QByteArray::fromHex("0102"), "single explicitly confirmed fake physical request uses exact binding and packet");
+        // Invalidate permission inside nested confirmation event loop and try Yes.
+        if(ms->isEnabled()) {
+            QTimer::singleShot(0,[&]{managed.setWorkspaceBinding(QString(),false); for(auto *w:QApplication::topLevelWidgets()) if(auto *box=qobject_cast<QMessageBox*>(w)) if(auto *yes=box->button(QMessageBox::Yes)){yes->click();break;}});
+            ms->click(); waitMs(90);
+        }
+        check(actual.size()==1 && !normal.txArmed() && !ms->isEnabled() && normal.health().txDepth==0, "binding change during confirmation revokes and never submits stale request");
+        managed.setWorkspaceBinding("CAN0", true, gen);
+        mid->setText("0x321");mhex->setText("01 02");
+        normal.endExternalCan();
+        check(normal.externalCanGeneration()==0&&!ms->isEnabled(), "physical disconnect invalidates generation and send");
+        check(normal.beginExternalCan({"CAN0"},true,&reason)&&normal.externalCanGeneration()!=gen, "same alias reconnect gets new monotonic generation");
+        normal.setExternalCanTxAuthorized(true);
+        check(!ms->isEnabled()&&!mstart->isEnabled()&&actual.size()==1, "stale alias generation cannot send after new device arm");
+        managed.setWorkspaceBinding("CAN0",true,normal.externalCanGeneration());
+        check(!normal.txArmed()&&!ms->isEnabled(), "rebinding new epoch revokes current grant; requires new arm");
+        normal.endExternalCan();
+    }
+    {
+        EventHub mock;
+        mock.startMock();mock.setTxArmed(true);
+        CanPacket p;p.id=0x123;p.data=QByteArray::fromHex("0102");
+        check(mock.enqueueCan("CAN0",p), "explicit legacy mock request staged");
+        mock.setMockAllowed(false);
+        check(!mock.isMockRunning()&&!mock.txArmed()&&mock.health().txDepth==0&&!mock.enqueueCan("CAN0",p), "disabling mock safely stops producer, revokes grant and cancels pending synthetic TX");
+    }
+    // Stress the hub boundary in process: never touch a real CAN or UART device.
+    {
+        EventHub guarded;
+        guarded.setMockAllowed(false);
+        CanPacket p;
+        p.id = 0x123;
+        p.data = QByteArray::fromHex("0102");
+        QString reason;
+        const auto steady = [] {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        };
+        quint64 lastEpoch = 0;
+        qint64 previousCapture = steady() - 1;
+        bool allCycles = true;
+        for (int i = 0; i < 128; ++i) {
+            const bool active = (i % 2) == 0;
+            if (!guarded.beginExternalCan({"CAN0"}, active, &reason) ||
+                guarded.externalCanGeneration() <= lastEpoch || guarded.txArmed() ||
+                guarded.beginExternalCan({"CAN0"}, true, &reason) ||
+                guarded.injectExternalCan("CAN0", p, -1, previousCapture, &reason)) {
+                allCycles = false;
+                break;
+            }
+            lastEpoch = guarded.externalCanGeneration();
+            previousCapture = steady();
+            if (!guarded.injectExternalCan("CAN0", p, -1, previousCapture, &reason) ||
+                guarded.snapshot().size() != 1 ||
+                guarded.snapshot().last().epoch != lastEpoch ||
+                guarded.snapshot().last().sourceSeq != 2 ||
+                guarded.health().externalCanDropped != 1) {
+                allCycles = false;
+                break;
+            }
+            guarded.setExternalCanTxAuthorized(true);
+            if (guarded.txArmed() != active || guarded.enqueueCan("CAN0", p, &reason) != active ||
+                guarded.enqueueCan("CAN1", p, &reason)) {
+                allCycles = false;
+                break;
+            }
+            guarded.endExternalCan(); // no event loop, all staged frames must be discarded.
+            if (guarded.txArmed() || guarded.externalCanGeneration() != 0 || guarded.health().txDepth != 0 ||
+                guarded.injectExternalCan("CAN0", p, -1, steady(), &reason) ||
+                guarded.enqueueConsole("CAN0", 0x581, "TEST", true, false, false, &reason)) {
+                allCycles = false;
+                break;
+            }
+        }
+        check(allCycles && lastEpoch == 128, "128 fake CAN lifecycle cycles reject old RX timestamp, wrong aliases, duplicate open, listen-only TX and cancel queue on close");
+        guarded.endExternalCan();
+        check(guarded.beginExternalCan({"CAN0"}, true, &reason), "new fake active session reserved");
+        quint64 request = 0;
+        int handoffs = 0;
+        bool reentrantClosed = true;
+        QObject::connect(&guarded, &EventHub::physicalCanTxRequested, &guarded,
+            [&](quint64 token, const QString &, const CanPacket &) { request = token; ++handoffs; });
+        QObject::connect(&guarded, &EventHub::physicalTxStopRequested, &guarded, [&] {
+            reentrantClosed = reentrantClosed && !guarded.txArmed() && !guarded.enqueueCan("CAN0", p);
+        });
+        guarded.setExternalCanTxAuthorized(true);
+        check(guarded.enqueueCan("CAN0", p) && guarded.enqueueCan("CAN0", p), "two fake active frames queued");
+        waitMs(80);
+        const auto firstToken = request;
+        const auto oldTime = steady();
+        check(firstToken != 0 && handoffs == 1 && guarded.health().txDepth == 2,
+              "one physical handoff in flight, second waiting; no speculative SDK success");
+        guarded.setTxArmed(false);
+        check(reentrantClosed && !guarded.txArmed() && guarded.health().txDepth == 1,
+              "stop callback sees already closed gate, cancels only not-yet-handed frame");
+        guarded.completeExternalCanTx(firstToken, "CAN0", p, true, steady(), "synthetic acknowledgement");
+        check(guarded.snapshot().size() == 1 && guarded.snapshot().last().tx && guarded.health().txDepth == 0 &&
+              !guarded.txArmed(), "accepted in-flight result after stop truthfully retained without reopening gate");
+        guarded.endExternalCan();
+        check(guarded.beginExternalCan({"CAN0"}, true, &reason), "reopen fake active same alias");
+        guarded.setExternalCanTxAuthorized(true);
+        check(guarded.enqueueCan("CAN0", p), "new fake session frame queued");
+        waitMs(80);
+        const auto secondToken = request;
+        guarded.completeExternalCanTx(firstToken, "CAN0", p, true, steady(), "old callback");
+        check(secondToken > firstToken && handoffs == 2 && guarded.snapshot().isEmpty() &&
+              guarded.health().txDepth == 1 && guarded.txArmed(), "old request token ignored without modifying new in-flight request");
+        guarded.completeExternalCanTx(secondToken, "CAN0", p, true, oldTime, "stale timestamp");
+        check(guarded.snapshot().isEmpty() && guarded.health().txDepth == 0 && !guarded.txArmed(),
+              "current token with capture predating handoff cannot become false TX evidence");
+        guarded.setExternalCanTxAuthorized(true);
+        check(guarded.enqueueCan("CAN0", p), "fake active queue staged again");
+        guarded.stopMock();
+        check(reentrantClosed && !guarded.txArmed() && guarded.health().txDepth == 0, "shared stopMock fails closed in real mode and revokes controller gate");
+        guarded.endExternalCan();
+        const QString port = "SERIAL:SYNTH";
+        check(guarded.beginExternalSerial(port, false), "explicit fake UART passive lifecycle open");
+        const auto serialEpoch = guarded.externalSerialEpoch(port);
+        check(!guarded.beginExternalSerial(port, true) && guarded.externalSerialEpoch(port) == serialEpoch &&
+              !guarded.injectExternalSerialTx(port, "synthetic"), "duplicate open cannot replace a live UART epoch or promote its TX capability");
+        guarded.endExternalSerial(port);
+        check(guarded.beginExternalSerial(port, true) && guarded.externalSerialEpoch(port) > serialEpoch &&
+              guarded.injectExternalSerialTx(port, "synthetic"), "closed then explicit new UART TX-capable lifecycle only");
+        check(guarded.loadReplay(capture, &reason) && guarded.replayMode() && !guarded.txArmed() &&
+              !guarded.externalSerialEpoch(port) && !guarded.injectExternalSerialTx(port, "synthetic") &&
+              !guarded.beginExternalSerial(port, true) && !guarded.beginExternalCan({"CAN0"}, true),
+              "replay invalidates live fake sessions and denies attempted reopen or TX");
+        guarded.leaveReplay();
+        guarded.startMock();
+        check(!guarded.replayMode() && !guarded.isMockRunning() && !guarded.txArmed() &&
+              !guarded.injectExternalSerial(port, "stale") && !guarded.injectExternalSerialTx(port, "stale") &&
+              !guarded.enqueueCan("CAN0", p), "leaving replay never restores old grants or Mock fallback");
+        TxPanel normal(&guarded);
+        auto malicious = QJsonObject{{"armed", true}, {"mock", true}, {"running", true},
+                                     {"jobs", QJsonArray{singleDraft, periodicDraft}}, {"dbcPaths", "invalid"}};
+        normal.applyConfig(malicious);
+        check(!guarded.isMockRunning() && !guarded.txArmed() && guarded.health().txDepth == 0 &&
+              !normal.databaseForChannel("CAN0") &&
+              !normal.findChild<QPushButton *>("txSendOnce")->isEnabled() &&
+              !normal.findChild<QPushButton *>("txRunSequence")->isEnabled(),
+              "malformed persisted runtime fields are never restored as authorization, mock or live mapping");
+        const auto mapped = normal.loadDbc("CAN0", fixture, &reason) &&
+                            normal.loadDbc("CAN1", fixture, &reason);
+        normal.setWorkspaceBinding("CAN0", false);
+        auto *draftId = normal.findChild<QLineEdit *>("txId");
+        auto *draftHex = normal.findChild<QLineEdit *>("txRawHex");
+        draftId->setText("0x321");
+        draftHex->setText("01 02");
+        normal.findChild<QPushButton *>("txAddJob")->click();
+        check(mapped && normal.findChild<QTableWidget *>("txJobs")->rowCount() > 0,
+              "mapped project has explicit saved task and editor draft before control removal");
+        if (guarded.beginExternalCan({"CAN0"}, true, &reason)) {
+            normal.setWorkspaceBinding("CAN0", true, guarded.externalCanGeneration());
+            guarded.setExternalCanTxAuthorized(true);
+        }
+        normal.clearWorkspaceDrafts();
+        check(normal.findChild<QTableWidget *>("txJobs")->rowCount() == 0 && draftId->text().isEmpty() &&
+              draftHex->text().isEmpty() && normal.databaseForChannel("CAN0") &&
+              normal.databaseForChannel("CAN1") && normal.dbcPath("CAN0") == fixture &&
+              normal.dbcPath("CAN1") == fixture && !guarded.txArmed() && guarded.health().txDepth == 0 &&
+              !normal.findChild<QPushButton *>("txSendOnce")->isEnabled(),
+              "explicit TX control removal clears task/editor, preserves both DBC mappings, stops/disarms");
+        guarded.endExternalCan();
+
+    }
     return failures ? 1 : 0;
 }

@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QElapsedTimer>
 #include "core/engine.h"
+#include "ui/terminal_highlight.h"
 class QTableView;
 class QComboBox;
 class QLineEdit;
@@ -47,6 +48,7 @@ struct TerminalLine {
     bool tx = false, rawFragment = false, fragmentRefsComplete = true;
     QString boundaryReason;
 };
+class TerminalHighlightDelegate;
 class TraceModel;
 class TraceProxy;
 class TracePanel : public QWidget {
@@ -58,6 +60,9 @@ class TracePanel : public QWidget {
     // adjustDisplayOnly explicitly allows replacing conflicting view filters.
     bool revealEvent(quint64 seq, bool adjustDisplayOnly = false);
     void setChannelFilter(const QString &);
+    void setWorkspaceBinding(const QString &channel, bool online, quint64 generation = 0, bool replaySource = false);
+    // Fresh managed instance: unbind and clear view-local settings/history; the hub is unchanged.
+    void resetWorkspaceConfiguration();
     void showAggregate(bool);
     void setFrozen(bool);
     void setChangedOnly(bool);
@@ -97,6 +102,12 @@ class TracePanel : public QWidget {
     bool frozen_ = false, autoScrolling_ = false;
     quint64 lastNotifiedSeq_ = 0, sceneGeneration_ = 0;
     QString linkMessage_;
+    bool workspaceManaged_ = false, workspaceOnline_ = false, workspaceReplay_ = false, workspaceHadSession_ = false;
+    QString workspaceChannel_;
+    quint64 workspaceGeneration_ = 0, workspaceEpoch_ = 0, workspaceBindingRevision_ = 0;
+    bool acceptsWorkspaceEvent(const RawEvent &) const;
+    QVector<RawEvent> workspaceSnapshot() const;
+    void enforceWorkspaceChannel();
     void filtersChanged();
     void refreshStatus();
     void copySelection();
@@ -116,12 +127,21 @@ class TerminalPanel : public QWidget {
     enum class Kind { Console, Log, Uart };
     explicit TerminalPanel(EventHub *, Kind, QWidget *parent = nullptr);
     void setChannel(const QString &);
+    void setWorkspaceBinding(const QString &channel, bool online, quint64 generation = 0, bool replaySource = false);
+    // Presentation only: an enclosing SourcePane already owns the binding and
+    // connection/permission chip. Standalone terminals keep their own fields.
+    void setOuterBindingHeader(bool provided);
+    // Fresh managed instance: unbind and clear view-local settings/history; the hub is unchanged.
+    void resetWorkspaceConfiguration();
     void selectSeq(quint64);
     bool revealLine(quint64 seq);
     bool currentLine(TerminalLine *out) const;
     bool requestRevealCurrent();
     bool requestNearbyCurrent();
     bool passiveLogSubscription(CanRxFilter *out) const;
+    HighlightRules highlightRules() const;
+    // Changes display only: no rebuilding, filtering, raw events or transport authorization.
+    bool setHighlightRules(const HighlightRules &, QString *error = nullptr);
     void refreshTheme();
     QJsonObject config() const;
     void applyConfig(const QJsonObject &);
@@ -158,9 +178,13 @@ class TerminalPanel : public QWidget {
     quint64 rolledLines_ = 0, partialCount_ = 0, sourceGapCount_ = 0;
     qint64 viewBytes_ = 0;
     QCheckBox *fd_ = nullptr, *brs_ = nullptr, *extended_ = nullptr, *hex_ = nullptr;
-    QPushButton *send_ = nullptr;
+    QPushButton *send_ = nullptr, *highlightButton_ = nullptr;
     QLabel *state_, *pending_;
+    QWidget *bindingBar_ = nullptr;
+    bool outerBindingHeader_ = false;
     QListWidget *lines_;
+    TerminalHighlightDelegate *highlightDelegate_ = nullptr;
+    QString highlightConfigWarning_;
     QHash<QString, Stream> streams_;
     struct SourceProgress {
         quint64 epoch = 0, last = 0;
@@ -172,6 +196,13 @@ class TerminalPanel : public QWidget {
     QListWidgetItem *lastNotifiedItem_ = nullptr;
     quint64 lineGeneration_ = 0;
     QString linkFeedback_;
+    bool workspaceManaged_ = false, workspaceOnline_ = false, workspaceReplay_ = false, workspaceHadSession_ = false;
+    QString workspaceChannel_;
+    quint64 workspaceGeneration_ = 0, workspaceEpoch_ = 0, workspaceBindingRevision_ = 0;
+    bool acceptsWorkspaceEvent(const RawEvent &) const;
+    bool managedCanSend() const;
+    void enforceWorkspaceChannel();
+    void updateBindingPresentation();
     bool refreshConfig();
     CanRxFilter currentRxFilter() const;
     void rebuild();
@@ -192,6 +223,8 @@ class TerminalPanel : public QWidget {
     void nextMatch();
     void updateState();
     void sendCommand();
+    void showHighlightRules();
+    void updateHighlightPresentation();
 };
 } // namespace rd
 

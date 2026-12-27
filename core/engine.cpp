@@ -615,7 +615,36 @@ EventHub::~EventHub() {
 qint64 EventHub::nowNs() const {
     return elapsedNs(m_origin);
 }
+bool EventHub::resetIdleWorkspace() {
+    if (m_producer || m_replay || m_recorder || externalCanActive() || std::any_of(m_external.cbegin(), m_external.cend(), [](const ExternalSource &source){return source.active;}))
+        return false;
+    m_physicalCaptureContext = m_physicalCaptureActive = false;
+    clearScene();
+    emit stateChanged();
+    return true;
+}
+void EventHub::setMockAllowed(bool allowed) {
+    if (m_mockAllowed == allowed)
+        return;
+    m_mockAllowed = allowed;
+    if (!allowed) {
+        // Revoke old synthetic authorization and stop the producer before a
+        // managed workspace can become live. Do not alter a separate actual
+        // device session merely because the mock feature is disabled.
+        if (m_producer)
+            stopMock();
+        else if (!externalCanActive()) {
+            m_tx.clear();
+            m_armed = false;
+        }
+    }
+    emit stateChanged();
+}
 void EventHub::startMock() {
+    if (!m_mockAllowed) {
+        emit notice("Mock is disabled in this workspace; explicitly enter demo mode first");
+        return;
+    }
     if (m_replay) {
         emit notice("Leave replay before starting mock");
         return;
@@ -647,6 +676,13 @@ void EventHub::startMock() {
     emit stateChanged();
 }
 void EventHub::stopMock() {
+    // A shared global stop must not leave the real controller armed while
+    // clearing only the hub's visible grant. There is no mock producer in
+    // a reserved physical session.
+    if (externalCanActive()) {
+        stopAllTx();
+        return;
+    }
     const bool changed = bool(m_producer) || m_armed;
     if (m_producer) {
         m_producer->stop();
@@ -682,19 +718,20 @@ int EventHub::mockRate() const {
     return m_rate;
 }
 void EventHub::setTxArmed(bool on) {
-    if (on && (m_replay || externalCanActive() || !isMockRunning())) {
+    if (on && (!m_mockAllowed || m_replay || externalCanActive() || !isMockRunning())) {
         emit notice("TX requires running mock mode, not replay");
         return;
     }
+    const bool changed = m_armed != on;
+    m_armed = on;
     if (!on) {
         m_tx.clear();
+        // Publish the closed gate before emitting a direct controller callback.
         if (externalCanActive())
             emit physicalTxStopRequested();
     }
-    if (m_armed == on)
-        return;
-    m_armed = on;
-    emit stateChanged();
+    if (changed)
+        emit stateChanged();
 }
 bool EventHub::rejectTx(QString *e, const QString &why) {
     ++m_health.txRejected;
@@ -706,7 +743,7 @@ bool EventHub::enqueueCan(const QString &c, const CanPacket &p, QString *e) {
 bool EventHub::enqueueCanOwned(const QString &c, const CanPacket &p, quint64 owner, QString *e) {
     if (e)
         e->clear();
-    if (m_replay || !m_armed || (!isMockRunning() && !externalCanTxMode()))
+    if (m_replay || !m_armed || (!(m_mockAllowed && isMockRunning()) && !externalCanTxMode()))
         return rejectTx(e, "TX is not explicitly armed for current mode");
     if (!validCanChannel(c) || (externalCanActive() && !m_externalCanChannels.contains(c)))
         return rejectTx(e, "CAN channel is not open");
@@ -742,7 +779,7 @@ bool EventHub::enqueueConsole(const QString &c, quint32 id, const QByteArray &co
                               bool brs, QString *error) {
     if (error)
         error->clear();
-    if (m_replay || !m_armed || (!isMockRunning() && !externalCanTxMode()))
+    if (m_replay || !m_armed || (!(m_mockAllowed && isMockRunning()) && !externalCanTxMode()))
         return rejectTx(error, "TX is not explicitly armed for current mode");
     if (!validCanChannel(c) || (externalCanActive() && !m_externalCanChannels.contains(c)) ||
         command.size() > TxLimit * 8 - 2)
@@ -830,7 +867,7 @@ void EventHub::publish(RawEvent e) {
     appendScene(e);
 }
 void EventHub::injectMock(const RawEvent &e) {
-    if (m_replay)
+    if (!m_mockAllowed || m_replay)
         return;
     if (externalCanActive() || (m_recorder && m_physicalCaptureContext) ||
         (e.sourceKey.startsWith("physical/") || e.sourceKey.startsWith("serialtx/"))) {
@@ -885,7 +922,10 @@ bool EventHub::beginExternalCan(const QStringList &channels, bool activeBench, Q
     m_physicalCaptureContext = true;
     m_physicalCaptureActive = activeBench;
     m_physicalTxPending = 0;
+    m_physicalTxHandedSteadyNs = -1;
     m_physicalTxFrame = {};
+    m_externalCanStartSteadyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     m_externalCanChannels = checked;
     ++m_externalCanEpoch;
     m_externalCanSeq.clear();
@@ -899,6 +939,8 @@ void EventHub::endExternalCan() {
     m_armed = false;
     m_tx.clear();
     m_physicalTxPending = 0;
+    m_physicalTxHandedSteadyNs = -1;
+    m_externalCanStartSteadyNs = -1;
     m_physicalTxFrame = {};
     m_externalCanChannels.clear();
     m_externalCanSeq.clear();
@@ -929,15 +971,17 @@ void EventHub::completeExternalCanTx(quint64 requestId, const QString &channel, 
     if (!requestId || requestId != m_physicalTxPending)
         return;
     RawEvent event = m_physicalTxFrame;
+    const auto handedAt = m_physicalTxHandedSteadyNs;
     m_physicalTxPending = 0;
+    m_physicalTxHandedSteadyNs = -1;
     m_physicalTxFrame = {};
     const auto origin = std::chrono::duration_cast<std::chrono::nanoseconds>(m_origin.time_since_epoch()).count();
     const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                          std::chrono::steady_clock::now().time_since_epoch()).count();
     const bool exact = event.channel == channel && event.can.id == packet.id &&
         event.can.fd == packet.fd && event.can.extended == packet.extended && event.can.brs == packet.brs &&
-        event.can.esi == packet.esi && event.can.data == packet.data && captureSteadyNs >= origin &&
-        captureSteadyNs <= now;
+        event.can.esi == packet.esi && event.can.data == packet.data && handedAt >= m_externalCanStartSteadyNs &&
+        captureSteadyNs >= handedAt && captureSteadyNs >= origin && captureSteadyNs <= now;
     if (accepted && exact && externalCanTxMode()) {
         event.note = "Physical CAN TX accepted by SDK (not wire confirmation)";
         event.sourceKey = physicalCanKey(channel, true);
@@ -979,7 +1023,7 @@ bool EventHub::injectExternalCan(const QString &channel, const CanPacket &packet
     const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                          std::chrono::steady_clock::now().time_since_epoch()).count();
     if (!validateCan(packet, &why) || deviceTimestampNs < -1 ||
-        captureSteadyNs < origin || captureSteadyNs > now) {
+        captureSteadyNs < origin || captureSteadyNs < m_externalCanStartSteadyNs || captureSteadyNs > now) {
         accountExternalCanDrops(1);
         return fail(error, why.isEmpty() ? QStringLiteral("Invalid physical RX timestamp") : why);
     }
@@ -1006,12 +1050,22 @@ bool EventHub::beginExternalSerial(const QString &channel, bool allowTx) {
         return false;
     }
     auto &state = m_external[channel];
+    // A duplicate open notification must not bump the epoch, replace the
+    // capability, or reinterpret prior bytes as a new port lifecycle.
+    if (state.active && state.explicitLifecycle) {
+        emit notice(QStringLiteral("External serial session is already open"));
+        return false;
+    }
     ++state.epoch;
     state.seq = state.txSeq = 0;
     state.active = true;
     state.explicitLifecycle = true;
     state.allowTx = allowTx;
     return true;
+}
+quint64 EventHub::externalSerialEpoch(const QString &channel) const {
+    const auto state = m_external.constFind(channel);
+    return state != m_external.constEnd() && state->active && state->explicitLifecycle ? state->epoch : 0;
 }
 void EventHub::endExternalSerial(const QString &channel) {
     if (!validExternalChannel(channel))
@@ -1031,6 +1085,10 @@ bool EventHub::injectExternalSerial(const QString &channel, const QByteArray &by
     if (!validExternalChannel(channel) || (!m_external.contains(channel) && m_external.size() >= 256)) {
         ++m_health.ingressDropped;
         return fail(error, "Invalid external serial channel");
+    }
+    if (!m_mockAllowed && !externalSerialEpoch(channel)) {
+        ++m_health.ingressDropped;
+        return fail(error, "External serial RX requires an explicit open port lifecycle");
     }
     auto &state = m_external[channel];
     if (!state.active) {
@@ -1087,7 +1145,7 @@ void EventHub::appendDemoCan(const QString &c, quint32 id, const QByteArray &dat
     injectMock(e);
 }
 void EventHub::seedDemo() {
-    if (m_replay || externalCanActive() || (m_recorder && m_physicalCaptureContext))
+    if (!m_mockAllowed || m_replay || externalCanActive() || (m_recorder && m_physicalCaptureContext))
         return;
     appendDemoCan("CAN0", 0x210, QByteArray::fromHex("0102030405060708"));
     appendDemoCan("CAN0", 0x100, "INFO ok\r");
@@ -1124,7 +1182,7 @@ void EventHub::drainIngress(int limit, quint64 *ingressDroppedAtCutoff) {
 void EventHub::drain() {
     if (!m_replay) {
         drainIngress();
-        if (m_armed && isMockRunning()) {
+        if (m_armed && m_mockAllowed && isMockRunning()) {
             for (int n = 0; n < 64 && !m_tx.isEmpty(); ++n)
                 publish(m_tx.dequeue());
         } else if (m_armed && externalCanTxMode() && !m_physicalTxPending && !m_tx.isEmpty()) {
@@ -1132,6 +1190,8 @@ void EventHub::drain() {
             // request in flight, at most one handoff per 30 ms UI drain, no retry.
             m_physicalTxFrame = m_tx.dequeue();
             m_physicalTxPending = ++m_physicalTxToken;
+            m_physicalTxHandedSteadyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
             const RawEvent request = m_physicalTxFrame; // stable references even on synchronous rejection
             emit physicalCanTxRequested(m_physicalTxPending, request.channel, request.can);
         }
@@ -1762,8 +1822,12 @@ bool EventHub::installPreparedReplay(const ReplayArchivePtr &a, QString *error) 
     m_health.ingressDropped = a->ingress;
     m_health.externalCanDropped = a->external;
     m_health.displayDropped = a->display;
-    for (auto it = m_external.begin(); it != m_external.end(); ++it)
+    for (auto it = m_external.begin(); it != m_external.end(); ++it) {
         it->active = false;
+        it->allowTx = false;
+        // An actual explicitly opened UART cannot silently fall back to an
+        // implicit legacy/mock lifecycle when replay ends.
+    }
     m_duration = tail.position;
     commitPreparedSeek(tail);
     emit stateChanged();

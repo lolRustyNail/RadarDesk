@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
     const int captureIndex = args.indexOf("--screenshot-dir");
     const QString screenshots = captureIndex >= 0 && captureIndex + 1 < args.size() ? args.at(captureIndex + 1) : QString();
     QTemporaryDir tmp;
-    rd::MainWindow w;
+    rd::MainWindow w(nullptr, false, true);
     w.show();
     auto *hub = w.hub();
     QTimer::singleShot(650, &w, [&] {

@@ -79,6 +79,9 @@ class EventHub : public QObject {
   public:
     explicit EventHub(QObject *parent = nullptr);
     ~EventHub() override;
+    bool resetIdleWorkspace();
+    void setMockAllowed(bool allowed);
+    bool mockAllowed() const { return m_mockAllowed; }
     void startMock();
     void stopMock();
     bool isMockRunning() const;
@@ -101,11 +104,13 @@ class EventHub : public QObject {
     void endExternalCan();
     bool externalCanActive() const;
     QStringList externalCanChannels() const;
+    quint64 externalCanGeneration() const { return externalCanActive() ? m_externalCanEpoch : 0; }
     bool injectExternalCan(const QString &logicalChannel, const CanPacket &, qint64 deviceTimestampNs,
                            qint64 captureSteadyNs, QString *error = nullptr);
     void accountExternalCanDrops(quint64 count);
     QString replayCanMode() const;
     bool beginExternalSerial(const QString &channel, bool allowTx = false);
+    quint64 externalSerialEpoch(const QString &channel) const;
     void endExternalSerial(const QString &channel);
     bool injectExternalSerial(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
     bool injectExternalSerialTx(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
@@ -209,6 +214,7 @@ class EventHub : public QObject {
     quint64 m_physicalTxToken = 0, m_physicalTxPending = 0;
     RawEvent m_physicalTxFrame;
     quint64 m_externalCanEpoch = 0, m_recordExternalCanStart = 0;
+    qint64 m_externalCanStartSteadyNs = -1, m_physicalTxHandedSteadyNs = -1;
     quint64 m_recordIngressStart = 0, m_recordDisplayStart = 0;
     HealthStats m_health;
     qint64 m_pendingBytes = 0;
@@ -216,6 +222,7 @@ class EventHub : public QObject {
     quint64 m_recordedBase = 0, m_recordDroppedBase = 0, m_lastRecordedSequence = 0;
     int m_rate = 40;
     quint64 m_replayIndex = 0;
+    bool m_mockAllowed = true; // legacy isolated tests; MainWindow explicitly selects mode
     bool m_replay = false, m_armed = false, m_playing = false;
     double m_speed = 1.0;
     qint64 m_position = 0, m_duration = 0;

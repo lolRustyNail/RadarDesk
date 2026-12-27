@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "ui/trace_terminal.h"
 #include "ui/theme.h"
+#include "ui/terminal_highlight_delegate.h"
+#include "ui/terminal_highlight_dialog.h"
 #include <QAbstractTableModel>
 #include <QSortFilterProxyModel>
 #include <QStyledItemDelegate>
@@ -25,6 +27,7 @@
 #include <QListWidgetItem>
 #include <QMessageBox>
 #include <QFontDatabase>
+#include <QLocale>
 #include <QColor>
 #include <QBrush>
 #include <QSignalBlocker>
@@ -52,6 +55,7 @@
 #include <QDir>
 #include <algorithm>
 #include <utility>
+#include <functional>
 
 namespace rd {
 namespace {
@@ -94,6 +98,60 @@ QLabel *label(const QString &s, QWidget *parent) {
     auto *l = new QLabel(s, parent);
     theme::setRole(l, QStringLiteral("muted"));
     return l;
+}
+// Preserve the complete QLabel text for accessibility, inspection and
+// existing exact-link semantics. Only paint a compact candidate/ellipsis when
+// space is limited. This is a local muted label, not a style override.
+class ElidingStatusLabel final : public QLabel {
+  public:
+    explicit ElidingStatusLabel(QWidget *parent) : QLabel(parent) {
+        setTextFormat(Qt::PlainText);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+    void setFullStatus(const QString &full, const QString &compact = {}, const QString &essential = {}) {
+        const bool changed = text() != full || compact_ != compact || essential_ != essential;
+        compact_ = compact;
+        essential_ = essential;
+        if (text() != full)
+            setText(full);
+        if (accessibleName() != full)
+            setAccessibleName(full);
+        if (changed)
+            update();
+    }
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        QStyleOption option;
+        option.initFrom(this);
+        style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, this);
+        const QRect area = contentsRect().adjusted(margin(), 0, -margin(), 0);
+        if (area.width() <= 0)
+            return;
+        const auto metrics = fontMetrics();
+        const auto full = text();
+        auto candidate = metrics.horizontalAdvance(full) <= area.width() || compact_.isEmpty()
+                             ? full : compact_;
+        if (!essential_.isEmpty() && metrics.horizontalAdvance(candidate) > area.width())
+            candidate = essential_;
+        const auto shown = metrics.elidedText(candidate, Qt::ElideRight, area.width());
+        style()->drawItemText(&painter, area, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
+                              palette(), isEnabled(), shown, QPalette::WindowText);
+    }
+  private:
+    QString compact_, essential_;
+};
+QLabel *elidingStatusLabel(const QString &text, QWidget *parent) {
+    auto *result = new ElidingStatusLabel(parent);
+    theme::setRole(result, QStringLiteral("muted"));
+    result->setFullStatus(text);
+    result->setToolTip(text);
+    return result;
+}
+void setElidingStatus(QLabel *label, const QString &text, const QString &compact = {},
+                      const QString &essential = {}) {
+    auto *local = static_cast<ElidingStatusLabel *>(label);
+    local->setFullStatus(text, compact, essential);
 }
 void secondaryButton(QPushButton *button, const QString &iconName = {}) {
     theme::setRole(button, QStringLiteral("tool"));
@@ -912,8 +970,12 @@ class TraceProxy : public QSortFilterProxyModel {
         predicate_.set(std::move(ch), std::move(dir), frame, format, mode, id, hex);
         invalidateFilter();
     }
+    void setWorkspaceGuard(std::function<bool(const RawEvent &)> guard) {
+        workspaceGuard_ = std::move(guard);
+        invalidateFilter();
+    }
     bool acceptsEvent(const RawEvent &e, bool changed) const {
-        return (!changedOnly_ || changed) && predicate_.matches(e);
+        return (!workspaceGuard_ || workspaceGuard_(e)) && (!changedOnly_ || changed) && predicate_.matches(e);
     }
     QString error() const {
         return predicate_.error;
@@ -922,11 +984,12 @@ class TraceProxy : public QSortFilterProxyModel {
   protected:
     bool filterAcceptsRow(int row, const QModelIndex &) const override {
         const auto *model = static_cast<const TraceModel *>(sourceModel());
-        return (!changedOnly_ || model->changedAt(row)) && predicate_.matches(model->eventAt(row));
+        return acceptsEvent(model->eventAt(row), model->changedAt(row));
     }
 
   private:
     TracePredicate predicate_;
+    std::function<bool(const RawEvent &)> workspaceGuard_;
     bool changedOnly_ = false;
 };
 
@@ -1059,7 +1122,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     advancedAction->setDefaultWidget(advancedWidget);
     advancedMenu->addAction(advancedAction);
     bar->addWidget(advancedButton);
-    filterStatus_ = label(QStringLiteral("精确 ID · HEX 双位字节 / ??"), this);
+    filterStatus_ = elidingStatusLabel(QStringLiteral("精确 ID · HEX 双位字节 / ??"), this);
     filterStatus_->setObjectName("traceFilterStatus");
     filterStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     bar->addWidget(filterStatus_, 1);
@@ -1128,8 +1191,10 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         QString err;
         if (!exportVisibleCsv(path, &err))
             QMessageBox::warning(this, QStringLiteral("导出失败"), err);
-        else
-            status_->setText(QStringLiteral("已导出当前可见原始帧 CSV"));
+        else {
+            setElidingStatus(status_, QStringLiteral("已导出当前可见原始帧 CSV"));
+            status_->setToolTip(status_->text());
+        }
     });
     connect(savePreset, &QPushButton::clicked, this, [this] {
         if (!proxy_->error().isEmpty()) {
@@ -1173,6 +1238,11 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     proxy_ = new TraceProxy(this);
     proxy_->setSourceModel(model_);
     table_ = new QTableView(this);
+    // Engineering identifiers, lengths and counters use ASCII decimal digits.
+    // A local OS native-digit preference must not obscure protocol fields.
+    auto wireLocale = QLocale::c();
+    wireLocale.setNumberOptions(wireLocale.numberOptions() | QLocale::OmitGroupSeparator);
+    table_->setLocale(wireLocale);
     table_->setObjectName("traceTable");
     table_->setModel(proxy_);
     table_->setItemDelegateForColumn(8, new PayloadChangeDelegate(table_));
@@ -1198,7 +1268,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         emit configChanged();
     });
     layout->addWidget(table_, 1);
-    status_ = label(QStringLiteral("单接收源 / 只过滤显示"), this);
+    status_ = elidingStatusLabel(QStringLiteral("单接收源 / 只过滤显示"), this);
     status_->setObjectName("traceStatus");
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     layout->addWidget(status_);
@@ -1275,12 +1345,24 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         filtersChanged();
     });
     connect(hub_, &EventHub::eventBatch, this, [this](const QVector<RawEvent> &b) {
-        for (const auto &e : b)
-            if (!e.serial && channel_->findText(e.channel) < 0)
-                channel_->addItem(e.channel);
+        if (!workspaceManaged_)
+            for (const auto &e : b)
+                if (!e.serial && channel_->findText(e.channel) < 0)
+                    channel_->addItem(e.channel);
         if (!frozen_) {
             QSignalBlocker selection(table_->selectionModel());
-            model_->append(b);
+            if (!workspaceManaged_)
+                model_->append(b);
+            else if ((workspaceReplay_ && hub_->replayMode()) ||
+                     (workspaceOnline_ && !workspaceReplay_ && !hub_->replayMode() &&
+                      hub_->externalCanGeneration() == workspaceGeneration_ &&
+                      hub_->externalCanChannels().contains(workspaceChannel_))) {
+                QVector<RawEvent> accepted;
+                for (const auto &e : b)
+                    if (acceptsWorkspaceEvent(e))
+                        accepted.append(e);
+                model_->append(accepted);
+            }
             followLatest();
         }
         refreshStatus();
@@ -1290,21 +1372,22 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         ++sceneGeneration_;
         linkMessage_.clear();
         QSignalBlocker selection(table_->selectionModel());
-        model_->replace(hub_->snapshot());
+        model_->replace(workspaceSnapshot());
         followLatest();
         refreshStatus();
     });
     connect(hub_, &EventHub::stateChanged, this, &TracePanel::refreshStatus);
-    model_->replace(hub_->snapshot());
+    model_->replace(workspaceSnapshot());
     filtersChanged();
 }
 void TracePanel::filtersChanged() {
+    enforceWorkspaceChannel();
     linkMessage_.clear();
-    proxy_->filters(channel_->currentText(), direction_->currentText(), frameType_->currentIndex(),
+    proxy_->filters(workspaceManaged_ ? workspaceChannel_ : channel_->currentText(), direction_->currentText(), frameType_->currentIndex(),
                     idFormat_->currentIndex(), idMode_->currentIndex(), id_->text(), hex_->text(),
                     changedOnly_->isChecked());
     const QString error = proxy_->error();
-    filterStatus_->setText(error.isEmpty()
+    setElidingStatus(filterStatus_, error.isEmpty()
                                ? (idMode_->currentIndex() == 0
                                       ? QStringLiteral("精确 ID · HEX 双位字节 / ??")
                                       : QStringLiteral("旧版子串匹配 · 非数值精确；HEX 双位字节 / ??"))
@@ -1320,11 +1403,16 @@ void TracePanel::filtersChanged() {
 void TracePanel::refreshStatus() {
     const QString err = proxy_->error();
     statusTone(status_, !err.isEmpty());
-    status_->setText(
+    setElidingStatus(status_,
         (err.isEmpty() ? QString() : err + QStringLiteral(" · ")) +
         (linkMessage_.isEmpty() ? QString() : linkMessage_ + QStringLiteral(" | ")) +
         QStringLiteral("%1 | 显示 %2 行 · 原始 CAN 缓存 %3 / 10000 · 视图滚动裁剪 %4 帧（不等于采集丢包）%5")
-            .arg(hub_->replayMode() ? QStringLiteral("离线回放 · 禁止发送")
+            .arg(workspaceManaged_ ? (workspaceChannel_.isEmpty() ? QStringLiteral("未绑定 · 不接收")
+                                      : workspaceReplay_ ? QStringLiteral("历史绑定 · 禁止发送")
+                                      : workspaceOnline_ && hub_->externalCanGeneration() == workspaceGeneration_
+                                          ? QStringLiteral("绑定 %1 · 真实事件").arg(workspaceChannel_)
+                                          : QStringLiteral("绑定 %1 · 离线只读").arg(workspaceChannel_))
+                 : hub_->replayMode() ? QStringLiteral("离线回放 · 禁止发送")
                  : hub_->externalCanActive()
                      ? (hub_->externalCanTxMode()
                             ? (hub_->recording() ? QStringLiteral("ZLG 真实台架 · 录制中")
@@ -1350,7 +1438,97 @@ void TracePanel::refreshTheme() {
     table_->viewport()->update();
     table_->horizontalHeader()->viewport()->update();
 }
+bool TracePanel::acceptsWorkspaceEvent(const RawEvent &e) const {
+    if (!workspaceManaged_)
+        return true;
+    if (workspaceChannel_.isEmpty() || e.serial || e.channel != workspaceChannel_)
+        return false;
+    if (workspaceReplay_)
+        return hub_->replayMode();
+    if (hub_->replayMode() || !workspaceHadSession_ || !workspaceEpoch_ || e.epoch != workspaceEpoch_)
+        return false;
+    return e.sourceKey == QStringLiteral("physical/") + workspaceChannel_ +
+                              (e.tx ? QStringLiteral("/tx") : QStringLiteral("/rx"));
+}
+QVector<RawEvent> TracePanel::workspaceSnapshot() const {
+    auto events = hub_->snapshot();
+    if (workspaceManaged_)
+        events.erase(std::remove_if(events.begin(), events.end(),
+                                    [this](const RawEvent &e) { return !acceptsWorkspaceEvent(e); }), events.end());
+    return events;
+}
+void TracePanel::enforceWorkspaceChannel() {
+    if (!workspaceManaged_)
+        return;
+    const auto text = workspaceChannel_.isEmpty() ? QStringLiteral("未绑定") : workspaceChannel_;
+    if (channel_->count() != 1 || channel_->currentText() != text) {
+        QSignalBlocker b(channel_);
+        channel_->clear();
+        channel_->addItem(text);
+        channel_->setCurrentIndex(0);
+    }
+    channel_->setEnabled(false);
+}
+void TracePanel::setWorkspaceBinding(const QString &channel, bool online, quint64 generation, bool replaySource) {
+    const QString target = channel == "CAN0" || channel == "CAN1" ? channel : QString();
+    const bool newIdentity = !workspaceManaged_ || target != workspaceChannel_ || workspaceReplay_ != replaySource;
+    const bool active = !target.isEmpty() && !replaySource && online && generation &&
+                        !hub_->replayMode() && hub_->externalCanGeneration() == generation &&
+                        hub_->externalCanChannels().contains(target);
+    const bool newSession = active && (!workspaceHadSession_ || workspaceGeneration_ != generation);
+    if (!newIdentity && !newSession && workspaceOnline_ == active)
+        return;
+    workspaceManaged_ = true;
+    workspaceChannel_ = target;
+    workspaceReplay_ = replaySource;
+    workspaceOnline_ = active;
+    if (newIdentity || newSession) {
+        workspaceHadSession_ = false;
+        workspaceEpoch_ = workspaceGeneration_ = 0;
+    }
+    if (active) {
+        workspaceHadSession_ = true;
+        workspaceEpoch_ = workspaceGeneration_ = generation;
+    }
+    ++workspaceBindingRevision_;
+    ++sceneGeneration_;
+    lastNotifiedSeq_ = 0;
+    enforceWorkspaceChannel();
+    {
+        QSignalBlocker b(table_->selectionModel());
+        table_->selectionModel()->clear();
+        proxy_->setWorkspaceGuard([this](const RawEvent &e) { return acceptsWorkspaceEvent(e); });
+        // Rebinding always resets the scoped history, even if the alias repeats.
+        // Disconnect retains only the previous exact session's read-only events.
+        if (newIdentity || newSession)
+            model_->replace(workspaceSnapshot());
+    }
+    filtersChanged();
+}
+void TracePanel::resetWorkspaceConfiguration() {
+    {
+        QSignalBlocker panel(this);
+        QSignalBlocker selection(table_->selectionModel());
+        setWorkspaceBinding({}, false);
+        search_->clear();
+        filterTimer_->stop();
+        applyConfig(QJsonObject());
+        table_->sortByColumn(0, Qt::AscendingOrder);
+        table_->clearSelection();
+        table_->setCurrentIndex({});
+        model_->replace({});
+        lastNotifiedSeq_ = 0;
+        ++sceneGeneration_;
+        linkMessage_.clear();
+        refreshStatus();
+    }
+    emit configChanged();
+}
 void TracePanel::setChannelFilter(const QString &ch) {
+    if (workspaceManaged_) {
+        enforceWorkspaceChannel();
+        return;
+    }
     choose(channel_, ch.isEmpty() ? QStringLiteral("全部") : ch);
 }
 void TracePanel::showAggregate(bool on) {
@@ -1365,7 +1543,7 @@ void TracePanel::setFrozen(bool on) {
         frozenCheck_->setChecked(on);
     }
     if (!on) {
-        model_->replace(hub_->snapshot());
+        model_->replace(workspaceSnapshot());
         followLatest();
     }
     refreshStatus();
@@ -1385,7 +1563,8 @@ void TracePanel::setDbcNames(const QString &channel, const QHash<quint64, QStrin
 }
 
 void TracePanel::focusFilter(const QString &ch, quint32 frameId, bool extended, bool fd, bool tx) {
-    if (frameId > (extended ? 0x1fffffffU : 0x7ffU))
+    if (frameId > (extended ? 0x1fffffffU : 0x7ffU) ||
+        (workspaceManaged_ && (workspaceChannel_.isEmpty() || ch != workspaceChannel_)))
         return;
     QJsonObject f{{"channel", ch},
                   {"direction", tx ? "TX" : "RX"},
@@ -1411,12 +1590,12 @@ bool TracePanel::revealEvent(quint64 seq, bool adjustDisplayOnly) {
         lastNotifiedSeq_ = 0;
         linkMessage_ = message;
         refreshStatus();
-        status_->setToolTip(message);
+        status_->setToolTip(status_->text());
         return false;
     };
     RawEvent event;
     bool changed = false;
-    if (!seq || !model_->rawEvent(seq, &event, &changed) || event.serial) {
+    if (!seq || !model_->rawEvent(seq, &event, &changed) || event.serial || !acceptsWorkspaceEvent(event)) {
         return fail(
             QStringLiteral("事件 #%1 不在当前 CAN Trace 缓存（可能为串口/冻结/滚动裁剪）；未跳转邻近事件")
                 .arg(seq));
@@ -1453,7 +1632,7 @@ bool TracePanel::revealEvent(quint64 seq, bool adjustDisplayOnly) {
                        .arg(event.channel, formatId(event.can.id), direction(event),
                             adjustDisplayOnly ? QStringLiteral("可能已调整") : QStringLiteral("保留"));
     refreshStatus();
-    status_->setToolTip(linkMessage_);
+    status_->setToolTip(status_->text());
     return true;
 }
 
@@ -1541,11 +1720,12 @@ void TracePanel::nextMatch() {
                 return;
             }
     }
-    status_->setText(QStringLiteral("当前筛选结果中无匹配项"));
+    setElidingStatus(status_, QStringLiteral("当前筛选结果中无匹配项"));
+    status_->setToolTip(status_->text());
 }
 
 QJsonObject TracePanel::filterConfig() const {
-    return {{"channel", channel_->currentText()},
+    return {{"channel", workspaceManaged_ ? workspaceChannel_ : channel_->currentText()},
             {"direction", direction_->currentText()},
             {"id", id_->text()},
             {"hex", hex_->text()},
@@ -1564,7 +1744,8 @@ void TracePanel::applyFilterConfig(const QJsonObject &o) {
         QSignalBlocker a(channel_), b(direction_), c(id_), d(hex_), e(idMode_), f(frameType_), g(idFormat_),
             h(changedOnly_);
         int ch = channel_->findText(text("channel", 128)), dir = direction_->findText(text("direction", 16));
-        channel_->setCurrentIndex(ch < 0 ? 0 : ch);
+        if (!workspaceManaged_)
+            channel_->setCurrentIndex(ch < 0 ? 0 : ch);
         direction_->setCurrentIndex(dir < 0 ? 0 : dir);
         id_->setText(text("id", 512));
         hex_->setText(text("hex", 512));
@@ -1793,36 +1974,16 @@ bool TracePanel::exportVisibleCsv(const QString &path, QString *error) const {
     return true;
 }
 
-namespace {
-class TerminalToneDelegate final : public QStyledItemDelegate {
-  public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-  protected:
-    void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override {
-        QStyledItemDelegate::initStyleOption(option, index);
-        if (option->state & QStyle::State_Selected)
-            return;
-        const auto line = index.data(Qt::UserRole + 3).value<TerminalLine>();
-        QColor color;
-        if (line.uncertain || line.text.contains("WARN", Qt::CaseInsensitive))
-            color = theme::color(theme::Tone::Warning);
-        else if (line.text.contains("ERROR", Qt::CaseInsensitive))
-            color = theme::color(theme::Tone::Danger);
-        else if (line.tx)
-            color = theme::color(theme::Tone::Primary);
-        if (color.isValid())
-            option->palette.setColor(QPalette::Text, color);
-    }
-};
-} // namespace
 TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     : QWidget(parent), hub_(hub), kind_(kind) {
     setObjectName(kind == Kind::Console ? "consolePanel" : kind == Kind::Log ? "logPanel" : "uartPanel");
     auto *l = new QVBoxLayout(this);
     l->setContentsMargins(5, 5, 5, 5);
     l->setSpacing(4);
-    auto *bar = new QHBoxLayout;
+    bindingBar_ = new QWidget(this);
+    bindingBar_->setObjectName("terminalBindingBar");
+    auto *bar = new QHBoxLayout(bindingBar_);
+    bar->setContentsMargins(0, 0, 0, 0);
     bar->setSpacing(3);
     channel_ =
         choices(this, kind == Kind::Uart ? QStringList{QStringLiteral("COM7")}
@@ -1833,21 +1994,26 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     channel_->setMinimumContentsLength(5);
     channel_->setFixedWidth(kind == Kind::Uart ? 136 : 72);
     channel_->setObjectName("terminalChannel");
+    channel_->setAccessibleName(QStringLiteral("终端数据源"));
     bar->addWidget(channel_);
     if (kind != Kind::Uart) {
         rx_ = new QLineEdit(kind == Kind::Log ? "0x100" : "0x580", this);
         rx_->setObjectName("terminalRxId");
-        rx_->setFixedWidth(57);
+        rx_->setMinimumWidth(60);
+        rx_->setMaximumWidth(108);
+        rx_->setAccessibleName(QStringLiteral("接收 CAN ID"));
         rx_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         bar->addWidget(label(QStringLiteral("RX"), this));
-        bar->addWidget(rx_);
+        bar->addWidget(rx_, 1);
         if (kind == Kind::Console) {
             tx_ = new QLineEdit("0x581", this);
             tx_->setObjectName("consoleTxId");
-            tx_->setFixedWidth(57);
+            tx_->setMinimumWidth(60);
+            tx_->setMaximumWidth(108);
+            tx_->setAccessibleName(QStringLiteral("发送 CAN ID"));
             tx_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
             bar->addWidget(label(QStringLiteral("TX"), this));
-            bar->addWidget(tx_);
+            bar->addWidget(tx_, 1);
         }
     }
     codec_ = choices(this, {QStringLiteral("UTF-8"), QStringLiteral("Latin-1")});
@@ -1856,7 +2022,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     framing_->setObjectName("terminalFraming");
     framing_->setCurrentIndex(kind == Kind::Uart ? 1 : 0);
     bar->addStretch();
-    l->addLayout(bar);
+    l->addWidget(bindingBar_);
     codec_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     codec_->setMinimumContentsLength(5);
     framing_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -1866,8 +2032,10 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     auto *settings = new QPushButton(QStringLiteral("视图"), this);
     settings->setObjectName("terminalViewSettings");
     secondaryButton(settings, QStringLiteral("settings"));
-    settings->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-    settings->setToolTip(QStringLiteral("解码、分帧、HEX、跟随、超时、RX 格式、复制和保存视图"));
+    settings->setText({});
+    settings->setAccessibleName(QStringLiteral("终端视图设置"));
+    settings->setFixedWidth(38);
+    settings->setToolTip(QStringLiteral("视图设置：解码、分帧、超时、RX 格式、复制和保存视图"));
     auto *menu = new QMenu(settings);
     settings->setMenu(menu);
     // Secondary controls stay accessible via a compact settings popup, avoiding a
@@ -1898,7 +2066,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     copy->setObjectName("terminalCopy");
     auto *save = new QPushButton(QStringLiteral("保存视图"), this);
     save->setObjectName("terminalSaveView");
-    tools->addWidget(follow_);
+    follow_->setToolTip(QStringLiteral("跟随最新数据；手动滚动暂停跟随"));
     tools->addWidget(label(QStringLiteral("行超时"), settingsWidget));
     tools->addWidget(timeout_);
     settingsLayout->addLayout(tools);
@@ -1923,6 +2091,10 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     auto *settingsAction = new QWidgetAction(menu);
     settingsAction->setDefaultWidget(settingsWidget);
     menu->addAction(settingsAction);
+    menu->addSeparator();
+    auto *highlightMenuAction = menu->addAction(QStringLiteral("关键词高亮规则…"), this,
+                                                 &TerminalPanel::showHighlightRules);
+    highlightMenuAction->setObjectName("terminalHighlightMenuAction");
     connect(copy, &QPushButton::clicked, this, &TerminalPanel::copySelection);
     connect(save, &QPushButton::clicked, this, &TerminalPanel::saveView);
     filter_ = new QLineEdit(this);
@@ -1930,7 +2102,10 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     filter_->setPlaceholderText(QStringLiteral("筛选 / 查找"));
     filter_->setClearButtonEnabled(true);
     auto *filterBar = new QHBoxLayout;
-    filter_->setMinimumWidth(65);
+    filterBar->setContentsMargins(0, 0, 0, 0);
+    filterBar->setSpacing(3);
+    filter_->setMinimumWidth(60);
+    filter_->setAccessibleName(QStringLiteral("筛选 / 查找终端内容"));
     filterBar->addWidget(filter_, 1);
     auto *next = new QPushButton(QStringLiteral("下一项"), this);
     next->setObjectName("terminalNext");
@@ -1940,7 +2115,15 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     next->setToolTip(QStringLiteral("查找下一项（回车）"));
     next->setFixedWidth(30);
     filterBar->addWidget(hex_);
+    filterBar->addWidget(follow_);
     filterBar->addWidget(next);
+    highlightButton_ = new QPushButton(QStringLiteral("Aa"), this);
+    highlightButton_->setObjectName("terminalHighlightRules");
+    theme::setRole(highlightButton_, "tool");
+    highlightButton_->setFixedWidth(30);
+    highlightButton_->setAccessibleName(QStringLiteral("关键词高亮规则"));
+    filterBar->addWidget(highlightButton_);
+    connect(highlightButton_, &QPushButton::clicked, this, &TerminalPanel::showHighlightRules);
     filterBar->addWidget(settings);
     l->addLayout(filterBar);
     connect(next, &QPushButton::clicked, this, &TerminalPanel::nextMatch);
@@ -1956,10 +2139,16 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     lines_->setObjectName("terminalLines");
     lines_->setUniformItemSizes(false);
     lines_->setAlternatingRowColors(true);
-    lines_->setItemDelegate(new TerminalToneDelegate(lines_));
+    highlightDelegate_ = new TerminalHighlightDelegate(lines_);
+    lines_->setItemDelegate(highlightDelegate_);
+    highlightDelegate_->setRules(TerminalHighlightEngine::defaults());
+    updateHighlightPresentation();
     lines_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     lines_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     lines_->setWordWrap(true);
+    lines_->setResizeMode(QListView::Adjust);
+    lines_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    lines_->setTextElideMode(Qt::ElideRight);
     lines_->setToolTip(
         kind == Kind::Uart
             ? QStringLiteral("点击保留精确 UART 源事件，回车明确查询附近 CAN；附近时间不等于同一帧或因果。")
@@ -1969,7 +2158,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     lines_->setMinimumHeight(38);
     lines_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     l->addWidget(lines_, 1);
-    pending_ = label(QStringLiteral("等待数据"), this);
+    pending_ = elidingStatusLabel(QStringLiteral("等待数据"), this);
     pending_->setObjectName("terminalPending");
     pending_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     l->addWidget(pending_);
@@ -2011,7 +2200,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
         connect(brs_, &QCheckBox::toggled, this, [this] { emit configChanged(); });
         connect(extended_, &QCheckBox::toggled, this, [this] { emit configChanged(); });
     }
-    state_ = label(QString(), this);
+    state_ = kind == Kind::Console ? elidingStatusLabel(QString(), this) : label(QString(), this);
     state_->setObjectName("terminalState");
     if (kind == Kind::Console) {
         state_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -2067,7 +2256,8 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
         partialCount_ = 0;
         sourceGapCount_ = 0;
         sourceProgress_.clear();
-        pending_->setText(QStringLiteral("显示已清；原始记录保留"));
+        setElidingStatus(pending_, QStringLiteral("显示已清；原始记录保留"));
+        pending_->setToolTip(pending_->text());
     });
     connect(hub_, &EventHub::eventBatch, this, &TerminalPanel::ingest);
     connect(hub_, &EventHub::reset, this, &TerminalPanel::rebuild);
@@ -2114,14 +2304,146 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     rebuild();
     updateState();
 }
+bool TerminalPanel::acceptsWorkspaceEvent(const RawEvent &e) const {
+    if (!workspaceManaged_)
+        return true;
+    if (workspaceChannel_.isEmpty() || e.channel != workspaceChannel_)
+        return false;
+    if (workspaceReplay_)
+        return hub_->replayMode();
+    if (hub_->replayMode() || !workspaceHadSession_ || !workspaceEpoch_ || e.epoch != workspaceEpoch_)
+        return false;
+    if (kind_ == Kind::Uart)
+        return e.serial && !e.tx && e.sourceKey == QStringLiteral("serial/") + workspaceChannel_;
+    return !e.serial && e.sourceKey == QStringLiteral("physical/") + workspaceChannel_ +
+                                          (e.tx ? QStringLiteral("/tx") : QStringLiteral("/rx"));
+}
+bool TerminalPanel::managedCanSend() const {
+    return !workspaceManaged_ ||
+        (kind_ == Kind::Console && !workspaceChannel_.isEmpty() && workspaceOnline_ && !workspaceReplay_ &&
+         workspaceGeneration_ && !hub_->isMockRunning() && !hub_->replayMode() && hub_->externalCanTxMode() &&
+         hub_->txArmed() && hub_->externalCanGeneration() == workspaceGeneration_ &&
+         hub_->externalCanChannels().contains(workspaceChannel_));
+}
+void TerminalPanel::setOuterBindingHeader(bool provided) {
+    if (outerBindingHeader_ == provided)
+        return;
+    outerBindingHeader_ = provided;
+    updateBindingPresentation();
+}
+void TerminalPanel::updateBindingPresentation() {
+    const bool outerOwnsSource = workspaceManaged_ && outerBindingHeader_;
+    const auto show = [](QWidget *widget, bool visible) {
+        if (widget->isHidden() == visible)
+            widget->setVisible(visible);
+    };
+    show(channel_, !outerOwnsSource);
+    show(state_, !outerOwnsSource);
+    show(bindingBar_, !outerOwnsSource || kind_ != Kind::Uart);
+}
+void TerminalPanel::enforceWorkspaceChannel() {
+    if (!workspaceManaged_)
+        return;
+    const auto text = workspaceChannel_.isEmpty() ? QStringLiteral("未绑定") : workspaceChannel_;
+    if (channel_->isEditable() || channel_->count() != 1 || channel_->currentText() != text) {
+        QSignalBlocker b(channel_);
+        channel_->setEditable(false);
+        channel_->clear();
+        channel_->addItem(text);
+        channel_->setCurrentIndex(0);
+    }
+    channel_->setEnabled(false);
+}
+void TerminalPanel::setWorkspaceBinding(const QString &channel, bool online, quint64 generation, bool replaySource) {
+    const bool validCan = channel == "CAN0" || channel == "CAN1";
+    const bool validUart = !channel.isEmpty() && channel.size() <= 128 && channel.trimmed() == channel &&
+                          std::none_of(channel.cbegin(), channel.cend(), [](QChar c) {
+                              return c.category() == QChar::Other_Control;
+                          }) &&
+                          (replaySource || (channel.startsWith(QStringLiteral("SERIAL:")) && channel.size() > 7));
+    const QString target = (kind_ == Kind::Uart ? validUart : validCan) ? channel : QString();
+    const bool newIdentity = !workspaceManaged_ || target != workspaceChannel_ || workspaceReplay_ != replaySource;
+    const quint64 epoch = kind_ == Kind::Uart ? hub_->externalSerialEpoch(target) : hub_->externalCanGeneration();
+    const bool active = !target.isEmpty() && !replaySource && online && generation && epoch &&
+                        !hub_->replayMode() &&
+                        (kind_ == Kind::Uart || (generation == epoch && hub_->externalCanChannels().contains(target)));
+    const bool newSession = active && (!workspaceHadSession_ || workspaceGeneration_ != generation || workspaceEpoch_ != epoch);
+    if (!newIdentity && !newSession && workspaceOnline_ == active)
+        return;
+    workspaceManaged_ = true;
+    workspaceChannel_ = target;
+    workspaceReplay_ = replaySource;
+    workspaceOnline_ = active;
+    if (newIdentity || newSession) {
+        workspaceHadSession_ = false;
+        workspaceGeneration_ = workspaceEpoch_ = 0;
+    }
+    if (active) {
+        workspaceHadSession_ = true;
+        workspaceGeneration_ = generation;
+        workspaceEpoch_ = epoch;
+    }
+    ++workspaceBindingRevision_;
+    ++lineGeneration_;
+    if (input_)
+        input_->clear();
+    enforceWorkspaceChannel();
+    updateBindingPresentation();
+    if (newIdentity || newSession)
+        rebuild();
+    else {
+        // Finish retained partial text visibly, never as new live trigger input.
+        if (!active && workspaceHadSession_ && !workspaceReplay_) {
+            QScopedValueRollback<bool> rebuilding(rebuilding_, true);
+            for (auto it = streams_.begin(); it != streams_.end(); ++it) {
+                const auto &st = it.value();
+                if (!st.pending.isEmpty())
+                    appendLine(st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true,
+                               st.fragments, QStringLiteral("数据源已断开"), st.firstNs);
+            }
+            streams_.clear();
+            refreshPending();
+        }
+        updateState();
+    }
+    emit configChanged();
+}
+void TerminalPanel::resetWorkspaceConfiguration() {
+    {
+        QSignalBlocker panel(this);
+        setWorkspaceBinding({}, false);
+        filterTimer_->stop();
+        if (input_)
+            input_->clear();
+        QJsonObject defaults{{"framing", kind_ == Kind::Uart ? 1 : 0},
+                             {"codec", 0}, {"hex", false}, {"filter", ""},
+                             {"follow", true}, {"timeoutMs", 1500},
+                             {"rxIdFormat", 0}, {"rxFrameFormat", 0}};
+        if (kind_ != Kind::Uart)
+            defaults["rx"] = kind_ == Kind::Log ? QStringLiteral("0x100") : QStringLiteral("0x580");
+        if (kind_ == Kind::Console) {
+            defaults["tx"] = QStringLiteral("0x581");
+            defaults["fd"] = true;
+            defaults["extended"] = false;
+            defaults["brs"] = false;
+        }
+        applyConfig(defaults);
+        filterTimer_->stop();
+    }
+    emit configChanged();
+}
 void TerminalPanel::setChannel(const QString &ch) {
+    if (workspaceManaged_) {
+        enforceWorkspaceChannel();
+        return;
+    }
     choose(channel_, ch);
 }
 CanRxFilter TerminalPanel::currentRxFilter() const {
     CanRxFilter f;
     if (!rx_)
         return f;
-    f.channel = channel_->currentText();
+    f.channel = workspaceManaged_ ? workspaceChannel_ : channel_->currentText();
     f.idFormat = rxIdFormat_ ? rxIdFormat_->currentIndex() : 0;
     f.frameFormat = rxFrameFormat_ ? rxFrameFormat_->currentIndex() : 0;
     f.valid = (f.channel == "CAN0" || f.channel == "CAN1") && parseId(rx_->text(), &f.id) &&
@@ -2129,7 +2451,9 @@ CanRxFilter TerminalPanel::currentRxFilter() const {
     return f;
 }
 bool TerminalPanel::passiveLogSubscription(CanRxFilter *out) const {
-    if (kind_ != Kind::Log || !appliedRx_.valid || !out)
+    if (kind_ != Kind::Log || !appliedRx_.valid || !out ||
+        (workspaceManaged_ && (workspaceChannel_.isEmpty() ||
+         (!workspaceHadSession_ && !workspaceReplay_) || (hub_->replayMode() != workspaceReplay_))))
         return false;
     *out = appliedRx_;
     return true;
@@ -2138,7 +2462,8 @@ bool TerminalPanel::refreshConfig() {
     quint32 id = 0;
     bool ok = !rx_ || currentRxFilter().valid;
     const QString rxStyle =
-        ok ? QString() : QStringLiteral("border:1px solid %1;").arg(theme::color(theme::Tone::Danger).name());
+        ok || (workspaceManaged_ && workspaceChannel_.isEmpty())
+            ? QString() : QStringLiteral("border:1px solid %1;").arg(theme::color(theme::Tone::Danger).name());
     if (rx_ && rx_->styleSheet() != rxStyle)
         rx_->setStyleSheet(rxStyle);
     bool txok = !tx_ || parseId(tx_->text(), &id);
@@ -2150,6 +2475,7 @@ bool TerminalPanel::refreshConfig() {
     return ok && txok;
 }
 void TerminalPanel::rebuild() {
+    enforceWorkspaceChannel();
     QSignalBlocker b(lines_);
     rebuilding_ = true;
     focusedFragmentSeq_ = 0;
@@ -2171,7 +2497,7 @@ void TerminalPanel::rebuild() {
     updateState();
 }
 void TerminalPanel::ingest(const QVector<RawEvent> &batch) {
-    if (kind_ == Kind::Uart) {
+    if (kind_ == Kind::Uart && !workspaceManaged_) {
         QSignalBlocker b(channel_);
         for (const auto &e : batch)
             if (e.serial && !e.channel.isEmpty() && e.channel.size() <= 128 &&
@@ -2179,16 +2505,23 @@ void TerminalPanel::ingest(const QVector<RawEvent> &batch) {
                 channel_->addItem(e.channel);
     }
     refreshConfig();
+    const bool workspaceLive = workspaceOnline_ && !workspaceReplay_ && !hub_->replayMode() &&
+        (kind_ == Kind::Uart
+             ? hub_->externalSerialEpoch(workspaceChannel_) == workspaceEpoch_ && workspaceEpoch_ != 0
+             : hub_->externalCanGeneration() == workspaceGeneration_ && workspaceGeneration_ != 0 &&
+                   hub_->externalCanChannels().contains(workspaceChannel_));
     for (const auto &e : batch)
         if (e.seq > highestSeenSeq_) {
             highestSeenSeq_ = e.seq;
-            consume(e);
+            if (!workspaceManaged_ || workspaceLive || (workspaceReplay_ && hub_->replayMode()) || rebuilding_)
+                consume(e);
         }
     refreshPending();
     followLatest();
 }
 void TerminalPanel::consume(const RawEvent &e) {
-    if (e.channel != channel_->currentText())
+    if (e.channel != (workspaceManaged_ ? workspaceChannel_ : channel_->currentText()) ||
+        !acceptsWorkspaceEvent(e))
         return;
     if (kind_ == Kind::Uart) {
         if (!e.serial || e.tx)
@@ -2371,6 +2704,7 @@ void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByt
     if (!rebuilding_ && !e.tx && !line.rawFragment)
         emit textLineReady(line);
 
+    const int payloadLengthBeforePrefix = int(rendered.size());
     if (partial) {
         ++partialCount_;
         rendered.prepend(reason.startsWith(QStringLiteral("源序号间断后首行"))
@@ -2378,12 +2712,18 @@ void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByt
                          : reason.isEmpty() ? QStringLiteral("[未终结，超限分段] ")
                                             : QStringLiteral("[未终结，%1] ").arg(reason));
     }
+    const int payloadPrefix = int(rendered.size()) - payloadLengthBeforePrefix;
+    const int payloadVisible = qMax(0, qMin(int(line.text.size()), DisplayLineLimit - payloadPrefix));
     if (rendered.size() > DisplayLineLimit)
         rendered = rendered.left(DisplayLineLimit) + QStringLiteral(" … [显示截断，原始事件保留]");
     QString full = QStringLiteral("%1  %2  %3").arg(elapsed(e.monoNs), dir, rendered);
     QSignalBlocker itemSignals(lines_);
     auto *item = new QListWidgetItem(full, lines_);
     item->setData(Qt::UserRole + 3, QVariant::fromValue(line));
+    // Highlighting matches displayed payload only; timestamps, RX/TX metadata
+    // and truncation annotations are not fed into the rule engine.
+    item->setData(Qt::UserRole + 4, int(full.size() - rendered.size()) + payloadPrefix);
+    item->setData(Qt::UserRole + 5, payloadVisible);
     QVariantList refs;
     QStringList ids;
     for (auto n : line.fragmentSeqs) {
@@ -2448,13 +2788,15 @@ void TerminalPanel::refreshPending() {
     if (sourceGapCount_)
         state += QStringLiteral(" · 源间断 %1").arg(sourceGapCount_);
     TerminalLine line;
-    QString selection;
+    QString selection, compactSelection;
     if (currentLine(&line)) {
         const quint64 focus =
             line.fragmentSeqs.contains(focusedFragmentSeq_) ? focusedFragmentSeq_ : line.lastSeq;
         const QString boundary = line.rawFragment ? QStringLiteral("分片")
                                  : line.complete  ? QStringLiteral("行")
                                                   : QStringLiteral("未完结");
+        compactSelection = QStringLiteral("#%1%2 · ").arg(focus)
+                               .arg(line.uncertain ? QStringLiteral("?") : QString());
         selection = QStringLiteral("%1 #%2 · %3片%4 · %5%6 | ")
                         .arg(line.serial ? QStringLiteral("UART") : QStringLiteral("CAN"))
                         .arg(focus)
@@ -2467,15 +2809,23 @@ void TerminalPanel::refreshPending() {
         selection = QStringLiteral("等待独立数据源 | ");
     if (!linkFeedback_.isEmpty())
         selection = linkFeedback_ + QStringLiteral(" | ") + selection;
-    pending_->setText(selection + state);
+    QString counts = QStringLiteral("行 %1 · 待 %2B · 裁剪 %3 · 部分 %4")
+                         .arg(lines_->count()).arg(count).arg(rolledLines_).arg(partialCount_);
+    if (sourceGapCount_)
+        counts += QStringLiteral(" · 断 %1").arg(sourceGapCount_);
+    setElidingStatus(pending_, selection + state, compactSelection + counts, counts);
     pending_->setToolTip(
+        (highlightConfigWarning_.isEmpty() ? QString() : highlightConfigWarning_ + QStringLiteral("\n")) +
         selection + state +
         (currentLine(&line) ? QStringLiteral("\n") + lines_->currentItem()->toolTip() : QString()) +
         QStringLiteral("\n仅窗口滚动缓存，裁剪不等于采集丢包或原始记录丢失。"
                        "\n源间断含历史中途起点/序号异常，仅表明该源内容可能不连续，不能归因到特定 CAN ID。"));
 }
 void TerminalPanel::flushTimeouts() {
-    if (hub_->replayMode() || timeout_->value() == 0 || rebuilding_)
+    if (hub_->replayMode() || timeout_->value() == 0 || rebuilding_ ||
+        (workspaceManaged_ && (!workspaceOnline_ ||
+          (kind_ == Kind::Uart ? hub_->externalSerialEpoch(workspaceChannel_) != workspaceEpoch_
+                              : hub_->externalCanGeneration() != workspaceGeneration_))))
         return;
     bool flushed = false;
     const auto now = arrivalClock_.elapsed();
@@ -2742,6 +3092,12 @@ void TerminalPanel::followLatest() {
     lines_->scrollToBottom();
 }
 void TerminalPanel::updateState() {
+    enforceWorkspaceChannel();
+    if (workspaceManaged_ && kind_ == Kind::Console && input_ &&
+        (workspaceChannel_.isEmpty() || !workspaceOnline_ || workspaceReplay_ ||
+         hub_->externalCanGeneration() != workspaceGeneration_ ||
+         !hub_->externalCanChannels().contains(workspaceChannel_)))
+        input_->clear();
     if (kind_ != Kind::Console) {
         state_->setText(hub_->replayMode() ? QStringLiteral("回放") : QStringLiteral("RX ONLY"));
         state_->setToolTip(kind_ == Kind::Log
@@ -2749,23 +3105,80 @@ void TerminalPanel::updateState() {
                                : QStringLiteral("%1 · UART 只接收").arg(channel_->currentText()));
     } else {
         const bool physical = hub_->externalCanTxMode();
-        const bool allow = hub_->txArmed() && !hub_->replayMode() && refreshConfig() &&
+        const bool allow = managedCanSend() && hub_->txArmed() && !hub_->replayMode() && refreshConfig() &&
                            (!hub_->externalCanActive() ||
                             (physical && hub_->externalCanChannels().contains(channel_->currentText())));
         send_->setEnabled(allow);
-        send_->setText(physical ? QStringLiteral("真实发送…") : QStringLiteral("仿真发送"));
-        state_->setText(hub_->replayMode()          ? QStringLiteral("回放 · TX 禁止")
+        send_->setText(physical || workspaceManaged_ ? QStringLiteral("真实发送…") : QStringLiteral("仿真发送"));
+        const auto fullState = hub_->replayMode()          ? QStringLiteral("回放 · TX 禁止")
                         : physical                  ? (allow ? QStringLiteral("真实台架 · 每条命令需确认")
                                                              : QStringLiteral("真实台架 · TX 锁定 / 设备页授权"))
                         : hub_->externalCanActive() ? QStringLiteral("ZLG RX-only · TX 禁止")
                         : allow                     ? QStringLiteral("仿真已授权 · 每次发送需确认")
-                                                    : QStringLiteral("TX 锁定 · 仅接收"));
+                                                    : QStringLiteral("TX 锁定 · 仅接收");
+        setElidingStatus(state_, fullState, allow ? QStringLiteral("TX 已授权 · 每次确认")
+                                                : QStringLiteral("TX 锁定 · 只收"));
         state_->setToolTip(state_->text());
         statusTone(state_, false);
         const auto role = allow ? QStringLiteral("pill") : QStringLiteral("muted");
         if (state_->property("rdRole").toString() != role)
             theme::setRole(state_, role);
     }
+    if (workspaceManaged_) {
+        QString overrideState;
+        if (workspaceChannel_.isEmpty())
+            overrideState = QStringLiteral("未绑定");
+        else if (workspaceReplay_)
+            overrideState = QStringLiteral("历史回放 · TX 禁止");
+        else if (!workspaceOnline_)
+            overrideState = QStringLiteral("离线 · 只读");
+        if (!overrideState.isEmpty()) {
+            if (kind_ == Kind::Console)
+                setElidingStatus(state_, overrideState);
+            else
+                state_->setText(overrideState);
+        }
+        state_->setToolTip(state_->text());
+    }
+    if (send_) {
+        send_->setToolTip(state_->text() + QStringLiteral("；仅当前命令，实际发送前确认。"));
+        send_->setAccessibleDescription(send_->toolTip());
+    }
+    updateBindingPresentation();
+}
+HighlightRules TerminalPanel::highlightRules() const {
+    return highlightDelegate_ ? highlightDelegate_->rules() : HighlightRules{};
+}
+bool TerminalPanel::setHighlightRules(const HighlightRules &rules, QString *error) {
+    if (!highlightDelegate_) return false;
+    if (!highlightDelegate_->setRules(rules, error)) return false;
+    highlightConfigWarning_.clear();
+    updateHighlightPresentation();
+    // Keep scroll/selection and raw contents intact; repaint only this view.
+    const int scroll = lines_->verticalScrollBar()->value();
+    lines_->doItemsLayout();
+    lines_->viewport()->update();
+    if (follow_->isChecked()) followLatest();
+    else lines_->verticalScrollBar()->setValue(scroll);
+    refreshPending();
+    emit configChanged();
+    return true;
+}
+void TerminalPanel::updateHighlightPresentation() {
+    if (!highlightButton_ || !highlightDelegate_) return;
+    int enabled = 0;
+    for (const auto &rule : highlightDelegate_->rules()) if (rule.enabled) ++enabled;
+    const QString description = QStringLiteral("关键词高亮规则：%1 条启用。仅显示着色，不改变过滤、原始记录或发送权限。").arg(enabled);
+    highlightButton_->setToolTip(highlightConfigWarning_.isEmpty()
+                                     ? description : description + QStringLiteral("\n") + highlightConfigWarning_);
+    highlightButton_->setAccessibleDescription(description);
+}
+void TerminalPanel::showHighlightRules() {
+    TerminalHighlightDialog dialog(highlightRules(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    QString error;
+    if (!setHighlightRules(dialog.rules(), &error))
+        QMessageBox::warning(this, QStringLiteral("关键词规则无效"), error);
 }
 void TerminalPanel::refreshTheme() {
     refreshToolIcons(this);
@@ -2774,10 +3187,11 @@ void TerminalPanel::refreshTheme() {
     lines_->viewport()->update();
 }
 QJsonObject TerminalPanel::config() const {
-    QJsonObject o{{"channel", channel_->currentText()}, {"framing", framing_->currentIndex()},
+    QJsonObject o{{"channel", workspaceManaged_ ? workspaceChannel_ : channel_->currentText()}, {"framing", framing_->currentIndex()},
                   {"codec", codec_->currentIndex()},    {"hex", hex_->isChecked()},
                   {"filter", filter_->text()},          {"follow", follow_->isChecked()},
-                  {"timeoutMs", timeout_->value()}};
+                  {"timeoutMs", timeout_->value()},
+                  {"highlightRules", TerminalHighlightEngine::toJson(highlightRules())}};
     if (rx_) {
         o.insert(QStringLiteral("rx"), rx_->text());
         o.insert(QStringLiteral("rxIdFormat"), rxIdFormat_->currentIndex());
@@ -2794,6 +3208,25 @@ QJsonObject TerminalPanel::config() const {
     return o;
 }
 void TerminalPanel::applyConfig(const QJsonObject &o) {
+    // Older projects intentionally receive default rules. Managed v5 projects
+    // reject invalid arrays atomically during MainWindow project validation.
+    HighlightRules restored = TerminalHighlightEngine::defaults();
+    highlightConfigWarning_.clear();
+    if (o.contains("highlightRules")) {
+        QString error;
+        const auto value = o.value("highlightRules");
+        if (!value.isArray() ||
+            !TerminalHighlightEngine::fromJson(value.toArray(), &restored, &error)) {
+            restored = TerminalHighlightEngine::defaults();
+            highlightConfigWarning_ = QStringLiteral("关键词规则无效，已启用默认规则：%1").arg(error);
+        }
+    }
+    QString highlightError;
+    if (!highlightDelegate_->setRules(restored, &highlightError)) {
+        highlightDelegate_->setRules(TerminalHighlightEngine::defaults());
+        highlightConfigWarning_ = QStringLiteral("关键词规则无效：%1").arg(highlightError);
+    }
+    updateHighlightPresentation();
     const auto text = [&o](const char *key, const QString &fallback, int limit) {
         auto v = o.value(QLatin1String(key));
         return v.isString() ? v.toString().left(limit) : fallback;
@@ -2809,13 +3242,15 @@ void TerminalPanel::applyConfig(const QJsonObject &o) {
     {
         QSignalBlocker ch(channel_), f(framing_), co(codec_), hx(hex_), fl(filter_), fo(follow_),
             ti(timeout_);
-        QString chValue = text("channel", channel_->currentText(), 128);
-        int ci = channel_->findText(chValue);
-        if (ci >= 0)
-            channel_->setCurrentIndex(ci);
-        else if (kind_ == Kind::Uart && chValue.startsWith(QStringLiteral("SERIAL:")) && chValue.size() > 7) {
-            channel_->addItem(chValue);
-            channel_->setCurrentIndex(channel_->count() - 1);
+        if (!workspaceManaged_) {
+            QString chValue = text("channel", channel_->currentText(), 128);
+            int ci = channel_->findText(chValue);
+            if (ci >= 0)
+                channel_->setCurrentIndex(ci);
+            else if (kind_ == Kind::Uart && chValue.startsWith(QStringLiteral("SERIAL:")) && chValue.size() > 7) {
+                channel_->addItem(chValue);
+                channel_->setCurrentIndex(channel_->count() - 1);
+            }
         }
         framing_->setCurrentIndex(index("framing", framing_));
         codec_->setCurrentIndex(index("codec", codec_));
@@ -2856,7 +3291,7 @@ void TerminalPanel::applyConfig(const QJsonObject &o) {
 }
 
 void TerminalPanel::sendCommand() {
-    if (kind_ != Kind::Console || !hub_->txArmed() || hub_->replayMode() || !refreshConfig()) {
+    if (kind_ != Kind::Console || !managedCanSend() || !hub_->txArmed() || hub_->replayMode() || !refreshConfig()) {
         updateState();
         return;
     }
@@ -2870,7 +3305,10 @@ void TerminalPanel::sendCommand() {
         QMessageBox::warning(this, QStringLiteral("ID 无效"), QStringLiteral("标准帧 ID 不能超过 0x7FF"));
         return;
     }
-    const QString channel = channel_->currentText();
+    const QString channel = workspaceManaged_ ? workspaceChannel_ : channel_->currentText();
+    const auto bindingRevision = workspaceBindingRevision_;
+    const auto bindingGeneration = workspaceGeneration_;
+    const int codecIndex = codec_->currentIndex();
     const bool physical = hub_->externalCanTxMode();
     const bool fd = fd_->isChecked(), ext = extended_->isChecked(), brs = brs_->isChecked();
     const QByteArray encoded = codec_->currentIndex() == 0 ? cmd.toUtf8() : cmd.toLatin1();
@@ -2925,6 +3363,15 @@ void TerminalPanel::sendCommand() {
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
         if (!hub_->txArmed() || hub_->replayMode() || hub_->externalCanActive())
+            return;
+    }
+    if (workspaceManaged_) {
+        quint32 currentId = 0;
+        if (!managedCanSend() || workspaceBindingRevision_ != bindingRevision ||
+            workspaceGeneration_ != bindingGeneration || workspaceChannel_ != channel ||
+            !parseId(tx_->text(), &currentId) || currentId != id || input_->text() != cmd ||
+            codec_->currentIndex() != codecIndex || fd_->isChecked() != fd ||
+            extended_->isChecked() != ext || brs_->isChecked() != brs)
             return;
     }
     QString error;

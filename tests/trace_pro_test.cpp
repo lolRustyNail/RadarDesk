@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ui/trace_terminal.h"
 #include <QApplication>
+#include <QLocale>
 #include <QImage>
 #include <QColor>
 #include <QTableView>
@@ -53,10 +54,14 @@ QVariant value(QAbstractItemModel *m, quint64 seq, int col, int role = Qt::Displ
 } // namespace
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    const QLocale originalLocale;
     EventHub hub;
     TracePanel trace(&hub);
     auto *table = trace.findChild<QTableView *>("traceTable");
     check(table && table->model(), "native Trace model/view");
+    check(table->locale().toString(8) == QStringLiteral("8") &&
+          table->locale().toString(10000) == QStringLiteral("10000") && QLocale() == originalLocale,
+          "Trace numeric fields always use plain ASCII without altering the host locale");
     auto *m = table->model();
     hub.eventBatch({ev(1, 1, 0, 0x100, QByteArray::fromHex("010203")), ev(2, 2, 5, 0x200, "X"),
                     ev(3, 3, 10, 0x100, QByteArray::fromHex("010403")),

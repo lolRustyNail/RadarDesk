@@ -115,7 +115,8 @@ bool confirmPhysical(QWidget *parent, EventHub *hub, const QString &channel, con
            hub->externalCanChannels().contains(channel);
 }
 } // namespace
-TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
+TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
+    : QWidget(parent), hub_(hub), demoExamples_(demoExamples), managedBinding_(!demoExamples) {
     Q_ASSERT(hub_);
     setObjectName(QStringLiteral("canTxPanel"));
     auto *root = new QVBoxLayout(this);
@@ -237,8 +238,13 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
     mode_->addItems({QStringLiteral("DBC 信号"), QStringLiteral("原始 HEX")});
     channel_ = new QComboBox;
     channel_->setObjectName(QStringLiteral("txChannel"));
-    channel_->addItems({QStringLiteral("CAN0"), QStringLiteral("CAN1")});
-    id_ = new QLineEdit(QStringLiteral("0x321"));
+    if (demoExamples_)
+        channel_->addItems({QStringLiteral("CAN0"), QStringLiteral("CAN1")});
+    else {
+        channel_->addItem(QStringLiteral("未绑定 CAN"));
+        channel_->setEnabled(false);
+    }
+    id_ = new QLineEdit(demoExamples_ ? QStringLiteral("0x321") : QString());
     id_->setObjectName(QStringLiteral("txId"));
     id_->setMaxLength(10);
     idFormat_ = new QComboBox;
@@ -248,7 +254,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
     frame_->setObjectName(QStringLiteral("txFrameFormat"));
     frame_->addItems({QStringLiteral("CAN FD"), QStringLiteral("Classic CAN")});
     brs_ = new QCheckBox(QStringLiteral("BRS"));
-    brs_->setChecked(true);
+    brs_->setChecked(demoExamples_);
     brs_->setObjectName(QStringLiteral("txBrs"));
     trigger_ = new QComboBox;
     trigger_->setObjectName(QStringLiteral("txTrigger"));
@@ -334,7 +340,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
     rawLayout->setContentsMargins(0, 0, 0, 0);
     rawLayout->addWidget(
         new QLabel(QStringLiteral("HEX 字节（空格分隔，不自动补齐；实际字节数由输入决定）")));
-    rawHex_ = new QLineEdit(QStringLiteral("32 01 03 E8 00 00 00 00 00 00 00 00"));
+    rawHex_ = new QLineEdit(demoExamples_ ? QStringLiteral("32 01 03 E8 00 00 00 00 00 00 00 00") : QString());
     rawHex_->setObjectName(QStringLiteral("txRawHex"));
     rawHex_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     rawHex_->setMaxLength(256);
@@ -451,6 +457,8 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
         refreshPreview();
     });
     connect(import, &QPushButton::clicked, this, [this] {
+        if (!draftChannelAllowed(channel_->currentText()))
+            return;
         const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("导入 DBC"), {},
                                                        QStringLiteral("DBC (*.dbc);;所有文件 (*)"));
         if (path.isEmpty())
@@ -460,11 +468,11 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
             QMessageBox::warning(this, QStringLiteral("DBC 导入失败"), error);
     });
     connect(arm_, &QPushButton::clicked, this, [this] {
-        if (hub_->txArmed()) {
+        if (gateEnabled()) {
             stopAll();
             return;
         }
-        if (hub_->replayMode() || hub_->externalCanActive())
+        if (managedBinding_ || !hub_->mockAllowed() || !hub_->isMockRunning() || hub_->replayMode() || hub_->externalCanActive())
             return;
         if (QMessageBox::question(
                 this, QStringLiteral("授权模拟发送"),
@@ -480,8 +488,9 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
     connect(single_, &QPushButton::clicked, this, [this] {
         CanPacket p;
         QString c, n, e;
-        if (!readDraft(p, c, n, e) || !hub_->txArmed() || hub_->replayMode())
+        if (!readDraft(p, c, n, e) || !canTransmitChannel(c))
             return;
+        const auto revision = bindingRevision_;
         const bool physical = hub_->externalCanTxMode();
         if (physical ? !confirmPhysical(this, hub_, c, p)
                      : QMessageBox::question(this, QStringLiteral("确认模拟单发"),
@@ -490,8 +499,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
                                                  .arg(p.data.size())
                                                  .arg(hexBytes(p.data))) != QMessageBox::Yes)
             return;
-        if (!hub_->txArmed() || hub_->replayMode() || physical != hub_->externalCanTxMode() ||
-            (!physical && hub_->externalCanActive()))
+        if (revision != bindingRevision_ || !canTransmitChannel(c) || physical != hub_->externalCanTxMode())
             return;
         if (conflicts(c, p)) {
             notice_->setText(QStringLiteral("此通道/ID 有活动任务，请先停止"));
@@ -525,52 +533,60 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(hub) {
         if (changed)
             refreshJobs();
     });
-    QString error;
-    if (databases_[0].loadText(demoDbc, &error))
-        labels_[0] = QStringLiteral("Demo_Radar · 合成");
-    else
-        labels_[0] = QStringLiteral("DBC 示例加载失败：") + error;
-    labels_[1] = QStringLiteral("未映射 DBC");
-    refreshMessages();
-    setMode();
-    // Initial task drafts only: nothing is queued or authorized on construction.
-    Job example;
-    example.key = nextKey_++;
-    example.channel = QStringLiteral("CAN0");
-    example.name = QStringLiteral("RAW demo once");
-    example.packet.id = 0x210;
-    example.packet.fd = true;
-    example.packet.brs = true;
-    example.packet.data = QByteArray::fromHex("10A700040000075C");
-    jobs_.append(example);
-    CanPacket p;
-    QString c, n, e;
-    if (readDraft(p, c, n, e)) {
-        Job dbc;
-        dbc.key = nextKey_++;
-        dbc.channel = c;
-        dbc.name = n;
-        dbc.packet = p;
-        dbc.dbcDraft = true;
-        dbc.dbcRevision = database(c).fingerprint();
-        dbc.dbcSnapshotValid = true;
-        dbc.periodic = true;
-        dbc.interval = 100;
-        jobs_.append(dbc);
+    labels_[0] = labels_[1] = QStringLiteral("未映射 DBC");
+    if (demoExamples_) {
+        QString error;
+        if (databases_[0].loadText(demoDbc, &error))
+            labels_[0] = QStringLiteral("Demo_Radar · 合成");
+        else
+            labels_[0] = QStringLiteral("DBC 示例加载失败：") + error;
+        labels_[1] = QStringLiteral("未映射 DBC");
+        refreshMessages();
+        setMode();
+        // Initial task drafts only: nothing is queued or authorized on construction.
+        Job example;
+        example.key = nextKey_++;
+        example.channel = QStringLiteral("CAN0");
+        example.name = QStringLiteral("RAW demo once");
+        example.packet.id = 0x210;
+        example.packet.fd = true;
+        example.packet.brs = true;
+        example.packet.data = QByteArray::fromHex("10A700040000075C");
+        jobs_.append(example);
+        CanPacket p;
+        QString c, n, e;
+        if (readDraft(p, c, n, e)) {
+            Job dbc;
+            dbc.key = nextKey_++;
+            dbc.channel = c;
+            dbc.name = n;
+            dbc.packet = p;
+            dbc.dbcDraft = true;
+            dbc.dbcRevision = database(c).fingerprint();
+            dbc.dbcSnapshotValid = true;
+            dbc.periodic = true;
+            dbc.interval = 100;
+            jobs_.append(dbc);
+        }
+        Job a = example;
+        a.key = nextKey_++;
+        a.name = QStringLiteral("序列 A");
+        a.sequence = true;
+        a.offset = 0;
+        jobs_.append(a);
+        Job b = example;
+        b.key = nextKey_++;
+        b.name = QStringLiteral("序列 B");
+        b.channel = QStringLiteral("CAN1");
+        b.sequence = true;
+        b.offset = 50;
+        jobs_.append(b);
+    } else {
+        mode_->setCurrentIndex(1);
+        refreshMessages();
+        setMode();
+        notice_->setText(QStringLiteral("先在设备工作区绑定 CAN 端点，再编辑或保存草稿。"));
     }
-    Job a = example;
-    a.key = nextKey_++;
-    a.name = QStringLiteral("序列 A");
-    a.sequence = true;
-    a.offset = 0;
-    jobs_.append(a);
-    Job b = example;
-    b.key = nextKey_++;
-    b.name = QStringLiteral("序列 B");
-    b.channel = QStringLiteral("CAN1");
-    b.sequence = true;
-    b.offset = 50;
-    jobs_.append(b);
     refreshGate();
     themeReady_ = true;
     refreshTheme();
@@ -596,7 +612,7 @@ void TxPanel::refreshTheme() {
         if (!glyph.isEmpty())
             b->setIcon(theme::icon(glyph, static_cast<theme::Tone>(b->property("txTone").toInt())));
     }
-    const bool enabled = hub_->txArmed() && !hub_->replayMode();
+    const bool enabled = gateEnabled();
     theme::setState(gate_, enabled ? QStringLiteral("success") : QStringLiteral("warning"));
     refreshPreview();
     refreshJobs();
@@ -607,8 +623,75 @@ TxPanel::~TxPanel() {
         if (j.timer)
             j.timer->stop();
 }
+bool TxPanel::draftChannelAllowed(const QString &channel) const {
+    return (channel == QStringLiteral("CAN0") || channel == QStringLiteral("CAN1")) &&
+           (!managedBinding_ || channel == bindingChannel_);
+}
+bool TxPanel::canTransmitChannel(const QString &channel) const {
+    if (!draftChannelAllowed(channel) || !hub_->txArmed() || hub_->replayMode())
+        return false;
+    if (managedBinding_)
+        return bindingOnline_ && bindingGeneration_ != 0 && bindingGeneration_ == hub_->externalCanGeneration() &&
+               hub_->externalCanTxMode() && hub_->externalCanChannels().contains(channel);
+    if (hub_->externalCanActive())
+        return hub_->externalCanTxMode() && hub_->externalCanChannels().contains(channel);
+    return hub_->mockAllowed() && hub_->isMockRunning();
+}
+bool TxPanel::gateEnabled() const {
+    if (managedBinding_)
+        return canTransmitChannel(bindingChannel_);
+    return canTransmitChannel(QStringLiteral("CAN0")) || canTransmitChannel(QStringLiteral("CAN1"));
+}
+bool TxPanel::mockSequenceAllowed() const {
+    return !managedBinding_ && hub_->mockAllowed() && hub_->isMockRunning() &&
+           hub_->txArmed() && !hub_->replayMode() && !hub_->externalCanActive();
+}
+void TxPanel::setWorkspaceBinding(const QString &requested, bool online, quint64 generation) {
+    const QString channel = requested == QStringLiteral("CAN0") || requested == QStringLiteral("CAN1")
+                                ? requested : QString();
+    if (channel.isEmpty() || !online || generation == 0) {
+        online = false;
+        generation = 0;
+    }
+    if (managedBinding_ && bindingChannel_ == channel && bindingOnline_ == online && bindingGeneration_ == generation)
+        return;
+    const bool changedChannel = !managedBinding_ || bindingChannel_ != channel;
+    managedBinding_ = true;
+    bindingChannel_ = channel;
+    bindingOnline_ = online;
+    bindingGeneration_ = generation;
+    ++bindingRevision_;
+    // Binding changes invalidate all outstanding work and the old arm. Never
+    // reinterpret an old unmanaged/demo draft or editor as a new physical alias.
+    cancelTimers();
+    hub_->stopAllTx();
+    {
+        const QSignalBlocker lock(channel_);
+        channel_->clear();
+        channel_->addItem(channel.isEmpty() ? QStringLiteral("未绑定 CAN") : channel);
+        channel_->setEnabled(false);
+    }
+    if (changedChannel) {
+        clearEditing();
+        mode_->setCurrentIndex(1);
+        id_->clear();
+        rawHex_->clear();
+        trigger_->setCurrentIndex(0);
+        brs_->setChecked(false);
+        refreshMessages();
+        message_->setCurrentIndex(-1);
+        rebuildSignalEditors();
+    } else {
+        // Preserve offline editor/drafts for the same configured endpoint.
+        refreshPreview();
+    }
+    refreshGate();
+    notice_->setText(channel.isEmpty() ? QStringLiteral("未绑定 CAN；只能查看已有草稿")
+                                      : online ? QStringLiteral("已绑定 %1；发送须在设备页单独授权").arg(channel)
+                                               : QStringLiteral("%1 未连接；可编辑草稿，不能发送").arg(channel));
+}
 int TxPanel::currentDbIndex() const {
-    return channel_->currentIndex() == 1 ? 1 : 0;
+    return channel_->currentText() == QStringLiteral("CAN1") ? 1 : 0;
 }
 bool TxPanel::active(const Job &j) const {
     return j.timer || j.status == QStringLiteral("已入队");
@@ -693,7 +776,7 @@ void TxPanel::applyConfig(const QJsonObject &cfg) {
         const QString channel = QStringLiteral("CAN%1").arg(i);
         const auto value = mappings.contains(channel) ? mappings.value(channel)
                                                       : (i == 0 ? cfg.value("dbcPath") : QJsonValue());
-        if (!value.isString())
+        if (!value.isString() && demoExamples_)
             continue;
         const auto path = value.toString();
         QString err;
@@ -701,7 +784,7 @@ void TxPanel::applyConfig(const QJsonObject &cfg) {
             databases_[i] = DbcDatabase();
             paths_[i].clear();
             labels_[i] = QStringLiteral("未映射 DBC");
-            if (i == 0 && databases_[0].loadText(demoDbc, &err))
+            if (demoExamples_ && i == 0 && databases_[0].loadText(demoDbc, &err))
                 labels_[0] = QStringLiteral("Demo_Radar · 合成");
             emit dbcMappingChanged(channel, {});
             if (i == 0)
@@ -719,7 +802,7 @@ void TxPanel::applyConfig(const QJsonObject &cfg) {
     }
     refreshMessages();
     int rejected = 0;
-    if (cfg.value("jobs").isArray()) {
+    if (cfg.value("jobs").isArray() || !demoExamples_) {
         jobs_.clear();
         const auto rows = cfg.value("jobs").toArray();
         for (int i = 0; i < rows.size(); ++i) {
@@ -826,6 +909,8 @@ bool TxPanel::prepareDbcDraft(const QString &channel, quint32 id, bool extended,
         notice_->setText(QStringLiteral("DBC 草稿未准备：") + why);
         return false;
     };
+    if (!draftChannelAllowed(channel))
+        return fail(QStringLiteral("请先绑定对应 CAN 端点"));
     const auto *db = databaseForChannel(channel);
     if (!db)
         return fail(QStringLiteral("通道未映射有效 DBC：") + channel);
@@ -939,11 +1024,13 @@ void TxPanel::refreshMessages() {
     {
         QSignalBlocker b(message_);
         message_->clear();
-        for (const auto &m : databases_[currentDbIndex()].messages())
-            message_->addItem(m.name + QStringLiteral("  ") + formatId(m.id));
+        if (draftChannelAllowed(channel_->currentText()))
+            for (const auto &m : databases_[currentDbIndex()].messages())
+                message_->addItem(m.name + QStringLiteral("  ") + formatId(m.id));
     }
-    dbInfo_->setText(labels_[currentDbIndex()]);
-    dbInfo_->setToolTip(databases_[currentDbIndex()].warnings().join(QStringLiteral("\n")));
+    const bool bound = draftChannelAllowed(channel_->currentText());
+    dbInfo_->setText(bound ? labels_[currentDbIndex()] : QStringLiteral("未绑定 CAN 端点"));
+    dbInfo_->setToolTip(bound ? databases_[currentDbIndex()].warnings().join(QStringLiteral("\n")) : QString());
     rebuildSignalEditors();
     refreshPreview();
 }
@@ -1022,6 +1109,10 @@ void TxPanel::rebuildSignalEditors() {
 }
 bool TxPanel::readDraft(CanPacket &p, QString &channel, QString &name, QString &error) const {
     channel = channel_->currentText();
+    if (!draftChannelAllowed(channel)) {
+        error = QStringLiteral("未绑定 CAN 端点");
+        return false;
+    }
     p.fd = frame_->currentIndex() == 0;
     p.extended = idFormat_->currentIndex() == 1;
     p.brs = brs_->isChecked();
@@ -1138,33 +1229,35 @@ void TxPanel::refreshPreview() {
     CanPacket p;
     QString c, n, e;
     bool valid = readDraft(p, c, n, e);
+    const bool emptyRaw = managedBinding_ && !valid && mode_->currentIndex()==1 && id_->text().trimmed().isEmpty() && rawHex_->text().trimmed().isEmpty();
     validation_->setText(valid ? QStringLiteral("%1  •  %2  •  实际 %3 B / DLC %4  •  校验通过")
                                      .arg(c, formatId(p.id))
                                      .arg(p.data.size())
                                      .arg(dlcForLen(p.data.size()))
-                               : e);
-    theme::setState(validation_, valid ? QStringLiteral("success") : QStringLiteral("error"));
+                               : emptyRaw ? QStringLiteral("输入 CAN ID 与可选 HEX 字节，预览实际长度与 DLC") : e);
+    theme::setState(validation_, valid ? QStringLiteral("success") : emptyRaw ? QStringLiteral("muted") : QStringLiteral("error"));
     preview_->setText(valid ? (p.data.isEmpty() ? QStringLiteral("（0 字节）") : hexBytes(p.data))
-                            : QStringLiteral("不可发送"));
+                            : emptyRaw ? QStringLiteral("等待草稿") : QStringLiteral("不可发送"));
     add_->setEnabled(
         valid && (editingKey_ ? findJob(editingKey_) && !active(*findJob(editingKey_)) : jobs_.size() < 64));
-    single_->setEnabled(valid && hub_->txArmed() && !hub_->replayMode() &&
-                        (!hub_->externalCanActive() ||
-                         (hub_->externalCanTxMode() && hub_->externalCanChannels().contains(c))));
+    single_->setEnabled(valid && canTransmitChannel(c));
 }
 void TxPanel::refreshGate() {
-    const bool enabled = hub_->txArmed() && !hub_->replayMode();
+    const bool enabled = gateEnabled();
     if (!enabled)
         cancelTimers();
     const bool physical = hub_->externalCanTxMode();
-    const QString mode = hub_->replayMode()          ? QStringLiteral("回放")
-                         : physical                  ? QStringLiteral("ZLG 真实台架 · 单次")
-                         : hub_->externalCanActive() ? QStringLiteral("ZLG RX-only")
-                         : hub_->isMockRunning()     ? QStringLiteral("模拟在线")
-                                                     : QStringLiteral("模拟停止");
-    single_->setText(physical ? QStringLiteral("真实单发…") : QStringLiteral("仿真单发…"));
+    const QString mode = hub_->replayMode() ? QStringLiteral("回放")
+        : managedBinding_ && bindingChannel_.isEmpty() ? QStringLiteral("未绑定 CAN")
+        : managedBinding_ && (!bindingOnline_ || bindingGeneration_ != hub_->externalCanGeneration() || !hub_->externalCanChannels().contains(bindingChannel_))
+            ? QStringLiteral("%1 · 设备离线").arg(bindingChannel_)
+        : physical ? QStringLiteral("ZLG 真实台架 · 单次")
+        : hub_->externalCanActive() ? QStringLiteral("ZLG RX-only")
+        : hub_->isMockRunning() && hub_->mockAllowed() ? QStringLiteral("模拟在线")
+        : hub_->mockAllowed() ? QStringLiteral("模拟停止") : QStringLiteral("设备离线");
+    single_->setText(physical || managedBinding_ ? QStringLiteral("真实单发…") : QStringLiteral("仿真单发…"));
     trigger_->setToolTip(
-        physical ? QStringLiteral("可保存任务草稿；真实台架仅允许单次发送，周期和序列不运行。") : QString());
+        physical || managedBinding_ ? QStringLiteral("可保存任务草稿；真实台架仅允许单次发送，周期和序列不运行。") : QString());
     gate_->setText(mode + QStringLiteral(" · ") +
                    (hub_->recording() ? QStringLiteral("录制中") : QStringLiteral("未录制")) +
                    QStringLiteral(" · ") +
@@ -1172,12 +1265,12 @@ void TxPanel::refreshGate() {
     gate_->setToolTip(gate_->text());
     theme::setState(gate_, enabled ? QStringLiteral("success") : QStringLiteral("warning"));
     arm_->setText(enabled                     ? QStringLiteral("撤销许可")
-                  : hub_->externalCanActive() ? QStringLiteral("设备页授权")
+                  : managedBinding_ || hub_->externalCanActive() ? QStringLiteral("设备页授权")
                                               : QStringLiteral("授权仿真"));
     arm_->setProperty("txGlyph", enabled ? QStringLiteral("unlock") : QStringLiteral("lock"));
     arm_->setIcon(theme::icon(arm_->property("txGlyph").toString(), theme::Tone::OnDark));
     arm_->setProperty("txTone", int(theme::Tone::OnDark));
-    arm_->setEnabled(!hub_->replayMode() && (hub_->externalCanActive() ? enabled : hub_->isMockRunning()));
+    arm_->setEnabled(!hub_->replayMode() && (managedBinding_ || hub_->externalCanActive() ? enabled : hub_->mockAllowed() && hub_->isMockRunning()));
     refreshPreview();
     refreshJobs();
 }
@@ -1200,7 +1293,29 @@ void TxPanel::stopAll() {
     refreshGate();
     notice_->setText(hub_->externalCanActive()
                          ? QStringLiteral("待发真实请求已取消，应用发送许可已撤销；已交付请求不可撤回")
-                         : QStringLiteral("所有模拟任务已停止，发送许可已撤销"));
+                         : managedBinding_ ? QStringLiteral("待发任务已停止，发送许可已撤销")
+                                           : QStringLiteral("所有模拟任务已停止，发送许可已撤销"));
+}
+void TxPanel::clearWorkspaceDrafts() {
+    // A nested confirmation must not approve a draft that was removed while
+    // its dialog was open. Never reuse previous owner keys.
+    ++bindingRevision_;
+    stopAll();
+    jobs_.clear();
+    clearEditing();
+    mode_->setCurrentIndex(1);
+    idFormat_->setCurrentIndex(0);
+    frame_->setCurrentIndex(0);
+    id_->clear();
+    rawHex_->clear();
+    brs_->setChecked(false);
+    trigger_->setCurrentIndex(0);
+    interval_->setValue(100);
+    offset_->setValue(50);
+    message_->setCurrentIndex(-1);
+    rebuildSignalEditors();
+    refreshGate();
+    notice_->setText(QStringLiteral("已清空发送控件草稿并撤销许可；工程 DBC 映射保留。"));
 }
 TxPanel::Job *TxPanel::findJob(quint64 key) {
     for (auto &j : jobs_)
@@ -1217,7 +1332,7 @@ void TxPanel::clearEditing() {
 }
 void TxPanel::editJob(quint64 key) {
     auto *j = findJob(key);
-    if (!j || active(*j))
+    if (!j || active(*j) || !draftChannelAllowed(j->channel))
         return;
     editingKey_ = key;
     name_->setText(j->name);
@@ -1279,7 +1394,7 @@ void TxPanel::editJob(quint64 key) {
 }
 void TxPanel::copyJob(quint64 key) {
     auto *found = findJob(key);
-    if (!found || jobs_.size() >= 64)
+    if (!found || jobs_.size() >= 64 || !draftChannelAllowed(found->channel))
         return;
     Job j = *found;
     j.key = nextKey_++;
@@ -1301,7 +1416,7 @@ void TxPanel::addJob() {
     if (!readDraft(p, c, n, e))
         return;
     Job *existing = editingKey_ ? findJob(editingKey_) : nullptr;
-    if (existing && active(*existing))
+    if (existing && (active(*existing) || !draftChannelAllowed(existing->channel)))
         return;
     Job j;
     j.key = existing ? existing->key : nextKey_++;
@@ -1343,7 +1458,7 @@ void TxPanel::cancelSequence() {
     notice_->setText(QStringLiteral("序列待发任务已取消；已发布帧不可撤回"));
 }
 void TxPanel::runSequence() {
-    if (!hub_->txArmed() || hub_->replayMode() || hub_->externalCanActive())
+    if (!mockSequenceAllowed())
         return;
     QVector<quint64> keys;
     QStringList summary;
@@ -1379,7 +1494,7 @@ void TxPanel::runSequence() {
                 QStringLiteral("\n仅模拟，按相对偏移提交中央 FIFO；不保证硬实时。继续？")) !=
         QMessageBox::Yes)
         return;
-    if (!hub_->txArmed() || hub_->replayMode() || hub_->externalCanActive())
+    if (!mockSequenceAllowed())
         return;
     for (auto key : keys)
         if (auto *j = findJob(key)) {
@@ -1406,9 +1521,8 @@ void TxPanel::runSequence() {
 void TxPanel::startJob(quint64 key) {
     auto *j = findJob(key);
     const bool physical = hub_->externalCanTxMode();
-    if (!j || active(*j) || j->sequence || !dbcReady(*j) || !hub_->txArmed() || hub_->replayMode() ||
-        (hub_->externalCanActive() &&
-         (!physical || j->periodic || !hub_->externalCanChannels().contains(j->channel))))
+    if (!j || active(*j) || j->sequence || !dbcReady(*j) || !canTransmitChannel(j->channel) ||
+        ((physical || managedBinding_) && j->periodic))
         return;
     if (conflicts(j->channel, j->packet, key)) {
         notice_->setText(QStringLiteral("此通道/ID 有活动任务，请先停止"));
@@ -1419,18 +1533,18 @@ void TxPanel::startJob(quint64 key) {
                                     durationText(j->periodic, j->interval), hexBytes(j->packet.data));
     const auto originalPacket = j->packet;
     const auto originalChannel = j->channel;
+    const auto revision = bindingRevision_;
     if (physical ? !confirmPhysical(this, hub_, originalChannel, originalPacket)
                  : QMessageBox::question(this, QStringLiteral("启动任务"), detail) != QMessageBox::Yes)
         return;
-    if (!hub_->txArmed() || hub_->replayMode() || physical != hub_->externalCanTxMode() ||
-        (!physical && hub_->externalCanActive()))
+    if (revision != bindingRevision_ || !canTransmitChannel(originalChannel) || physical != hub_->externalCanTxMode())
         return;
     j = findJob(key);
     if (!j || active(*j) || !dbcReady(*j) || j->sequence || j->channel != originalChannel ||
         j->packet.id != originalPacket.id || j->packet.fd != originalPacket.fd ||
         j->packet.extended != originalPacket.extended || j->packet.brs != originalPacket.brs ||
         j->packet.esi != originalPacket.esi || j->packet.data != originalPacket.data ||
-        (physical && (j->periodic || !hub_->externalCanChannels().contains(j->channel))))
+        ((physical || managedBinding_) && j->periodic))
         return;
     /* Counters accumulate for this draft until it is edited/restored. */
     j->status = j->periodic ? QStringLiteral("运行") : QStringLiteral("待发送");
@@ -1448,9 +1562,8 @@ void TxPanel::queueJob(quint64 key) {
     auto *j = findJob(key);
     if (!j)
         return;
-    if (!hub_->txArmed() || hub_->replayMode() || !dbcReady(*j) ||
-        (hub_->externalCanActive() && (!hub_->externalCanTxMode() || j->periodic || j->sequence ||
-                                       !hub_->externalCanChannels().contains(j->channel)))) {
+    if (!canTransmitChannel(j->channel) || !dbcReady(*j) ||
+        ((hub_->externalCanActive() || managedBinding_) && (j->periodic || j->sequence))) {
         stopJob(key);
         return;
     }
@@ -1513,8 +1626,8 @@ void TxPanel::refreshJobs() {
                     jobsTable_->setItem(i, c, new QTableWidgetItem);
         }
     }
-    bool enabled = hub_->txArmed() && !hub_->replayMode();
-    const bool physical = hub_->externalCanActive();
+    const bool enabled = gateEnabled();
+    const bool physical = hub_->externalCanActive() || managedBinding_;
     for (int i = 0; i < jobs_.size(); ++i) {
         const auto &j = jobs_[i];
         const QStringList cells = {
@@ -1571,12 +1684,11 @@ void TxPanel::refreshJobs() {
             jobsTable_->setCellWidget(i, 7, w);
         }
         w->findChild<QPushButton *>(QStringLiteral("txStartJob"))
-            ->setEnabled(enabled && !active(j) && !j.sequence && dbcReady(j) &&
-                         (!physical || (hub_->externalCanTxMode() && !j.periodic &&
-                                        hub_->externalCanChannels().contains(j.channel))) &&
-                         !conflicts(j.channel, j.packet, j.key));
+            ->setEnabled(enabled && canTransmitChannel(j.channel) && !active(j) && !j.sequence && dbcReady(j) &&
+                         (!physical || !j.periodic) && !conflicts(j.channel, j.packet, j.key));
         w->findChild<QPushButton *>(QStringLiteral("txStartJob"))
-            ->setToolTip(physical && (j.periodic || j.sequence) ? QStringLiteral("真实台架仅允许单次发送")
+            ->setToolTip(!draftChannelAllowed(j.channel) ? QStringLiteral("任务通道未绑定")
+                         : physical && (j.periodic || j.sequence) ? QStringLiteral("真实台架仅允许单次发送")
                          : j.sequence                           ? QStringLiteral("序列任务从全局序列控制启动")
                          : !dbcReady(j)                         ? QStringLiteral("DBC 草稿待复核")
                          : conflicts(j.channel, j.packet, j.key) ? QStringLiteral("相同通道/ID 有活动任务")
@@ -1584,8 +1696,8 @@ void TxPanel::refreshJobs() {
                                                                  : QStringLiteral("启动当前模拟任务"));
         w->findChild<QPushButton *>(QStringLiteral("txStopJob"))->setEnabled(active(j));
         w->findChild<QPushButton *>(QStringLiteral("txDeleteJob"))->setEnabled(!active(j));
-        w->findChild<QPushButton *>(QStringLiteral("txEditJob"))->setEnabled(!active(j));
-        w->findChild<QPushButton *>(QStringLiteral("txCopyJob"))->setEnabled(jobs_.size() < 64);
+        w->findChild<QPushButton *>(QStringLiteral("txEditJob"))->setEnabled(!active(j) && draftChannelAllowed(j.channel));
+        w->findChild<QPushButton *>(QStringLiteral("txCopyJob"))->setEnabled(jobs_.size() < 64 && draftChannelAllowed(j.channel));
     }
     bool any = false, running = false, ready = true;
     for (const auto &j : jobs_)
@@ -1594,7 +1706,7 @@ void TxPanel::refreshJobs() {
             running |= active(j);
             ready &= dbcReady(j);
         }
-    sequenceRun_->setEnabled(enabled && !physical && any && !running && ready);
+    sequenceRun_->setEnabled(mockSequenceAllowed() && any && !running && ready);
     sequenceRun_->setToolTip(physical ? QStringLiteral("真实台架暂不支持序列发送") : QString());
     sequenceStop_->setEnabled(running);
     refreshSummary();
@@ -1628,7 +1740,7 @@ void TxPanel::refreshSummary() {
 }
 void TxPanel::refreshSelection() {
     auto *j = findJob(selectedKey());
-    const bool enabled = hub_->txArmed() && !hub_->replayMode();
+    const bool enabled = gateEnabled();
     selection_->setText(j ? QStringLiteral("%1 · %2/%3 · %4")
                                 .arg(j->name, j->channel, formatId(j->packet.id),
                                      dbcReady(*j) ? j->status : QStringLiteral("DBC 待复核"))
@@ -1640,13 +1752,12 @@ void TxPanel::refreshSelection() {
           : QString());
 
     selectedStart_->setEnabled(
-        j && enabled && !active(*j) && !j->sequence && dbcReady(*j) &&
-        (!hub_->externalCanActive() ||
-         (hub_->externalCanTxMode() && !j->periodic && hub_->externalCanChannels().contains(j->channel))) &&
+        j && enabled && canTransmitChannel(j->channel) && !active(*j) && !j->sequence && dbcReady(*j) &&
+        (!(hub_->externalCanActive() || managedBinding_) || !j->periodic) &&
         !conflicts(j->channel, j->packet, j->key));
     selectedStop_->setEnabled(j && active(*j));
-    selectedEdit_->setEnabled(j && !active(*j));
-    selectedCopy_->setEnabled(j && jobs_.size() < 64);
+    selectedEdit_->setEnabled(j && !active(*j) && draftChannelAllowed(j->channel));
+    selectedCopy_->setEnabled(j && jobs_.size() < 64 && draftChannelAllowed(j->channel));
     selectedDelete_->setEnabled(j && !active(*j));
 }
 } // namespace rd

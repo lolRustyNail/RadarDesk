@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "ui/workspace_desktop_strip.h"
 #include "ui/theme.h"
+#include "ui/device_workspace_widgets.h"
+#include "ui/free_workspace_canvas.h"
+#include "ui/elided_label.h"
+#include <QStackedWidget>
 #include "ui/channel_stats.h"
 #include "ui/trace_terminal.h"
 #include "ui/tx_panel.h"
@@ -30,6 +35,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QCloseEvent>
+#include <QResizeEvent>
 #include <QInputDialog>
 #include <QSlider>
 #include <QSpinBox>
@@ -81,6 +87,32 @@ bool localPathShape(const QString &path) {
     p.replace('\\', '/');
     return !p.isEmpty() && !p.startsWith("//") && !p.startsWith(":/") && !p.contains("://") &&
            !p.contains(QChar(0));
+}
+bool sameLocalFile(const QString &a,const QString &b) {
+    if(a.isEmpty()||b.isEmpty())return false;
+    const auto normalized=[](const QString &p){
+        QFileInfo f(p);const auto c=f.canonicalFilePath();
+        return QDir::cleanPath(c.isEmpty()?f.absoluteFilePath():c);
+    };
+#ifdef Q_OS_WIN
+    return normalized(a).compare(normalized(b),Qt::CaseInsensitive)==0;
+#else
+    return normalized(a)==normalized(b);
+#endif
+}
+bool decodeProjectState(const QJsonValue &value,qsizetype limit,QByteArray *out, bool inspectDockState) {
+    if(!value.isString()||value.toString().size()>limit*2)return false;
+    const auto result=QByteArray::fromBase64Encoding(value.toString().toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+    if(result.decodingStatus!=QByteArray::Base64DecodingStatus::Ok||result.decoded.isEmpty()||result.decoded.size()>limit)return false;
+    if(inspectDockState){
+        // Check Qt's own format/version with a disposable plain window.
+        // Unknown dock names may be represented as placeholders here; no
+        // device panel, driver, or actual current workspace is touched.
+        QMainWindow probe;
+        if(!probe.restoreState(result.decoded,2))return false;
+    }
+    if(out)*out=result.decoded;
+    return true;
 }
 QString fmtSeconds(qint64 ns) {
     return QString::number(double(ns) / 1e9, 'f', 3);
@@ -402,10 +434,12 @@ class TimelineWidget final : public QWidget {
     }
 };
 
-MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
-    : QMainWindow(parent), hub_(new EventHub(this)), acceptanceOnly_(acceptanceOnly) {
-    setWindowTitle(acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v0.8.0")
-                                   : QStringLiteral("RadarDesk · 车载雷达联合调试 · v0.8.0 Preview"));
+MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
+    : QMainWindow(parent), hub_(new EventHub(this)), acceptanceOnly_(acceptanceOnly),
+      deviceFirst_(!acceptanceOnly && !demoWorkspace) {
+    hub_->setMockAllowed(!deviceFirst_);
+    setWindowTitle(acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v0.9.5")
+                                   : QStringLiteral("RadarDesk · 车载雷达联合调试 · v0.9.5 Preview"));
     setObjectName("RadarDeskMainWindow");
     resize(1720, 1000);
     setMinimumSize(1080, 610);
@@ -423,7 +457,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     modeLayout->setContentsMargins(12, 4, 10, 4);
     modeLayout->setSpacing(8);
     theme::setRole(modeRow, "topbar");
-    workspaceHeader_ = new QLabel(QStringLiteral("RadarBench / 报文 Trace"), modeRow);
+    workspaceHeader_ = new ElidedLabel(QStringLiteral("RadarBench / 报文 Trace"), modeRow, 390);
     workspaceHeader_->setObjectName("workspaceBreadcrumb");
     workspaceHeader_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     theme::setRole(workspaceHeader_, "section");
@@ -434,7 +468,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     theme::setState(modeChip_, "warning");
 
     auto *banner =
-        new QLabel(QStringLiteral("合成总线 · 默认虚拟TX；物理串口默认只收。"), modeRow);
+        new ElidedLabel(QStringLiteral("合成总线 · 默认虚拟TX；物理串口默认只收。"), modeRow, 520);
     banner->setObjectName("simulationBanner");
     banner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     banner->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -448,7 +482,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     tabs_->setDocumentMode(true);
     trace_ = new TracePanel(hub_, tabs_);
     trace_->setObjectName("tracePanel");
-    tx_ = new TxPanel(hub_, tabs_);
+    tx_ = new TxPanel(hub_, tabs_, !deviceFirst_);
     tx_->setObjectName("txPanel");
     tabs_->addTab(trace_, theme::icon("trace"), QStringLiteral("报文 Trace"));
     // The plan and editor already own independent scroll/split regions;
@@ -466,8 +500,19 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     tabs_->addTab(stats_, theme::icon("health"), QStringLiteral("测量统计"));
     connect(
         stats_, &ChannelStatsPanel::focusTrace, this, [this](const QString &channel, quint32 id, bool ext) {
-            showTrace();
-            auto cfg = trace_->config();
+            TracePanel *target=trace_;
+            if(deviceFirst_){
+                target=nullptr;
+                for(const auto &v:registry_.views()){
+                    const auto ep=registry_.endpoint(v.binding);
+                    if(v.kind==ViewKind::Trace&&workspaceViews_.contains(v.id)&&
+                        ((ep&&ep->channel==channel)||replayViewBindings_.value(v.id)==channel)){
+                        target=workspaceViews_[v.id].trace;showWorkspaceView(v.id);break;
+                    }
+                }
+                if(!target){statusBar()->showMessage(QStringLiteral("请先绑定相应 CAN 通道的 Trace"),4000);return;}
+            }else showTrace();
+            auto cfg = target->config();
             cfg["channel"] = channel;
             cfg["id"] = formatId(id);
             cfg["idMode"] = 0;
@@ -476,7 +521,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
             cfg["direction"] = QStringLiteral("全部");
             cfg["hex"] = "";
             cfg["changedOnly"] = false;
-            trace_->applyConfig(cfg);
+            target->applyConfig(cfg);
             statusBar()->showMessage(
                 QStringLiteral("按测量统计定位 %1 / %2；方向和 CAN 类型未限制").arg(channel, formatId(id)),
                 4200);
@@ -486,20 +531,43 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     tabs_->addTab(sessions_, theme::icon("session"), QStringLiteral("会话记录"));
     tabs_->setIconSize(QSize(15, 15));
     tabs_->setUsesScrollButtons(true);
-    layout->addWidget(tabs_, 1);
+    if (deviceFirst_) {
+        workspacePages_ = new QStackedWidget(central);
+        workspacePages_->setObjectName("deviceWorkspacePages");
+        welcome_ = new WorkspaceWelcome(workspacePages_);
+        workspacePages_->addWidget(welcome_);
+        workspacePages_->addWidget(tabs_);
+        freeCanvas_ = new FreeWorkspaceCanvas(workspacePages_);
+        freeCanvas_->setObjectName("freeWorkspaceCanvas");
+        workspacePages_->addWidget(freeCanvas_);
+        workspacePages_->setCurrentWidget(welcome_);
+        layout->addWidget(workspacePages_, 1);
+        desktopStrip_=new WorkspaceDesktopStrip(central);
+        layout->addWidget(desktopStrip_);
+        connect(desktopStrip_,&WorkspaceDesktopStrip::currentRequested,this,[this]{++desktopRequestGeneration_;setWorkspace("device");});
+        connect(desktopStrip_,&WorkspaceDesktopStrip::layoutRequested,this,[this](const QString &name){
+            // Explicit desktop selection, queued until the tab event dispatch ends.
+            const auto request=++desktopRequestGeneration_,scene=sceneGeneration_;
+            QTimer::singleShot(0,this,[this,name,request,scene]{
+                if(request!=desktopRequestGeneration_||scene!=sceneGeneration_||restoring_)return;
+                if(!applyNamedWorkspace(name))refreshWorkspaceList();
+            });
+        });
+    } else
+        layout->addWidget(tabs_, 1);
     buildReplayControls(layout, central);
     timeline_ = new TimelineWidget(central);
     timeline_->setObjectName("unifiedTimeline");
     layout->addWidget(timeline_);
     setCentralWidget(central);
-    projectDock_ = new QDockWidget(QStringLiteral("项目导航  /  EXPLORER"), this);
+    projectDock_ = new QDockWidget(deviceFirst_?QStringLiteral("工程资源管理器"):QStringLiteral("项目导航  /  EXPLORER"), this);
     projectDock_->setObjectName("projectDock");
     projectDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     projectDock_->setMinimumWidth(178);
     auto *projectBody = new QWidget(projectDock_);
     auto *projectLayout = new QVBoxLayout(projectBody);
-    projectLayout->setContentsMargins(7, 6, 7, 5);
-    projectLayout->setSpacing(6);
+    projectLayout->setContentsMargins(deviceFirst_?3:7, deviceFirst_?3:6, deviceFirst_?3:7, deviceFirst_?3:5);
+    projectLayout->setSpacing(deviceFirst_?3:6);
     projectSearch_ = new QLineEdit(projectBody);
     projectSearch_->setObjectName("projectSearch");
     projectSearch_->setPlaceholderText(QStringLiteral("搜索设备 / 面板"));
@@ -511,9 +579,9 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     tree_->setHeaderHidden(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, &MainWindow::treeMenu);
-    tree_->setIndentation(13);
+    tree_->setIndentation(deviceFirst_?15:13);
     tree_->setAlternatingRowColors(false);
-    tree_->setFrameShape(QFrame::NoFrame);
+    tree_->setFrameShape(deviceFirst_?QFrame::StyledPanel:QFrame::NoFrame);
     tree_->setIconSize(QSize(15, 15));
     tree_->setUniformRowHeights(true);
     tree_->setRootIsDecorated(true);
@@ -598,7 +666,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     connect(triggerPanel_, &FaultTriggerPanel::bookmarkRequested, this, &MainWindow::addAutoBookmark);
     connect(triggerPanel_, &FaultTriggerPanel::eventRequested, this, &MainWindow::goMarker);
     propertyDock_->raise();
-    if (!acceptanceOnly_) {
+    if (!acceptanceOnly_ && (deviceFirst_ || qApp->property("radarTestMode").toBool())) {
         canDeviceDock_ = new QDockWidget(QStringLiteral("ZLG 200U · 真实 CAN 配置"), this);
         canDeviceDock_->setObjectName("canDeviceDock");
         canDevicePanel_ = new drivers::CanDevicePanel(hub_, canDeviceDock_);
@@ -627,7 +695,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
                 hub_, &EventHub::completeExternalCanTx);
     }
 #ifdef RADARDESK_HAVE_SERIALPORT
-    if (!acceptanceOnly_) {
+    if (!acceptanceOnly_ && (deviceFirst_ || qApp->property("radarTestMode").toBool())) {
         serialDock_ = new QDockWidget(QStringLiteral("真实串口 · 默认只收 / 可授权发送"), this);
         serialDock_->setObjectName("serialRxDock");
         serialPanel_ = new drivers::SerialPanel(hub_, serialDock_);
@@ -653,6 +721,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
     buildActivityRail();
     buildStatus();
     buildTree();
+    if (deviceFirst_) initializeDeviceWorkspace();
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int) { updateFocus(); });
     connect(scope_, &SignalScope::sampleSelected, this, [this](quint64 seq, qint64 monoNs) {
         auto events = hub_->snapshot();
@@ -731,7 +800,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
         }
         refreshWatchTable();
     });
-    setWorkspace("daily");
+    if (!deviceFirst_) setWorkspace("daily");
     connect(trace_, &TracePanel::eventSelected, this, &MainWindow::chooseEvent);
     connect(trace_, &TracePanel::eventMarked, this, [this](quint64 seq) {
         chooseEvent(seq);
@@ -793,7 +862,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
         }
     });
     watchTicker->start(60);
-    if (!acceptanceOnly_) {
+    if (!acceptanceOnly_ && !deviceFirst_) {
         hub_->seedDemo();
         auto mockCan = [this](const QString &ch, quint32 id, const QByteArray &data) {
             RawEvent e;
@@ -826,6 +895,13 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly)
         hub_->startMock(); // deliberately synthetic receive stream; TX remains locked.
     }
     QTimer::singleShot(50, this, [this] {
+        if (deviceFirst_) {
+            resizeDocks({projectDock_}, {width() <= 1450 ? 235 : 270}, Qt::Horizontal);
+            defaultLayout_ = saveState(2);
+            ensureActivityRail();
+            refreshState();
+            return;
+        }
         const bool compact = width() <= 1450 || height() < 860;
         resizeDocks({projectDock_, propertyDock_}, compact ? QList<int>{190, 245} : QList<int>{214, 272},
                     Qt::Horizontal);
@@ -908,11 +984,12 @@ QDockWidget *MainWindow::addTerminal(const QString &kind, const QString &objectN
         if (!restoring_)
             updateTree();
     });
-    if (viewMenu_)
+    if (viewMenu_ && !deviceFirst_)
         viewMenu_->addAction(dock->toggleViewAction());
     return dock;
 }
 void MainWindow::addLogWindow() {
+    if (deviceFirst_) { addWorkspaceView(ViewKind::Log); return; }
     if (extraDocks_.size() >= 10) {
         statusBar()->showMessage(QStringLiteral("独立附加面板上限 10"), 3000);
         return;
@@ -926,6 +1003,7 @@ void MainWindow::addLogWindow() {
     updateTree();
 }
 void MainWindow::addConsoleWindow() {
+    if (deviceFirst_) { addWorkspaceView(ViewKind::Console); return; }
     if (extraDocks_.size() >= 10) {
         statusBar()->showMessage(QStringLiteral("独立附加面板上限 10"), 3000);
         return;
@@ -939,12 +1017,13 @@ void MainWindow::addConsoleWindow() {
     updateTree();
 }
 void MainWindow::buildMenusAndToolbar() {
+    if (deviceFirst_) { buildDeviceMenusAndToolbar(); return; }
     auto *title = new QLabel(QStringLiteral("RadarDesk"), menuBar());
     title->setObjectName("workbenchWordmark");
     theme::setRole(title, "title");
     title->setContentsMargins(13, 0, 16, 0);
     menuBar()->setCornerWidget(title, Qt::TopLeftCorner);
-    auto *version = new QLabel(QStringLiteral("NATIVE PREVIEW  /  0.8.0"), menuBar());
+    auto *version = new QLabel(QStringLiteral("NATIVE PREVIEW  /  0.9.5"), menuBar());
     theme::setRole(version, "muted");
     version->setContentsMargins(8, 0, 12, 0);
     menuBar()->setCornerWidget(version, Qt::TopRightCorner);
@@ -1080,7 +1159,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
     help->addAction(QStringLiteral("关于 RadarDesk"), this, [this] {
         QMessageBox::information(
-            this, QStringLiteral("RadarDesk 0.8.0 Product Preview"),
+            this, QStringLiteral("RadarDesk 0.9.5 Product Preview"),
             QStringLiteral("C++17 / Qt Widgets  原生联合调试工作台\n\nMock CAN；可选经校验 Win64 ZLG 200U "
                            "默认只听；可显式选择隔离台架主动模式并确认单次 TX（真机未验证）。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
                            "字典/趋势、被动规则书签、原始会话和恢复前缀。"
@@ -1292,6 +1371,22 @@ void MainWindow::buildTree() {
     updateTree();
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
         const QString act = item->data(0, Qt::UserRole).toString();
+        if (deviceFirst_) {
+            if (act == "add-device") chooseWorkspaceDevice();
+            else if (act == "add-view") chooseWorkspaceView();
+            else if (act.startsWith("device:")) showWorkspaceDevice(act.mid(7));
+            else if (act.startsWith("endpoint:")) {
+                if (const auto ep = registry_.endpoint(act.mid(9))) showWorkspaceDevice(ep->deviceId);
+            } else if (act.startsWith("view:")) showWorkspaceView(act.mid(5));
+            else if (act.startsWith("custom:")) applyNamedWorkspace(act.mid(7));
+            else if (act.startsWith("mark:")) goMarker(act.mid(5).toULongLong());
+            else if (act=="record:linked"&&!referencedRecordPath_.isEmpty()) {
+                if(hub_->replayMode()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
+                QString error;
+                if(!openReplayAt(referencedRecordPath_,&error))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
+            }
+            return;
+        }
         if (act == "trace")
             showTrace();
         else if (act == "tx")
@@ -1343,6 +1438,16 @@ void MainWindow::buildTree() {
     });
 }
 void MainWindow::updateTree() {
+    if (deviceFirst_) {
+        updateWorkspaceTree();
+        QVector<CanRxFilter> subscriptions;
+        for(const auto &v:workspaceViews_) if(v.terminal) {
+            CanRxFilter filter;
+            if(v.terminal->passiveLogSubscription(&filter)&&!subscriptions.contains(filter))subscriptions.append(filter);
+        }
+        if(timeline_)timeline_->setLogSubscriptions(subscriptions);
+        return;
+    }
     if (!tree_)
         return;
     const bool firstBuild = tree_->topLevelItemCount() == 0;
@@ -1547,22 +1652,33 @@ void MainWindow::filterTree(const QString &text) {
         walk(tree_->topLevelItem(i), false);
 }
 void MainWindow::showTrace() {
+    if (deviceFirst_) { ensureWorkspaceView(ViewKind::Trace); return; }
     tabs_->setCurrentWidget(trace_);
 }
 void MainWindow::showTx() {
+    if (deviceFirst_) { ensureWorkspaceView(ViewKind::Tx); return; }
     tabs_->setCurrentWidget(txPage_);
 }
 void MainWindow::showScope() {
+    if (deviceFirst_) { ensureWorkspaceView(ViewKind::Scope); return; }
     tabs_->setCurrentWidget(scope_);
 }
 void MainWindow::showDbcBrowser() {
+    if (deviceFirst_) { ensureWorkspaceView(ViewKind::Dbc); return; }
     tabs_->setCurrentWidget(dbcBrowser_);
 }
 void MainWindow::showSessions() {
+    if (deviceFirst_) { ensureWorkspaceView(ViewKind::Sessions); sessions_->refresh(); return; }
     tabs_->setCurrentWidget(sessions_);
     sessions_->refresh();
 }
 void MainWindow::showCanDevice() {
+    if (deviceFirst_) {
+        for (const auto &d : registry_.devices())
+            if (d.kind == DeviceKind::Zlg200U) { showWorkspaceDevice(d.id); return; }
+        statusBar()->showMessage(QStringLiteral("请先添加 ZLG 设备"), 3000);
+        return;
+    }
     if (!canDeviceDock_)
         return;
     canDeviceDock_->show();
@@ -1571,6 +1687,7 @@ void MainWindow::showCanDevice() {
     syncActivityRail();
 }
 void MainWindow::showStats() {
+    if (deviceFirst_) { ensureWorkspaceView(ViewKind::Statistics); return; }
     tabs_->setCurrentWidget(stats_);
 }
 void MainWindow::arrangeTerminals(bool tabbed) {
@@ -1598,6 +1715,7 @@ void MainWindow::arrangeTerminals(bool tabbed) {
                              4000);
 }
 QString MainWindow::currentPrimaryView() const {
+    if (deviceFirst_) return workspaceLastView_;
     auto *widget = tabs_->currentWidget();
     return widget == txPage_       ? "tx"
            : widget == scope_      ? "scope"
@@ -1607,6 +1725,7 @@ QString MainWindow::currentPrimaryView() const {
                                    : "trace";
 }
 void MainWindow::setPrimaryView(const QString &view) {
+    if (deviceFirst_) { if (registry_.view(view)) showWorkspaceView(view); return; }
     if (view == "tx")
         showTx();
     else if (view == "scope")
@@ -1628,16 +1747,25 @@ void MainWindow::refreshWorkspaceList() {
         return;
     QSignalBlocker block(workspaceCombo_);
     workspaceCombo_->clear();
+    if (deviceFirst_) workspaceCombo_->addItem(QStringLiteral("自定义工作区"), "device");
+    else {
     workspaceCombo_->addItem(QStringLiteral("日常联合调试"), "daily");
     workspaceCombo_->addItem(QStringLiteral("故障排查"), "fault");
     workspaceCombo_->addItem(QStringLiteral("双雷达对照"), "dual");
     workspaceCombo_->addItem(QStringLiteral("信号诊断"), "signal");
     workspaceCombo_->addItem(QStringLiteral("测量统计"), "measurement");
+    }
     if (!namedLayouts_.isEmpty())
         workspaceCombo_->insertSeparator(workspaceCombo_->count());
     for (const auto &name : namedWorkspaces())
         workspaceCombo_->addItem(theme::icon("layout"), name, "custom:" + name);
     workspaceCombo_->setCurrentIndex(qMax(0, workspaceCombo_->findData(workspaceName_)));
+    if(deviceFirst_){
+        if(desktopStrip_)desktopStrip_->setLayouts(namedWorkspaces(),workspaceName_.startsWith("custom:")?workspaceName_.mid(7):QString());
+        workspaceCombo_->setToolTip(QStringLiteral("当前命名布局：%1").arg(workspaceCombo_->currentText()));
+        workspaceCombo_->setAccessibleName(QStringLiteral("当前及可用命名布局：%1").arg(workspaceCombo_->currentText()));
+        if(auto *button=findChild<QToolButton*>("workspaceLayoutMenu"))button->setToolTip(QStringLiteral("布局操作 · 当前：%1 · 平铺、层叠、保存、恢复").arg(workspaceCombo_->currentText()));
+    }
 }
 bool MainWindow::saveNamedWorkspace(const QString &requested, bool replace) {
     const auto name = requested.trimmed();
@@ -1645,12 +1773,18 @@ bool MainWindow::saveNamedWorkspace(const QString &requested, bool replace) {
         (!replace && namedLayouts_.contains(name)) ||
         (!namedLayouts_.contains(name) && namedLayouts_.size() >= 8))
         return false;
-    const auto bytes = workspaceFocus_ && !layoutBeforeTx_.isEmpty() ? layoutBeforeTx_ : saveState(2);
+    const auto bytes = deviceFirst_ ? workspaceDockState() :
+        (workspaceFocus_ && !layoutBeforeTx_.isEmpty() ? layoutBeforeTx_ : saveState(2));
     if (bytes.isEmpty() || bytes.size() > 65536)
         return false;
-    namedLayouts_[name] = QJsonObject{{"layout", QString::fromLatin1(bytes.toBase64())},
+    auto entry=QJsonObject{{"layout", QString::fromLatin1(bytes.toBase64())},
                                       {"view", currentPrimaryView()},
                                       {"timeline", timelineAction_ && timelineAction_->isChecked()}};
+    if(deviceFirst_){
+        entry["presentation"]=workspacePresentation();
+        entry["topologyChanged"]=false;
+    }
+    namedLayouts_[name]=entry;
     workspaceName_ = "custom:" + name;
     refreshWorkspaceList();
     updateTree();
@@ -1658,30 +1792,64 @@ bool MainWindow::saveNamedWorkspace(const QString &requested, bool replace) {
     return true;
 }
 bool MainWindow::applyNamedWorkspace(const QString &name) {
-    if (!namedLayouts_.contains(name))
-        return false;
-    auto o = namedLayouts_.value(name).toObject();
-    auto saved = QByteArray::fromBase64(o.value("layout").toString().toLatin1());
-    if (saved.isEmpty() || saved.size() > 65536)
-        return false;
-    auto old = currentPrimaryView();
-    showTrace();
-    const auto before = saveState(2);
-    if (!restoreState(saved, 2)) {
-        restoreState(before, 2);
-        setPrimaryView(old);
-        return false;
+    if (!namedLayouts_.contains(name)) return false;
+    const auto o=namedLayouts_.value(name).toObject();
+    QByteArray saved;
+    if (!decodeProjectState(o.value("layout"),65536,&saved,true)) return false;
+    if(deviceFirst_){
+        if(workspaceFocus_)toggleWorkspaceFocus();
+        const auto presentation=o.value("presentation").toObject();
+        QString error;
+        if(!presentation.isEmpty()&&!validateWorkspacePresentation(presentation,registry_,true,&error)){
+            statusBar()->showMessage(error,3500);return false;
+        }
+        const bool topologyMatches=!o.value("topologyChanged").toBool()&&
+                  (presentation.isEmpty()||presentation.value("views").toObject().size()==registry_.views().size());
+        if(topologyMatches){
+            const auto before=saveState(2);const auto current=workspacePresentation();
+            bool ok=false;
+            {
+                QScopedValueRollback<bool> guard(workspacePresentationChanging_,true);
+                if(!presentation.isEmpty())prepareWorkspacePresentation(presentation);
+                else setWorkspaceFreeLayout(false);
+                ok=restoreState(saved,2);
+                if(!ok){prepareWorkspacePresentation(current);restoreState(before,2);}
+            }
+            if(!ok){applyWorkspacePresentation(current);return false;}
+        }
+        if(!presentation.isEmpty())applyWorkspacePresentation(presentation);
+        else if(topologyMatches){
+            // Legacy snapshots only contain Qt dock state, not central tabs.
+            if(timelineAction_)timelineAction_->setChecked(o.value("timeline").toBool());
+            hideUnregisteredDocks();selectVisibleWorkspaceView(o.value("view").toString(),true);
+        }
+        workspaceName_="custom:"+name;
+        ensureActivityRail();refreshWorkspaceList();updateTree();
+        statusBar()->showMessage(topologyMatches?QStringLiteral("已恢复命名布局；来源、筛选及授权保持原状"):
+                QStringLiteral("控件列表已变化；仅恢复仍存在控件的显示与位置，不继承旧停靠几何"),4000);
+        return true;
     }
-    if (timelineAction_)
-        timelineAction_->setChecked(o.value("timeline").toBool());
-    workspaceName_ = "custom:" + name;
-    ensureActivityRail();
-    setPrimaryView(o.value("view").toString());
-    refreshWorkspaceList();
-    statusBar()->showMessage(QStringLiteral("已恢复命名布局：%1；数据/授权保持原状").arg(name), 3500);
+    const auto old=currentPrimaryView();
+    showTrace();
+    const auto before=saveState(2);
+    if(!restoreState(saved,2)){restoreState(before,2);setPrimaryView(old);return false;}
+    if(timelineAction_)timelineAction_->setChecked(o.value("timeline").toBool());
+    workspaceName_="custom:"+name;
+    ensureActivityRail();setPrimaryView(o.value("view").toString());refreshWorkspaceList();
+    statusBar()->showMessage(QStringLiteral("已恢复命名布局：%1；数据/授权保持原状").arg(name),3500);
     return true;
 }
 void MainWindow::resetWorkspaceLayout() {
+    if (deviceFirst_) {
+        if(workspaceFocus_)toggleWorkspaceFocus();
+        for (const auto &v : registry_.views()) showWorkspaceView(v.id);
+        projectDock_->show();
+        resizeDocks({projectDock_}, {240}, Qt::Horizontal);
+        if(freeWorkspaceMode_&&freeCanvas_)freeCanvas_->arrangeTiled();
+        ensureActivityRail();
+        statusBar()->showMessage(QStringLiteral("显示所有已添加控件；设备及授权不变"), 3000);
+        return;
+    }
     if (defaultLayout_.isEmpty())
         return;
     auto view = currentPrimaryView();
@@ -1694,6 +1862,10 @@ void MainWindow::resetWorkspaceLayout() {
     statusBar()->showMessage(QStringLiteral("默认停靠布局已恢复；筛选、订阅、发送草稿不变"), 3500);
 }
 void MainWindow::updateFocus() {
+    if (deviceFirst_) {
+        if(!workspacePresentationChanging_&&!restoring_)selectVisibleWorkspaceView({},true);
+        return;
+    }
     const bool focusing = tabs_->currentWidget() != trace_;
     txFocus_ = tabs_->currentWidget() == txPage_;
     if (focusing && !workspaceFocus_) {
@@ -1740,6 +1912,7 @@ void MainWindow::setWorkspace(const QString &name) {
         applyNamedWorkspace(name.mid(7));
         return;
     }
+    if (deviceFirst_) { workspaceName_ = "device"; refreshWorkspaceList(); return; }
     workspaceName_ = name;
     const bool previousRestoring = restoring_;
     restoring_ = true;
@@ -1827,6 +2000,7 @@ void MainWindow::chooseEvent(quint64 seq) {
             }
     }
     trace_->selectSeq(seq);
+    if (deviceFirst_) for (const auto &v : workspaceViews_) if (v.trace && v.trace != trace_) v.trace->selectSeq(seq);
     if (scope_) {
         const auto all = hub_->snapshot();
         const auto hit =
@@ -2110,20 +2284,20 @@ void MainWindow::addAutoBookmark(const TriggerHit &hit) {
     }
 }
 void MainWindow::refreshState() {
-    if (!startAction_)
+    if (!startAction_ || (deviceFirst_ && !workspaceReady_))
         return;
     bool active = hub_->isMockRunning() || (canDevicePanel_ && canDevicePanel_->isBusy());
 #ifdef RADARDESK_HAVE_SERIALPORT
     active = active || (serialPanel_ && serialPanel_->isOpen());
 #endif
-    const auto measurementText = active ? QStringLiteral("停止采集") : QStringLiteral("开始 Mock");
+    const auto measurementText = active ? QStringLiteral("停止采集") : (deviceFirst_ ? QStringLiteral("配置设备") : QStringLiteral("开始 Mock"));
     if (startAction_->text() != measurementText) {
         startAction_->setText(measurementText);
         if (auto *toolbar = findChild<QToolBar *>("mainToolbar"))
             if (auto *b = qobject_cast<QToolButton *>(toolbar->widgetForAction(startAction_)))
                 theme::setRole(b, active ? "danger" : "success");
         startAction_->setIcon(
-            theme::icon(active ? "stop" : "play", active ? theme::Tone::Danger : theme::Tone::Success));
+            theme::icon(active ? "stop" : deviceFirst_ ? "connect" : "play", active ? theme::Tone::Danger : theme::Tone::Success));
     }
     const bool realGate = hub_->externalCanActive();
     const bool realReceiving = canDevicePanel_ && canDevicePanel_->isReceiving();
@@ -2164,7 +2338,7 @@ void MainWindow::refreshState() {
     startAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
                              (!realGate || (canDevicePanel_ && canDevicePanel_->isBusy())));
     recordAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
-                              (!realGate || realReceiving || hub_->recording()));
+                              (!realGate || realReceiving || hub_->recording()) && (!deviceFirst_ || active || hub_->recording()));
     replayAction_->setEnabled(!acceptanceOnly_ && !realGate);
     recordAction_->setText(hub_->recording() ? QStringLiteral("停止记录") : QStringLiteral("记录"));
     replayAction_->setText(hub_->replayMode() ? QStringLiteral("退出回放") : QStringLiteral("回放"));
@@ -2188,6 +2362,7 @@ void MainWindow::refreshState() {
             .arg(storyRunning_ ? QStringLiteral("验收注入")
                  : realGate ? (realReceiving ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG主动台架") : QStringLiteral("ZLG只听")) : QStringLiteral("ZLG占用"))
                  : hub_->isMockRunning() ? QStringLiteral("Mock 采集")
+                 : deviceFirst_ && active ? QStringLiteral("真实串口")
                  : hub_->replayMode()    ? QStringLiteral("只读回放")
                                          : QStringLiteral("离线"))
             .arg(hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实授权") : QStringLiteral("仿真授权")) : QStringLiteral("锁定")));
@@ -2199,9 +2374,19 @@ void MainWindow::refreshState() {
         updateInspector();
     if (triggerPanel_)
         triggerPanel_->setReplayMode(hub_->replayMode());
+    if(deviceFirst_){
+        if(workspaceReplayWasActive_&&!hub_->replayMode()){
+            // Retain only the explicit project record reference; do not
+            // represent an exited replay as an active recording/session.
+            recordPath_.clear();liveRecordPath_.clear();openingReplayPath_.clear();
+            recordScene_=recordStartSeq_=recordEndSeq_=0;
+        }
+        workspaceReplayWasActive_=hub_->replayMode();
+    }
     syncSessionUi();
     updateModeBanner();
     updateReplayControls();
+    if (deviceFirst_) { refreshWorkspaceBindings(); updateTree(); }
 }
 void MainWindow::stopTx() {
 #ifdef RADARDESK_HAVE_SERIALPORT
@@ -2245,6 +2430,13 @@ bool MainWindow::startRecordingAt(const QString &path, QString *error) {
         if (error)
             *error = why;
         return false;
+    }
+    if(deviceFirst_) {
+        bool online=canDevicePanel_&&canDevicePanel_->isReceiving();
+#ifdef RADARDESK_HAVE_SERIALPORT
+        online=online||(serialPanel_&&serialPanel_->isOpen());
+#endif
+        if(!online){if(error)*error=QStringLiteral("请先明确连接已配置的真实设备，再开始正常工程记录");return false;}
     }
     const auto previous = recordPath_;
     recordPath_ = normalized;
@@ -2293,8 +2485,17 @@ void MainWindow::chooseRecord() {
         QMessageBox::warning(this, QStringLiteral("记录失败"), error);
 }
 bool MainWindow::openReplayAt(const QString &path, QString *error) {
-    if (error)
-        error->clear();
+    if (error) error->clear();
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if(serialPanel_&&serialPanel_->isOpen()){
+        if(error)*error=QStringLiteral("请先在设备配置中结束真实串口连接，再打开历史会话");
+        return false;
+    }
+#endif
+    if(deviceFirst_)for(const auto &d:registry_.devices())if(d.kind==DeviceKind::Serial&&workspaceDeviceBusy(d)){
+        if(error)*error=QStringLiteral("请先断开真实串口会话再打开回放");
+        return false;
+    }
     if (hub_->externalCanActive() || (canDevicePanel_ && canDevicePanel_->isBusy())) {
         if (error)
             *error = QStringLiteral("请先完成真实 CAN RX 断开；故障占用时需重启应用。");
@@ -2454,7 +2655,7 @@ void MainWindow::chooseDbc() {
     }
     if (ch == "CAN0")
         dbcPath_ = p;
-    showTx();
+    if(deviceFirst_)showDbcBrowser();else showTx();
     updateTree();
 }
 bool MainWindow::saveProject(const QString &path, QString *error) {
@@ -2465,13 +2666,21 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
             *error = QStringLiteral("工程须保存为普通本地文件");
         return false;
     }
+    if(deviceFirst_){
+        QStringList sources{recordPath_,liveRecordPath_,referencedRecordPath_,tx_->dbcPathForChannel("CAN0"),tx_->dbcPathForChannel("CAN1")};
+        for(const auto &mark:bookmarks_)if(!mark.file.isEmpty())sources.append(mark.file);
+        for(const auto &source:sources)if(sameLocalFile(path,source)){
+            if(error)*error=QStringLiteral("工程文件不得覆盖已关联原始记录或 DBC 文件");
+            return false;
+        }
+    }
     QJsonObject o{
-        {"version", 4},
+        {"version", deviceFirst_ ? 5 : 4},
         {"workspace", workspaceName_},
         {"namedLayouts", namedLayouts_},
         {"layout",
          QString::fromLatin1(
-             (workspaceFocus_ && !layoutBeforeTx_.isEmpty() ? layoutBeforeTx_ : saveState(2)).toBase64())},
+             (deviceFirst_ ? workspaceDockState() : (workspaceFocus_ && !layoutBeforeTx_.isEmpty() ? layoutBeforeTx_ : saveState(2))).toBase64())},
         {"geometry", QString::fromLatin1(saveGeometry().toBase64())},
         {"dbc", dbcPath_},
         {"physicalCanAutoConnect", false},
@@ -2480,6 +2689,12 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
     for (auto *d : extraDocks_)
         docks.append(QJsonObject{{"id", d->objectName()}, {"title", d->windowTitle()}});
     o["extraDocks"] = docks;
+    if (deviceFirst_) {
+        o["deviceWorkspace"] = registry_.toJson();
+        o["deviceSettings"] = workspaceDeviceSettings();
+        o["managedViewSettings"] = workspaceViewSettings();
+        o["workspacePresentation"] = workspacePresentation();
+    }
     o["trace"] = trace_->config();
     auto tc = tx_->config();
     auto mappings = tc.value("dbcPaths").toObject();
@@ -2496,13 +2711,13 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
     tc["dbcPath"] = mappings.value("CAN0");
     o["dbc"] = mappings.value("CAN0"); // legacy alias mirrors the portable primary mapping
     o["tx"] = tc;
-    o["primaryView"] = currentPrimaryView();
+    o["primaryView"] = deviceFirst_?o.value("workspacePresentation").toObject().value("selected").toString():currentPrimaryView();
     o["scope"] = scope_->config();
     o["faultRules"] = triggerPanel_->config();
     o["timelineVisible"] = timelineAction_ && timelineAction_->isChecked();
     QJsonObject terms;
     for (auto *d : findChildren<QDockWidget *>())
-        if (auto *panel = qobject_cast<TerminalPanel *>(d->widget()))
+        if (auto *panel = terminalForDock(d))
             terms[d->objectName()] = panel->config();
     o["terminals"] = terms;
     const auto portableRef = [&](const QString &file) {
@@ -2552,8 +2767,17 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
     return true;
 }
 bool MainWindow::openProject(const QString &path, QString *error) {
-    if (error)
-        error->clear();
+    if (error) error->clear();
+#ifdef RADARDESK_HAVE_SERIALPORT
+    if(deviceFirst_&&serialPanel_&&serialPanel_->isOpen()){
+        if(error)*error=QStringLiteral("请先断开真实串口，再载入工程；工程载入不会隐式关闭设备");
+        return false;
+    }
+#endif
+    if(deviceFirst_)for(const auto &d:registry_.devices())if(d.kind==DeviceKind::Serial&&workspaceDeviceBusy(d)){
+        if(error)*error=QStringLiteral("请先结束真实串口会话再载入工程");
+        return false;
+    }
     if (hub_->externalCanActive() || (canDevicePanel_ && canDevicePanel_->isBusy())) {
         if (error)
             *error = QStringLiteral("请先完成真实 CAN RX 断开再载入工程；工程不会自动连接设备。");
@@ -2583,9 +2807,90 @@ bool MainWindow::openProject(const QString &path, QString *error) {
     QJsonParseError pe{};
     auto doc = QJsonDocument::fromJson(f.readAll(), &pe);
     const int version = doc.object()["version"].toInt(-1);
-    if (pe.error != QJsonParseError::NoError || !doc.isObject() || version < 1 || version > 4) {
+    if (pe.error != QJsonParseError::NoError || !doc.isObject() || version < 1 || version > (deviceFirst_ ? 5 : 4)) {
         if (error)
             *error = QStringLiteral("不支持的项目配置");
+        return false;
+    }
+    WorkspaceRegistry incoming;
+    if (deviceFirst_) {
+        const auto object = doc.object();
+        if (version == 5) {
+            if (!incoming.fromJson(object["deviceWorkspace"].toObject(), error)) return false;
+        } else {
+            const QList<QPair<ViewKind, QString>> legacy{{ViewKind::Trace,"trace"},{ViewKind::Tx,"tx"},
+                {ViewKind::Scope,"scope"},{ViewKind::Dbc,"dbc"},{ViewKind::Statistics,"stats"},
+                {ViewKind::Sessions,"sessions"},{ViewKind::Console,"consoleDock"},{ViewKind::Log,"logDock"},
+                {ViewKind::Uart,"uartDock"}};
+            for (const auto &v : legacy) incoming.addView(v.first, v.second, v.second);
+            for (const auto &v : object["extraDocks"].toArray()) {
+                const auto s = v.isObject() ? v.toObject()["id"].toString() : v.toString();
+                const auto title = v.toObject()["title"].toString().left(80);
+                if (s.startsWith("logDock") || s.startsWith("consoleDock"))
+                    incoming.addView(s.startsWith("logDock") ? ViewKind::Log : ViewKind::Console,
+                                     s, title.isEmpty() ? s : title);
+            }
+        }
+    }
+    if (deviceFirst_ && !validateWorkspaceRegistry(incoming,error)) return false;
+    const auto inputObject=doc.object();
+    if(deviceFirst_&&version==5){
+        const auto reject=[&](const QString &text){if(error)*error=text;return false;};
+        if(inputObject.contains("workspacePresentation")&&
+           !validateWorkspacePresentation(inputObject.value("workspacePresentation"),incoming,false,error))return false;
+        if(inputObject.contains("layout")&&!decodeProjectState(inputObject.value("layout"),524288,nullptr,true))
+            return reject(QStringLiteral("工程停靠布局无效；未改变当前工作区"));
+        if(inputObject.contains("geometry")&&!decodeProjectState(inputObject.value("geometry"),65536,nullptr,false))
+            return reject(QStringLiteral("工程窗口尺寸记录无效；未改变当前工作区"));
+        if(inputObject.contains("primaryView")&&!inputObject.value("primaryView").isString())
+            return reject(QStringLiteral("工程焦点标识无效"));
+        if(inputObject.contains("managedViewSettings")){
+            const auto value=inputObject.value("managedViewSettings");const auto cfg=value.toObject();
+            if(!value.isObject()||cfg.size()>32)return reject(QStringLiteral("控件设置结构无效"));
+            for(auto it=cfg.begin();it!=cfg.end();++it){
+                const auto v=it.value().toObject();
+                if(!incoming.view(it.key())||!it.value().isObject()||
+                   (v.contains("visible")&&!v.value("visible").isBool())||
+                   (v.contains("dockPrimary")&&!v.value("dockPrimary").isBool())||
+                   (v.contains("trace")&&!v.value("trace").isObject())||
+                   (v.contains("terminal")&&!v.value("terminal").isObject()))
+                    return reject(QStringLiteral("控件设置包含未知标识或无效字段"));
+                const auto terminal = v.value("terminal").toObject();
+                if (terminal.contains("highlightRules")) {
+                    HighlightRules rules;
+                    QString reason;
+                    const auto value = terminal.value("highlightRules");
+                    if (!value.isArray() || !TerminalHighlightEngine::fromJson(value.toArray(), &rules, &reason))
+                        return reject(QStringLiteral("关键词高亮规则无效，未改变当前工程：%1").arg(reason));
+                }
+            }
+        }
+        if(inputObject.contains("deviceSettings")){
+            const auto value=inputObject.value("deviceSettings");const auto cfg=value.toObject();
+            if(!value.isObject()||cfg.size()>32)return reject(QStringLiteral("设备参数结构无效"));
+            for(auto it=cfg.begin();it!=cfg.end();++it)if(!incoming.device(it.key())||!it.value().isObject())
+                return reject(QStringLiteral("设备参数包含未知标识或无效字段"));
+        }
+        if(inputObject.contains("namedLayouts")){
+            const auto layoutMap=inputObject.value("namedLayouts");
+            if(!layoutMap.isObject()||layoutMap.toObject().size()>8)return reject(QStringLiteral("命名布局结构或数量无效"));
+            const auto entries=layoutMap.toObject();
+            for(auto it=entries.begin();it!=entries.end();++it){
+                const auto entry=it.value().toObject();
+                if(!it.value().isObject()||it.key().isEmpty()||it.key().size()>40||
+                   !decodeProjectState(entry.value("layout"),65536,nullptr,true)||
+                   !entry.value("view").isString()||!entry.value("timeline").isBool()||
+                   (entry.contains("topologyChanged")&&!entry.value("topologyChanged").isBool()))
+                    return reject(QStringLiteral("命名布局内容无效；未改变当前工作区"));
+                if(entry.contains("presentation")&&!validateWorkspacePresentation(entry.value("presentation"),incoming,true,error))
+                    return false;
+            }
+        }
+    }
+    // This is the last preflight: reset only an idle normal scene. If a
+    // source not represented in the project is still active, fail closed.
+    if(deviceFirst_&&!hub_->resetIdleWorkspace()){
+        if(error)*error=QStringLiteral("当前仍有活动数据源或会话，不能载入工程");
         return false;
     }
     stopTx();
@@ -2596,9 +2901,11 @@ bool MainWindow::openProject(const QString &path, QString *error) {
         serialPanel_->closePort();
 #endif
     triggerPanel_->resetScene();
-    showTrace();
+    if (!deviceFirst_) showTrace();
     auto o = doc.object();
     restoring_ = true;
+    if (deviceFirst_) { replaceWorkspaceRegistry(incoming); restoreWorkspaceDeviceSettings(o.value("deviceSettings").toObject()); }
+    else {
     for (auto *d : extraDocks_) {
         removeDockWidget(d);
         delete d;
@@ -2630,6 +2937,7 @@ bool MainWindow::openProject(const QString &path, QString *error) {
             }
         }
     }
+    }
     namedLayouts_ = QJsonObject();
     const auto layouts = o.value("namedLayouts").toObject();
     for (auto it = layouts.begin(); it != layouts.end() && namedLayouts_.size() < 8; ++it) {
@@ -2640,29 +2948,48 @@ bool MainWindow::openProject(const QString &path, QString *error) {
         if (name.trimmed() != name || name.isEmpty() || name.size() > 40 || name.contains(QChar(0)) ||
             raw.size() > 90000 || QByteArray::fromBase64(raw.toLatin1()).isEmpty() ||
             QByteArray::fromBase64(raw.toLatin1()).size() > 65536 ||
-            !QStringList{"trace", "tx", "scope", "dbc", "sessions", "stats"}.contains(view))
+            (!deviceFirst_ && !QStringList{"trace", "tx", "scope", "dbc", "sessions", "stats"}.contains(view)))
             continue;
-        namedLayouts_[name] =
-            QJsonObject{{"layout", raw}, {"view", view}, {"timeline", entry.value("timeline").toBool()}};
+        QJsonObject retained{{"layout",raw},{"view",view},{"timeline",entry.value("timeline").toBool()}};
+        if(deviceFirst_&&version==5&&entry.value("presentation").isObject()){
+            retained["presentation"]=entry.value("presentation");
+            retained["topologyChanged"]=entry.value("topologyChanged").toBool();
+        }else if(deviceFirst_&&entry.contains("topologyChanged"))retained["topologyChanged"]=entry.value("topologyChanged").toBool();
+        namedLayouts_[name]=retained;
     }
     workspaceName_ = o["workspace"].toString("daily");
     if (!QStringList{"daily", "fault", "dual", "signal", "measurement"}.contains(workspaceName_) &&
         !(workspaceName_.startsWith("custom:") && namedLayouts_.contains(workspaceName_.mid(7))))
         workspaceName_ = "daily";
+    if (deviceFirst_ && !workspaceName_.startsWith("custom:")) workspaceName_ = "device";
     refreshWorkspaceList();
-    setWorkspace(workspaceName_);
-    showTrace();
+    if (!deviceFirst_) { setWorkspace(workspaceName_); showTrace(); }
+    const QJsonObject presentation=deviceFirst_?o.value("workspacePresentation").toObject():QJsonObject();
+    if(deviceFirst_){
+        if(!presentation.isEmpty())prepareWorkspacePresentation(presentation);
+        else {
+            const auto settings=o.value("managedViewSettings").toObject();
+            for(const auto &v:registry_.views()){
+                const auto config=settings.value(v.id).toObject();
+                if(config.value("dockPrimary").toBool())placeWorkspaceMainView(v.id,true);
+            }
+        }
+    }
     // Project docking is portable; retain the current outer window and monitor.
     // Restoring the recorded desktop geometry on another monitor can shrink the
     // viewport and make otherwise valid terminal splits overlap.
     const auto layout = QByteArray::fromBase64(o["layout"].toString().toLatin1());
     if (!layout.isEmpty() && layout.size() < 524288 && !restoreState(layout, 2) && !defaultLayout_.isEmpty())
         restoreState(defaultLayout_, 2);
+    if (deviceFirst_) hideUnregisteredDocks();
     ensureActivityRail();
     if (o["trace"].isObject())
         trace_->applyConfig(o["trace"].toObject());
-    if (timelineAction_)
-        timelineAction_->setChecked(o["timelineVisible"].toBool(height() >= 860));
+    if(timelineAction_&&(!deviceFirst_||presentation.isEmpty())){
+        const bool allowed=!deviceFirst_||std::any_of(registry_.views().cbegin(),registry_.views().cend(),[](const ViewProfile &v){return v.kind==ViewKind::Timeline;});
+        timelineAction_->setChecked(allowed&&o["timelineVisible"].toBool(!deviceFirst_&&height()>=860));
+    }
+    if(deviceFirst_ && !o["tx"].isObject())tx_->applyConfig(QJsonObject());
     if (o["tx"].isObject()) {
         auto tc = o["tx"].toObject();
         auto maps = tc.value("dbcPaths").toObject();
@@ -2688,11 +3015,19 @@ bool MainWindow::openProject(const QString &path, QString *error) {
                 statusBar()->showMessage(QStringLiteral("DBC 路径无法恢复：") + dbError, 5500);
         }
     }
+    if(deviceFirst_&&!std::any_of(registry_.views().cbegin(),registry_.views().cend(),[](const ViewProfile &p){return p.kind==ViewKind::Tx;}))
+        tx_->clearWorkspaceDrafts(); // DBC maps remain project-level; removed TX jobs are not resurrected.
     const QJsonObject terms = o["terminals"].toObject();
     for (auto *d : findChildren<QDockWidget *>())
-        if (auto *panel = qobject_cast<TerminalPanel *>(d->widget()))
+        if (auto *panel = terminalForDock(d))
             if (terms.value(d->objectName()).isObject())
                 panel->applyConfig(terms.value(d->objectName()).toObject());
+    if(deviceFirst_){
+        syncWorkspaceViewSettings(o["managedViewSettings"].toObject(),presentation.isEmpty());
+        if(!presentation.isEmpty())applyWorkspacePresentation(presentation);
+        hideUnregisteredDocks();
+        refreshWorkspaceBindings();
+    }
     bookmarks_.clear();
     const auto base = QFileInfo(path).absoluteDir();
     const auto localReference = [&](const QString &p) -> QString {
@@ -2770,9 +3105,10 @@ bool MainWindow::openProject(const QString &path, QString *error) {
     updateTree();
     updateTimeline();
     refreshState();
-    setPrimaryView(o["primaryView"].toString());
+    if(deviceFirst_)selectVisibleWorkspaceView(presentation.isEmpty()?o["primaryView"].toString():presentation.value("selected").toString(),true);
+    else setPrimaryView(o["primaryView"].toString());
     statusBar()->showMessage(
-        QStringLiteral("工程已恢复；不自动打开真实 CAN/串口，不恢复 TX 或自动规则。") +
+        (deviceFirst_ && version < 5 ? QStringLiteral("旧版工程已迁移；设备为空，控件未绑定。") : QStringLiteral("工程已恢复；不自动打开真实 CAN/串口，不恢复 TX 或自动规则。")) +
             (o["watches"].toArray().size() > 16 ? QStringLiteral(" 仅恢复前16个信号。") : QString()),
         5500);
     return true;
@@ -2877,7 +3213,7 @@ void MainWindow::updateReplayControls() {
     if (!replayBar_ || !timeline_)
         return;
     const bool on = hub_->replayMode();
-    replayBar_->setVisible(on && !txFocus_);
+    replayBar_->setVisible(on && (deviceFirst_ || !txFocus_));
     if (!on) {
         pendingReplaySeek_ = -1;
         if (replaySeekDebounce_) replaySeekDebounce_->stop();
@@ -2927,7 +3263,7 @@ void MainWindow::exportSession() {
 QJsonObject MainWindow::recordingMetadata() const {
     QJsonObject terms;
     for (auto *d : findChildren<QDockWidget *>())
-        if (auto *t = qobject_cast<TerminalPanel *>(d->widget())) {
+        if (auto *t = terminalForDock(d)) {
             auto config = t->config();
             config.remove("filter");
             terms.insert(d->objectName(), config);
@@ -2939,7 +3275,7 @@ QJsonObject MainWindow::recordingMetadata() const {
         {"workspace", workspaceName_},
         {"project", QFileInfo(projectPath_).completeBaseName()},
         {"productVersion", QStringLiteral(RADARDESK_VERSION)},
-        {"canMode", hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("physical-active") : QStringLiteral("physical-rx")) : QStringLiteral("mock")},
+        {"canMode", hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("physical-active") : QStringLiteral("physical-rx")) : (deviceFirst_ ? QStringLiteral("offline") : QStringLiteral("mock"))},
         {"profiles", terms},
         {"dbcChannels", maps},
         {"trace", trace_->config()},
@@ -3180,7 +3516,7 @@ void MainWindow::refreshHealth() {
                           "性能，不是物理总线利用率或设备保证。入口/"
                           "录制丢失与滚动淘汰不同；留意队列与错误提示。</p></body>")
                .arg(p.warningFill.name(), p.warningText.name());
-    if (lastHealthHtml_ != out && healthDock_->isVisible()) {
+    if (lastHealthHtml_ != out && (deviceFirst_ ? workspaceKindVisible(ViewKind::Health) : healthDock_->isVisible())) {
         lastHealthHtml_ = out;
         healthView_->setHtml(out);
     }
@@ -3275,8 +3611,8 @@ void MainWindow::refreshDbBrowser(const QString &channel) {
     if (db)
         for (const auto &message : db->messages())
             names.insert(quint64(message.id) | (message.extended ? 0x80000000ULL : 0ULL), message.name);
-    if (trace_)
-        trace_->setDbcNames(channel, names);
+    if (trace_) trace_->setDbcNames(channel, names);
+    if (deviceFirst_) for (const auto &v : workspaceViews_) if (v.trace && v.trace != trace_) v.trace->setDbcNames(channel,names);
     dbcBrowser_->setDatabase(channel, db,
                              path.isEmpty()
                                  ? (db ? QStringLiteral("Demo_Radar（合成）") : QStringLiteral("未映射"))
@@ -3321,8 +3657,7 @@ bool MainWindow::addWatch(const QString &channel, quint32 id, bool ext, const QS
     }
     for (const auto &w : watches_)
         if (w.channel == channel && w.id == id && w.extended == ext && w.signalName == name) {
-            watchDock_->show();
-            watchDock_->raise();
+            if(deviceFirst_) ensureWorkspaceView(ViewKind::Watch); else {watchDock_->show();watchDock_->raise();}
             statusBar()->showMessage(QStringLiteral("信号已监视"), 2500);
             return true;
         }
@@ -3345,8 +3680,7 @@ bool MainWindow::addWatch(const QString &channel, quint32 id, bool ext, const QS
     // history. Do not duplicate/reorder or clear the other retained series.
     updateWatches(hub_->snapshot(), watches_.size() - 1, true);
     refreshWatchTable();
-    watchDock_->show();
-    watchDock_->raise();
+    if(deviceFirst_) ensureWorkspaceView(ViewKind::Watch); else {watchDock_->show();watchDock_->raise();}
     statusBar()->showMessage(
         QStringLiteral("已添加 RX 信号 %1 / %2；趋势使用当前保留的真实样本").arg(channel, name), 3500);
     return true;
@@ -3511,6 +3845,7 @@ void MainWindow::refreshWatchTable() {
     }
 }
 void MainWindow::treeMenu(const QPoint &pos) {
+    if (deviceFirst_) { workspaceTreeMenu(pos); return; }
     auto *node = tree_->itemAt(pos);
     if (!node)
         return;
@@ -3617,6 +3952,11 @@ void MainWindow::updateModeBanner() {
                       (serialTx ? QStringLiteral(" · 真实串口TX已授权（驱动确认≠线上成功）") : QStringLiteral(" · 真实串口RX，TX锁定"));
         status = serialTx ? QStringLiteral("UART真实TX授权") : QStringLiteral("UART RX · TX锁定");
         state = "warning";
+    } else if (deviceFirst_) {
+        mode = QStringLiteral("OFFLINE");
+        description = QStringLiteral("设备按需添加 · 控件独立绑定 · 不自动连接或发送");
+        status = QStringLiteral("未连接 · TX 锁定");
+        state = "muted";
     } else if (!acceptanceOnly_ && !hub_->isMockRunning()) {
         mode = QStringLiteral("CAN IDLE");
         description = QStringLiteral("CAN 未连接 · 选择 Mock 或设备面板手动开启 ZLG（默认只听）");
@@ -3630,10 +3970,8 @@ void MainWindow::updateModeBanner() {
     }
     if (hub_->externalCanActive() && serialTx)
         description += QStringLiteral(" · UART真实TX授权");
-    if (banner->text() != description) {
-        banner->setText(description);
-        banner->setToolTip(description);
-    }
+    if (auto *elided=dynamic_cast<ElidedLabel*>(banner))elided->setFullText(description);
+    else if (banner->text() != description){banner->setText(description);banner->setToolTip(description);}
     if (modeChip_) {
         if (modeChip_->text() != mode)
             modeChip_->setText(mode);
@@ -3645,12 +3983,27 @@ void MainWindow::updateModeBanner() {
         theme::setState(simLabel_, state);
     }
 }
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    if(deviceFirst_)updateDeviceToolbarDensity();
+}
 MainWindow::~MainWindow() {
+    QObject::disconnect(workspaceFocusTracking_);
+    // QWidget/QMainWindow may hide docks and change current tabs from their
+    // BASE destructors, after our derived QList/registry/QString members have
+    // been freed. QObject auto-disconnect is then too late. Disconnect only
+    // child -> this callbacks now; preserve child/driver/hub internal
+    // connections so orderly stop and delivery cleanup can still complete.
+    const auto descendants = findChildren<QObject *>();
+    for (auto *child : descendants)
+        QObject::disconnect(child, nullptr, this, nullptr);
+    hide();
 #ifdef RADARDESK_HAVE_SERIALPORT
     if (serialPanel_)
         serialPanel_->closePort();
 #endif
     if (hub_) {
+        hub_->stopAllTx();
         hub_->pauseReplay();
         hub_->stopMock();
         hub_->stopRecording();

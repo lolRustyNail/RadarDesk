@@ -17,6 +17,8 @@
 #include <QHeaderView>
 #include <QTimer>
 #include <QSignalBlocker>
+#include <QRegularExpression>
+#include <cmath>
 namespace rd::drivers {
 SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hub_(h) {
     setObjectName("realSerialReceiver");
@@ -126,10 +128,20 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     preview_->document()->setMaximumBlockCount(128);
     preview_->setPlaceholderText(QStringLiteral("近期 RX / TX驱动确认 HEX · 中心保留原始事件，TX确认不代表总线送达"));
     l->addWidget(preview_, 1);
+    connect(baud_, &QSpinBox::valueChanged, this, [this]{storeFormDraft();});
+    for(auto *field:{bits_,parity_,stop_})
+        connect(field,&QComboBox::currentIndexChanged,this,[this]{storeFormDraft();});
     connect(open_, &QPushButton::clicked, this, &SerialPanel::openPort);
     connect(close_, &QPushButton::clicked, this, [this] { closeSource(selectedSource()); });
     connect(closeAll_, &QPushButton::clicked, this, &SerialPanel::closePort);
     connect(table_, &QTableWidget::itemSelectionChanged, this, [this] {
+        if (workspaceManaged_) {
+            auto *item = table_->item(table_->currentRow(), 0);
+            if (item && workspaceSources_.contains(item->text()) && item->text()!=workspaceSelection_) {
+                selectWorkspaceSource(item->text());
+                return;
+            }
+        }
         close_->setEnabled(registry_.activeSources().contains(selectedSource()));
         refreshTxControls();
     });
@@ -142,7 +154,8 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     connect(&registry_, &SerialRegistry::stateChanged, this, [this](const QString &source, bool opened) {
         auto &row = rows_[source];
         if (opened) {
-            if (!hub_ || hub_->replayMode() || !hub_->beginExternalSerial(source, registry_.txStatus(source).capable)) {
+            if (!hub_ || hub_->replayMode() || !workspaceAllows(source) ||
+                !hub_->beginExternalSerial(source, registry_.txStatus(source).capable)) {
                 row.status = QStringLiteral("中心注册失败");
                 lastMessage_ = source + QStringLiteral(" 注册失败，已关闭");
                 registry_.close(source);
@@ -194,12 +207,13 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
         const auto status = registry_.txStatus(source);
         lastMessage_ = source + QStringLiteral(" · %1 字节获驱动写入确认，累计 %2B（不代表设备收到）")
                                     .arg(bytes.size()).arg(status.bytesWritten);
-        preview_->appendPlainText(source + QStringLiteral(" TX确认 | ") +
+        if(!workspaceManaged_)
+            preview_->appendPlainText(source + QStringLiteral(" TX确认 | ") +
                                   QString::fromLatin1(bytes.left(256).toHex(' ').toUpper()) +
                                   (bytes.size() > 256 ? QStringLiteral(" …（预览截断）") : QString()));
     });
     connect(&registry_, &SerialRegistry::received, this, [this](const QString &source, const QByteArray &b) {
-        if (!hub_ || hub_->replayMode() || !registered_.contains(source)) {
+        if (!hub_ || hub_->replayMode() || !registered_.contains(source) || !workspaceAllows(source)) {
             registry_.close(source);
             return;
         }
@@ -211,7 +225,8 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
             return;
         }
         rows_[source].bytes = registry_.bytesReceived(source);
-        preview_->appendPlainText(source + " RX | " + QString::fromLatin1(b.left(256).toHex(' ').toUpper()) +
+        if(!workspaceManaged_)
+            preview_->appendPlainText(source + " RX | " + QString::fromLatin1(b.left(256).toHex(' ').toUpper()) +
                                   (b.size() > 256 ? QStringLiteral(" …（预览截断）") : QString()));
     });
     connect(hub_.data(), &EventHub::stateChanged, this, [this] {
@@ -233,8 +248,175 @@ SerialPanel::~SerialPanel() {
     registered_.clear();
 }
 QString SerialPanel::selectedSource() const {
+    if(workspaceManaged_)return workspaceSelection_;
     auto *item = table_->item(table_->currentRow(), 0);
     return item ? item->text() : QString();
+}
+bool SerialPanel::workspaceAllows(const QString &source) const {
+    return !workspaceManaged_ || workspaceSources_.contains(source);
+}
+void SerialPanel::setWorkspaceSources(const QStringList &canonicalSources) {
+    QSet<QString> next;
+    // Only stable syntactic IDs are retained; actual local port canonicality
+    // is checked by SerialRegistry at explicit open. A Windows profile can
+    // remain configured on Linux without claiming it is available there.
+    static const QRegularExpression com(QStringLiteral("^SERIAL:COM[1-9][0-9]{0,4}$"));
+    for (const auto &source : canonicalSources) {
+        bool control=false;
+        for(const QChar c:source)if(c.category()==QChar::Other_Control){control=true;break;}
+        if(source.size()>127||source!=source.trimmed()||control)continue;
+        const bool localPath=source.startsWith(QStringLiteral("SERIAL:/dev/"))&&
+                             source.size()>12&&!source.contains(QStringLiteral("/../"))&&
+                             !source.endsWith(QStringLiteral("/.."))&&!source.contains(QStringLiteral("/./"))&&
+                             !source.endsWith(QStringLiteral("/."))&&!source.contains(QStringLiteral("//"));
+        if(com.match(source).hasMatch()||localPath)next.insert(source);
+        if(next.size()>=256)break;
+    }
+    if(workspaceManaged_&&workspaceSources_==next)return;
+    const bool first=!workspaceManaged_;
+    workspaceManaged_=true;workspaceSources_=next;++workspaceRevision_;
+    if(first){
+        // Do not silently adopt an unmanaged connection into a new
+        // configured identity. Explicit reconnect is required.
+        registry_.stopAllTx();
+        registry_.closeAll();
+        preview_->clear();preview_->hide();txInput_->clear();txInput_->hide();
+        txFormat_->hide();txSuffix_->hide();sendTx_->hide();
+        port_->setReadOnly(true);port_->setPlaceholderText(QStringLiteral("在设备管理器选择端口"));
+        open_->setText(QStringLiteral("确认连接"));
+    }
+    if(!workspaceSources_.contains(workspaceSelection_)){
+        workspaceSelection_.clear();port_->clear();setFormDraft(SerialRxConfig{});
+        QSignalBlocker blocker(table_);table_->clearSelection();table_->setCurrentCell(-1,-1);
+    }
+    // Removed profiles cannot continue physical reception or queued TX.
+    // Already driver-submitted bytes may complete before close; never retry.
+    for(const auto &source:registry_.activeSources()){
+        if(!workspaceSources_.contains(source)){
+            registry_.stopTx(source);
+            registry_.close(source);
+        }
+    }
+    for(auto it=workspaceDrafts_.begin();it!=workspaceDrafts_.end();){
+        if(!workspaceSources_.contains(it.key()))it=workspaceDrafts_.erase(it);
+        else ++it;
+    }
+    for(auto it=rows_.begin();it!=rows_.end();){
+        if(!workspaceSources_.contains(it.key())&&!registry_.activeSources().contains(it.key()))
+            it=rows_.erase(it);
+        else ++it;
+    }
+    refresh();emit stateChanged();
+}
+bool SerialPanel::selectWorkspaceSource(const QString &source) {
+    if(!workspaceManaged_||!workspaceSources_.contains(source))return false;
+    if(workspaceSelection_!=source){
+        storeFormDraft();
+        workspaceSelection_=source;++workspaceRevision_;
+        setFormDraft(workspaceDrafts_.value(source));
+    }
+    port_->setText(source.mid(7)); // "SERIAL:" is not part of the physical port name.
+    {
+        QSignalBlocker blocker(table_);
+        table_->clearSelection();table_->setCurrentCell(-1,-1);
+        for(int i=0;i<table_->rowCount();++i){
+            auto *item=table_->item(i,0);
+            if(item&&item->text()==source){table_->selectRow(i);break;}
+        }
+    }
+    refresh();
+    return true;
+}
+SerialRxConfig SerialPanel::formDraft() const {
+    SerialRxConfig draft;
+    draft.baud=baud_->value();
+    draft.dataBits=bits_->currentText().toInt();
+    draft.parity=parity_->currentText().at(0);
+    draft.stopBits=stop_->currentText().toInt();
+    // Port identity and physical TX opt-in never belong to the persisted draft.
+    draft.allowTx=false;
+    return draft;
+}
+void SerialPanel::setFormDraft(const SerialRxConfig &draft){
+    QSignalBlocker baudBlock(baud_),bitsBlock(bits_),parityBlock(parity_),stopBlock(stop_),txBlock(allowTx_);
+    baud_->setValue(draft.baud);
+    bits_->setCurrentText(QString::number(draft.dataBits));
+    parity_->setCurrentText(QString(draft.parity));
+    stop_->setCurrentText(QString::number(draft.stopBits));
+    allowTx_->setChecked(false);
+}
+void SerialPanel::storeFormDraft(){
+    if(!workspaceManaged_||!workspaceSources_.contains(workspaceSelection_))return;
+    if(registry_.activeSources().contains(workspaceSelection_)){
+        // Even a programmatic edit of disabled fields cannot leave a stale
+        // draft that gets saved or reused after disconnect.
+        setFormDraft(workspaceDrafts_.value(workspaceSelection_));
+        return;
+    }
+    workspaceDrafts_.insert(workspaceSelection_,formDraft());
+    ++workspaceRevision_;
+}
+QJsonObject SerialPanel::workspaceConfig(const QString &source) const {
+    if(!workspaceManaged_||!workspaceSources_.contains(source))return {};
+    const auto draft=workspaceDrafts_.value(source);
+    return QJsonObject{{"schema",1},{"baud",draft.baud},{"dataBits",draft.dataBits},
+                       {"parity",QString(draft.parity)},{"stopBits",draft.stopBits}};
+}
+bool SerialPanel::applyWorkspaceConfig(const QString &source,const QJsonObject &json,QString *error){
+    if(error)error->clear();
+    auto reject=[&](const QString &why){if(error)*error=why;return false;};
+    if(!workspaceManaged_||!workspaceSources_.contains(source))
+        return reject(QStringLiteral("UART 参数必须隶属于已添加的工作区来源。"));
+    if(registry_.activeSources().contains(source))
+        return reject(QStringLiteral("请先断开该真实 UART，再恢复工作区参数。"));
+    SerialRxConfig draft;
+    const auto exactInt=[](const QJsonValue &v,int low,int high,int *dest){
+        if(!v.isDouble())return false;
+        const double n=v.toDouble();
+        if(!std::isfinite(n)||n<low||n>high||n!=int(n))return false;
+        *dest=int(n);return true;
+    };
+    if(!json.isEmpty()){
+        int version=0;
+        const auto parity=json.value("parity").toString();
+        if(!exactInt(json.value("schema"),1,1,&version)||
+           !exactInt(json.value("baud"),300,4000000,&draft.baud)||
+           !exactInt(json.value("dataBits"),5,8,&draft.dataBits)||
+           !exactInt(json.value("stopBits"),1,2,&draft.stopBits)||
+           !json.value("parity").isString()||(parity!="N"&&parity!="E"&&parity!="O"))
+            return reject(QStringLiteral("UART 工作区参数版本、波特率、数据位、校验或停止位无效。"));
+        draft.parity=parity.at(0);
+    }
+    draft.allowTx=false;
+    workspaceDrafts_.insert(source,draft);
+    ++workspaceRevision_;
+    if(source==workspaceSelection_)setFormDraft(draft);
+    refresh();
+    return true;
+}
+quint64 SerialPanel::sourceGeneration(const QString &source) const {
+    return workspaceAllows(source)?registry_.generation(source):0;
+}
+SerialTxStatus SerialPanel::sourceTxStatus(const QString &source) const {
+    return workspaceAllows(source)?registry_.txStatus(source):SerialTxStatus{};
+}
+bool SerialPanel::sendWorkspaceBytes(const QString &source, quint64 generation, const QByteArray &bytes,
+                                    QString *error) {
+    if(error)error->clear();
+    auto reject=[&](const QString &why){if(error)*error=why;return false;};
+    if(!workspaceManaged_||!workspaceAllows(source))
+        return reject(QStringLiteral("UART 发送必须绑定已添加的工作区端口。"));
+    if(!hub_||hub_->replayMode())
+        return reject(QStringLiteral("回放或中心不可用：禁止真实 UART TX。"));
+    if(!generation||!registered_.contains(source)||registry_.generation(source)!=generation)
+        return reject(QStringLiteral("UART 连接已变化或未连接；请重新确认。"));
+    const auto tx=registry_.txStatus(source);
+    if(!tx.capable||!tx.armed)
+        return reject(QStringLiteral("所选真实 UART 尚未显式授权发送。"));
+    if(!registry_.enqueueTx(source,bytes,error))return false;
+    lastMessage_=source+QStringLiteral(" · %1 字节已排队，等待驱动确认").arg(bytes.size());
+    refresh();
+    return true;
 }
 void SerialPanel::closeSource(const QString &source) {
     registry_.close(source);
@@ -255,6 +437,10 @@ void SerialPanel::openPort() {
     c.stopBits = stop_->currentText().toInt();
     c.allowTx = allowTx_->isChecked();
     const QString source = SerialRegistry::sourceForPort(c.port);
+    const auto workspaceRevision=workspaceRevision_;
+    if(workspaceManaged_&&(source.isEmpty()||!workspaceAllows(source)||source!=workspaceSelection_)){
+        lastMessage_=QStringLiteral("请先在工作区添加并选择该有效本地串口。");refresh();return;
+    }
     if (source.isEmpty()) {
         lastMessage_ = QStringLiteral("请提供有效的本地 COM 或 /dev 端口，不扫描设备。");
         refresh();
@@ -273,8 +459,16 @@ void SerialPanel::openPort() {
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
     allowTx_->setChecked(false); // Each new open requires fresh explicit opt-in.
-    if (!hub_ || hub_->replayMode())
+    if (!hub_ || hub_->replayMode() || activeSources().size()>=8 || activeSources().contains(source))
         return;
+    if(workspaceManaged_&&(workspaceRevision_!=workspaceRevision||!workspaceAllows(source)||
+                          source!=workspaceSelection_||SerialRegistry::sourceForPort(port_->text())!=source)){
+        lastMessage_=QStringLiteral("确认期间端口或工作区配置已改变，请重新连接。");refresh();return;
+    }
+    if(workspaceManaged_){
+        auto draft=c;draft.port.clear();draft.allowTx=false;
+        workspaceDrafts_.insert(source,draft);
+    }
     // Keep recent rows bounded independently of the live port registry.
     if (!rows_.contains(source) && rows_.size() >= 16) {
         const auto active = activeSources();
@@ -324,7 +518,8 @@ void SerialPanel::armSelectedTx() {
     const QString source = selectedSource();
     const auto current = registry_.txStatus(source);
     const auto generation = registry_.generation(source);
-    if (!hub_ || hub_->replayMode() || !current.capable || current.armed)
+    const auto workspaceRevision=workspaceRevision_;
+    if (!hub_ || hub_->replayMode() || !workspaceAllows(source) || !generation || !current.capable || current.armed)
         return;
     if (QMessageBox::question(this, QStringLiteral("解锁真实串口 TX"),
                              QStringLiteral("对 %1 解锁真实发送。仅限已确认隔离台架。"
@@ -333,7 +528,7 @@ void SerialPanel::armSelectedTx() {
                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
     if (!hub_ || hub_->replayMode() || registry_.generation(source) != generation ||
-        selectedSource() != source)
+        selectedSource() != source || workspaceRevision_!=workspaceRevision || !workspaceAllows(source))
         return;
     QString error;
     if (!registry_.armTx(source, &error))
@@ -341,6 +536,7 @@ void SerialPanel::armSelectedTx() {
     refresh();
 }
 void SerialPanel::sendSelectedTx() {
+    if(workspaceManaged_)return; // Managed bytes come only from the bound UART widget.
     const auto source = selectedSource();
     if (!hub_ || hub_->replayMode() || !registry_.txStatus(source).armed)
         return;
@@ -363,10 +559,10 @@ void SerialPanel::refreshTxControls() {
     QString error;
     const bool valid = parseSerialPayload(txInput_->text(), txFormat_->currentIndex() == 1,
                                           txSuffix_->currentData().toByteArray(), &payload, &error);
-    armTx_->setEnabled(live && status.capable && !status.armed && !status.inFlightBytes);
+    armTx_->setEnabled(live && workspaceAllows(source) && status.capable && !status.armed && !status.inFlightBytes);
     stopTx_->setEnabled(activeSources().contains(source) &&
                         (status.armed || status.pendingBytes || status.inFlightBytes));
-    sendTx_->setEnabled(live && status.armed && valid);
+    sendTx_->setEnabled(!workspaceManaged_ && live && status.armed && valid);
     txStatus_->setText(QStringLiteral("%1 · %2 · 排队 %3B / 待确认 %4B / 驱动确认 %5B · %6%7")
                            .arg(source.isEmpty() ? QStringLiteral("未选择端口") : source,
                                 !live ? QStringLiteral("回放禁用") :
@@ -375,7 +571,8 @@ void SerialPanel::refreshTxControls() {
                            .arg(status.pendingBytes)
                            .arg(status.inFlightBytes)
                            .arg(status.bytesWritten)
-                           .arg(valid ? QStringLiteral("待发送 %1B").arg(payload.size()) :
+                           .arg(workspaceManaged_?QStringLiteral("由已绑定 UART 调试窗口手动发送"):
+                                valid ? QStringLiteral("待发送 %1B").arg(payload.size()) :
                                         txInput_->text().isEmpty() ? QStringLiteral("请输入内容") : error)
                            .arg(status.cancelledBytes || status.uncertainBytes ?
                                     QStringLiteral(" · 已取消 %1B / 关闭时未确认 %2B")
@@ -384,7 +581,16 @@ void SerialPanel::refreshTxControls() {
 void SerialPanel::refresh() {
     const auto active = activeSources();
     const auto selected = selectedSource();
-    open_->setEnabled(active.size() < 8 && hub_ && !hub_->replayMode());
+    const bool configured=!workspaceManaged_||(!workspaceSelection_.isEmpty()&&workspaceAllows(workspaceSelection_)&&
+                                                 !active.contains(workspaceSelection_));
+    open_->setEnabled(active.size() < 8 && hub_ && !hub_->replayMode() && configured);
+    allowTx_->setEnabled(configured&&hub_&&!hub_->replayMode());
+    const bool editable=!workspaceManaged_||(!workspaceSelection_.isEmpty()&&
+                                   workspaceAllows(workspaceSelection_)&&!active.contains(workspaceSelection_));
+    baud_->setEnabled(editable);
+    bits_->setEnabled(editable);
+    parity_->setEnabled(editable);
+    stop_->setEnabled(editable);
     close_->setEnabled(active.contains(selected));
     closeAll_->setEnabled(!active.isEmpty());
     status_->setText(QStringLiteral("%1 · %2/8 路真实串口 · %3")

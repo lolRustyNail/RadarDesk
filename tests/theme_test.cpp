@@ -16,6 +16,7 @@
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -107,6 +108,7 @@ int main(int argc, char **argv) {
     w.setWindowTitle("RadarDesk / Theme QA");
     w.menuBar()->addMenu(QStringLiteral("项目"));
     auto *bar = w.addToolBar("Workbench");
+    bar->setObjectName("mainToolbar");
     bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     bar->setIconSize(QSize(18, 18));
     for (const auto &n :
@@ -130,6 +132,50 @@ int main(int argc, char **argv) {
 
     auto *main = new QWidget;
     auto *layout = new QVBoxLayout(main);
+    // Exercise the real semantic ribbon/desktop controls rather than asserting
+    // color strings alone. The application owns positioning and layout.
+    auto *ribbon = new QWidget(main);
+    rd::theme::setRole(ribbon, "ribbon");
+    auto *ribbonLayout = new QHBoxLayout(ribbon);
+    ribbonLayout->setContentsMargins(2, 2, 2, 2);
+    auto *group = new QWidget(ribbon);
+    rd::theme::setRole(group, "ribbonGroup");
+    auto *groupLayout = new QVBoxLayout(group);
+    groupLayout->setContentsMargins(2, 0, 5, 0);
+    auto *ribbonRow = new QHBoxLayout;
+    auto *ribbonTab = new QToolButton(group);
+    ribbonTab->setText(QStringLiteral("测量"));
+    ribbonTab->setCheckable(true);
+    ribbonTab->setChecked(true);
+    rd::theme::setRole(ribbonTab, "ribbonTab");
+    ribbonRow->addWidget(ribbonTab);
+    auto *ribbonDisabled = new QPushButton(QStringLiteral("设置"), group);
+    rd::theme::setRole(ribbonDisabled, "ribbonTab");
+    ribbonDisabled->setEnabled(false);
+    ribbonRow->addWidget(ribbonDisabled);
+    groupLayout->addLayout(ribbonRow);
+    auto *caption = new QLabel(QStringLiteral("测量控制"), group);
+    rd::theme::setRole(caption, "ribbonCaption");
+    caption->setAlignment(Qt::AlignCenter);
+    groupLayout->addWidget(caption);
+    ribbonLayout->addWidget(group);
+    ribbonLayout->addStretch();
+    layout->addWidget(ribbon);
+    auto *desktops = new QWidget(main);
+    rd::theme::setRole(desktops, "desktopStrip");
+    auto *desktopLayout = new QHBoxLayout(desktops);
+    desktopLayout->setContentsMargins(2, 1, 2, 1);
+    auto *desktopTab = new QPushButton(QStringLiteral("Trace"), desktops);
+    desktopTab->setCheckable(true);
+    rd::theme::setRole(desktopTab, "desktopTab");
+    desktopTab->setChecked(true);
+    desktopLayout->addWidget(desktopTab);
+    auto *desktopOther = new QPushButton(QStringLiteral("Console"), desktops);
+    desktopOther->setCheckable(true);
+    rd::theme::setRole(desktopOther, "desktopTab");
+    desktopLayout->addWidget(desktopOther);
+    desktopLayout->addStretch();
+    layout->addWidget(desktops);
     auto *header = new QLabel(QStringLiteral("联合调试工作台 / Trace"));
     rd::theme::setRole(header, "title");
     layout->addWidget(header);
@@ -191,6 +237,15 @@ int main(int argc, char **argv) {
     w.resize(1366, 768);
     w.show();app.processEvents();
     id->setFocus();app.processEvents();check(id->hasFocus(),"keyboard focus on filter input");
+    check(ribbonTab->isVisible() && ribbonTab->isChecked() && !ribbonDisabled->isEnabled() &&
+          desktopTab->isVisible() && desktopTab->isChecked() && !desktopOther->isChecked(),
+          "ribbon and desktop compact semantic states");
+    desktopOther->setFocus(); app.processEvents();
+    check(desktopOther->hasFocus(), "desktop tab remains keyboard accessible");
+    id->setFocus(); app.processEvents();
+    check(rd::theme::tokens().line != rd::theme::tokens().chrome &&
+          !app.styleSheet().contains("border-radius:4px"),
+          "classic square controls and distinguishable chrome rules");
     auto screen=w.grab();qInfo()<<"Logical window"<<w.size()<<"render pixels"<<screen.size()<<"render DPR"<<screen.devicePixelRatio();
     check(std::abs(screen.width()-w.width()*screen.devicePixelRatio())<=1&&std::abs(screen.height()-w.height()*screen.devicePixelRatio())<=1,"render dimensions match native window DPR");
     check(w.width() <= 1366 && w.height() <= 768, "theme demo fits 1366x768");
@@ -204,6 +259,8 @@ int main(int argc, char **argv) {
     check(contrast(dark.accent,dark.accentWash)>=4.5&&contrast(dark.foregroundOnAccent,dark.accent)>=4.5&&contrast(dark.selectionText,dark.selection)>=4.5,"dark primary, selection and accent contrast");
     check(contrast(dark.warningText,dark.warningFill)>=4.5&&contrast(dark.successText,dark.successFill)>=4.5&&contrast(dark.dangerText,dark.dangerFill)>=4.5&&contrast(dark.infoText,dark.infoFill)>=4.5,"dark semantic status contrast");
     check(!app.styleSheet().contains('@'),"all stylesheet tokens resolve on dark");
+    check(ribbonTab->isChecked() && !ribbonDisabled->isEnabled() && desktopTab->isChecked(),
+          "appearance switch preserves ribbon and desktop states");
     check(action.icon().cacheKey()!=lightIcon,"decorated action icon recolors on switch");
     check(markCount(action.icon().pixmap(QSize(16,16))),"dark action vector glyph visible");
     tabs->setTabIcon(0,rd::theme::icon("trace"));tabs->setTabIcon(1,rd::theme::icon("terminal"));tabs->setTabIcon(2,rd::theme::icon("scope"));

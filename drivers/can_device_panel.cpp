@@ -18,6 +18,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QJsonArray>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -27,6 +28,7 @@
 #include <QScopedValueRollback>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <cmath>
 namespace rd::drivers {
 namespace {
 QLabel* textLabel(const QString &text,QWidget *parent,const QString &role={}){
@@ -146,7 +148,16 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent)
     connect(arm_,&QPushButton::clicked,this,[this]{requestPhysicalArm();});connect(disarm_,&QPushButton::clicked,this,&CanDevicePanel::disarmPhysicalTx);
     connect(controller_,&CanRxController::stateChanged,this,[this]{
         const bool busy=isBusy();
-        if(wasBusy_&&!busy){++sessionGeneration_;armRequested_=false;activeConfig_=CanRxConfig{};resetSelectedMode();}
+        if(wasBusy_&&!busy){
+            ++sessionGeneration_;armRequested_=false;activeConfig_=CanRxConfig{};resetSelectedMode();
+            if(workspaceManaged_){
+                {QSignalBlocker b(index_);index_->setValue(qMax(0,workspaceDeviceIndex_));}
+                if(workspaceResetPending_){
+                    workspaceResetPending_=false;
+                    applyWorkspaceConfig({});
+                }
+            }
+        }
         wasBusy_=busy;
         if(!isReceiving())armRequested_=false;
         refresh();refreshCounters();emit stateChanged();
@@ -171,10 +182,109 @@ CanDevicePanel::~CanDevicePanel(){
 bool CanDevicePanel::isBusy()const{return controller_&&controller_->isBusy();}
 bool CanDevicePanel::isReceiving()const{return controller_&&controller_->isReceiving();}
 bool CanDevicePanel::isActiveBench()const{return isReceiving()&&controller_->activeSession();}
+int CanDevicePanel::workspaceDeviceIndex()const{
+    return workspaceManaged_?workspaceDeviceIndex_:index_->value();
+}
+int CanDevicePanel::activeDeviceIndex()const{
+    return isBusy()&&!activeConfig_.channels.isEmpty()?int(activeConfig_.deviceIndex):-1;
+}
+void CanDevicePanel::setWorkspaceDevice(int index){
+    if(index<0||index>31)index=-1;
+    const bool wasManaged=workspaceManaged_;
+    if(wasManaged&&workspaceDeviceIndex_==index)return;
+    workspaceManaged_=true;workspaceDeviceIndex_=index;
+    workspaceResetPending_=true;
+    ++sessionGeneration_;
+    localError_.clear();
+    // A changed owning profile cannot inherit any previous connection/arm.
+    // Request asynchronous stop; retain actual activeConfig during stopping.
+    if(isBusy()&&(!wasManaged||activeDeviceIndex()!=index)){
+        resetSafetyState();
+        return;
+    }
+    if(!isBusy()){
+        {QSignalBlocker b(index_);index_->setValue(qMax(0,index));}
+        armRequested_=false;
+        workspaceResetPending_=false;
+        // Identity/index changes must never inherit another profile's timing
+        // or a pending resistor change. MainWindow may then apply saved safe
+        // config for the new stable device ID.
+        applyWorkspaceConfig({});
+    }
+    refresh();emit stateChanged();
+}
+QJsonObject CanDevicePanel::workspaceConfig() const {
+    QJsonArray channelSettings;
+    for(int i=0;i<2;++i){
+        const auto &c=channels_[i];
+        channelSettings.append(QJsonObject{{"index",i},{"enabled",c.enabled->isChecked()},
+                                            {"arbitrationBps",int(c.arbitration->currentData().toUInt())},
+                                            {"dataBps",int(c.data->currentData().toUInt())},
+                                            {"nonIso",c.iso->currentData().toBool()}});
+    }
+    // Never persist active mode, arm, SDK path or a physical termination write.
+    return QJsonObject{{"schema",1},{"channels",channelSettings}};
+}
+bool CanDevicePanel::applyWorkspaceConfig(const QJsonObject &json,QString *error){
+    if(error)error->clear();
+    auto reject=[&](const QString &why){if(error)*error=why;return false;};
+    if(isBusy()||armRequested_)
+        return reject(QStringLiteral("请先断开真实 CAN 并锁定 TX，再应用工作区参数。"));
+    struct Setting {bool enabled=false;int arbitration=500000,data=2000000;bool nonIso=false;};
+    std::array<Setting,2> values;
+    values[0].enabled=true;
+    const auto exactInt=[](const QJsonValue &v,int low,int high,int *dest){
+        if(!v.isDouble())return false;
+        const double n=v.toDouble();
+        if(!std::isfinite(n)||n<low||n>high||n!=int(n))return false;
+        *dest=int(n);return true;
+    };
+    if(!json.isEmpty()){
+        int version=0;
+        const auto entries=json.value("channels").toArray();
+        if(!exactInt(json.value("schema"),1,1,&version)||!json.value("channels").isArray()||entries.size()!=2)
+            return reject(QStringLiteral("CAN 工作区配置版本或通道数无效。"));
+        bool seen[2]={false,false};
+        for(const auto &value:entries){
+            const auto entry=value.toObject();
+            int n=-1,arb=0,data=0;
+            if(!value.isObject()||!exactInt(entry.value("index"),0,1,&n)||seen[n]||
+               !entry.value("enabled").isBool()||!entry.value("nonIso").isBool()||
+               !exactInt(entry.value("arbitrationBps"),50000,1000000,&arb)||
+               !exactInt(entry.value("dataBps"),100000,5000000,&data)||
+               channels_[n].arbitration->findData(quint32(arb))<0||
+               channels_[n].data->findData(quint32(data))<0)
+                return reject(QStringLiteral("CAN 工作区配置含重复通道或不支持的位速率/协议。"));
+            seen[n]=true;
+            values[n]={entry.value("enabled").toBool(),arb,data,entry.value("nonIso").toBool()};
+        }
+    }
+    // All fields were validated above; commit the draft atomically without
+    // invoking configuration callbacks or vendor probe/load.
+    ++sessionGeneration_;
+    armRequested_=false;
+    resetSelectedMode();
+    for(int i=0;i<2;++i){
+        auto &c=channels_[i];const auto &v=values[i];
+        QSignalBlocker enabled(c.enabled),arb(c.arbitration),data(c.data),iso(c.iso),term(c.termination);
+        c.enabled->setChecked(v.enabled);
+        c.arbitration->setCurrentIndex(c.arbitration->findData(quint32(v.arbitration)));
+        c.data->setCurrentIndex(c.data->findData(quint32(v.data)));
+        c.iso->setCurrentIndex(c.iso->findData(v.nonIso));
+        c.termination->setCurrentIndex(c.termination->findData(int(RxTermination::Preserve)));
+    }
+    // Explicit file check remains required after restored configuration.
+    invalidateProbe();
+    refresh();
+    return true;
+}
 bool CanDevicePanel::physicalTxArmed()const{
+    if(workspaceManaged_&&(workspaceDeviceIndex_<0||activeDeviceIndex()!=workspaceDeviceIndex_))return false;
     return armRequested_&&isActiveBench()&&controller_->txArmed()&&hub_&&hub_->externalCanTxMode()&&!hub_->replayMode()&&!hub_->isMockRunning();
 }
 QString CanDevicePanel::armBlocker()const{
+    if(workspaceManaged_&&(workspaceDeviceIndex_<0||activeDeviceIndex()!=workspaceDeviceIndex_))
+        return QStringLiteral("须先添加并连接当前工作区的 ZLG 200U。");
     if(!buildOk_)return QStringLiteral("本构建无真实设备接入能力。");
     if(!hub_||hub_->replayMode()||hub_->isMockRunning())return QStringLiteral("须退出回放或 Mock。");
     if(!isActiveBench()||!hub_->externalCanTxMode())return QStringLiteral("须先显式打开隔离主动台架，监听模式不允许物理 TX。");
@@ -217,6 +327,10 @@ void CanDevicePanel::configurationChanged(){
     // Programmatic edits and project restore cannot leave a physical session
     // armed against changed settings. A real session must explicitly reconnect.
     ++sessionGeneration_;localError_.clear();
+    if(workspaceManaged_&&workspaceDeviceIndex_>=0&&index_->value()!=workspaceDeviceIndex_){
+        // Programmatic edits cannot defeat the locked workspace index.
+        QSignalBlocker b(index_);index_->setValue(workspaceDeviceIndex_);
+    }
     if(isBusy()||armRequested_){resetSafetyState();return;}
     refresh();
 }
@@ -247,6 +361,8 @@ CanRxConfig CanDevicePanel::configuration()const{
     return config;
 }
 QString CanDevicePanel::connectionBlocker()const{
+    if(workspaceManaged_&&(workspaceDeviceIndex_<0||index_->value()!=workspaceDeviceIndex_))
+        return QStringLiteral("请先在工作区添加并选择 ZLG 200U 设备。");
     if(!buildOk_)return QStringLiteral("仅 Windows x64 且已构建官方 SDK 适配才可真实连接。");
     if(!hub_)return QStringLiteral("中心接收服务不可用。");
     if(isBusy())return QStringLiteral("连接流程已在进行，不能重复连接。");
@@ -323,6 +439,9 @@ void CanDevicePanel::startReceive(){
 }
 void CanDevicePanel::refresh(){
     const bool busy=isBusy();configWidget_->setEnabled(!busy);
+    index_->setEnabled(!busy&&!workspaceManaged_);
+    index_->setToolTip(workspaceManaged_?QStringLiteral("设备索引由工作区配置锁定；请在设备管理器修改。"):
+                                          QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
     const bool requestedActive=mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
     const bool liveActive=isActiveBench();
     const bool armed=physicalTxArmed(),arming=controller_->txArming();

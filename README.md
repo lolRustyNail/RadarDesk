@@ -1,8 +1,71 @@
-# RadarDesk
+# RadarDesk 0.9.7 — Refined compact window seams
+
+The previous four-pixel resize target was also painted as a heavy four-pixel frame. Compact windows now use a continuous one-logical-pixel outline, coherent header/body fill, a consistent flat grip mark, and a single accent line for the active window. The complete four-pixel pointer target, geometry, native docking and title recovery remain unchanged. Project compatibility, independent terminals, highlighting, capture and replay are preserved. See [actual Windows pixel comparison and screenshots](docs/COMPACT_EDGE_REFINEMENT_V097.md).
+
+![Actual native screenshot comparison, not mockup](docs/images/seam-v097-comparison.png)
+
+# RadarDesk 0.9.6 — Independent compact control chrome
+
+Right-click an independent control in the project tree and enable **Hide title bar (compact display)**. Ctrl+Alt+T toggles the current control. The free canvas retains a thin titleless grip, real drag/edge resize, double-click focus/maximize and a restore affordance. Docked panels independently use a slim native Qt title widget; floating panels retain native window chrome and remember the preference. Source, RX/TX permissions, filtering, Aa highlighting, raw data, and recording remain unchanged. Project and named layout persistence; older projects default to normal titles. Actual verified Windows screenshots and usage: [Compact workspace](docs/COMPACT_WORKSPACE_V096.md).
+
+![Actual Windows compact replay workspace](docs/images/compact-v096-after.png)
+
+# RadarDesk 0.9.5 — Configurable terminal highlighting
+
+New in the Windows-verified release: independent, configurable keyword and bounded-regex highlighting for CAN Console, receive-only CAN Log, and UART. Click **Aa** in a terminal, set precedence, enabled state, whole-word/case sensitivity, text or whole-line scope, bold, and foreground/background for light and dark themes. Six severity defaults; per-view project persistence, raw capture and replay remain independent. No ANSI/VT100 parsing, new device connection, or transmission behavior. [Usage and genuine Windows screenshots](docs/TERMINAL_HIGHLIGHT_V095.md).
+
+![Actual Windows Qt workbench](docs/images/terminal-highlight-v095-light.png)
+
+# RadarDesk 0.9.4 — Classic engineering workbench
+
+The native device-first workspace now uses a compact, original engineering ribbon with real category commands, an always-visible measurement and safety strip, a conventional resource tree, and bottom project desktop tabs for existing named layouts. The independent free-window canvas, docking, explicit hardware configuration, offline replay and transmit guards remain unchanged. No Vector source, logos or screenshots are redistributed.
+
+[Classic workbench design and usage](docs/CLASSIC_WORKBENCH_V094.md) · [Verification](TESTING.md)
+
+# RadarDesk 0.9.3 — Native UI audit and compact workspace refinement
+
+**Actual native UI improvements:** high-contrast native MDI chrome, compact toolbar with visible critical layout controls, pinned binding/safety header above independently scrollable content, complete channel suffix on narrow source selectors, concise terminal counters and controls, direct named-layout restore. No auto-connect, no new hardware behavior. [Audit, shortcuts and limits](docs/UI_AUDIT_V093.md).
+
+![Actual native UI](docs/images/workspace-v093-light.png)
+
+# RadarDesk 0.9.2 — Free-layout native workbench preview
+
+**New:** the empty device-first workspace now defaults to an actual Qt MDI free canvas. Move and independently resize each control inside the workspace, overlap, tile/cascade, maximize/restore, and save layouts. Switch back to the established dock/tab/floating workspace with one command. Source bindings, raw recordings and TX safety are independent of geometry; no automatic hardware connections. [Design and usage](docs/FREE_WORKSPACE_V092.md)
+
+![Native free canvas](docs/images/workspace-v092-free.png)
+
+# RadarDesk 0.9.1 — Device-first native workspace hardening
+
+## 0.9.1 — Workspace lifecycle and layout fidelity
+
+- Rename device or view metadata without changing its identity; replacing a physical port/index atomically creates a new UUID, clears affected bindings and restores safe defaults. Active devices must be explicitly disconnected before identity replacement/removal.
+- Device/control creation and deletion no longer reuse stale filters, text drafts, or TX task lists. Hiding a control leaves its independent subscription intact. Named layouts preserve registered central-tab ordering, visibility, bidirectional tab/dock placement, native floating geometry and explorer collapse; don't resurrect removed controls.
+- Strict v5 presenter/Qt-layout preflight before changing the current project. No automatic disconnect of active serial when opening another project/replay. Project save protects linked raw records/DBC from accidental overwrite. Exited replay leaves only an inactive reference; no auto-opening or TX.
+- Source pickers preserve highlighted rows during routine refresh, reject removed IDs, distinguish empty and missing sources, transfer focus out of hidden editors, and display full accessible status.
+- See [workflow](docs/WORKSPACE_LIFECYCLE_V091.md) and [native regression evidence](TESTING.md). Linux Qt6.8.2 native verification; v0.9.1 Windows build/runtime and real hardware remain unverified.
+
+![Actual v0.9.1 native configured controls](docs/images/workspace-v091-controls.png)
+
+![Actual v0.9.1 device edit dialog](docs/images/workspace-v091-device-edit.png)
+
+The earlier sections preserve v0.9 and older functionality/history.
+
+## 0.9 — Devices and controls are separate
+
+Normal launch is an empty offline project: no default physical devices, synthetic stream, sample DBC or TX jobs. Add a ZLG 200U profile (CAN0/CAN1 endpoints), up to eight configured serial ports or an explicitly unimplemented Ethernet placeholder. Add independent controls and bind their stable endpoint IDs; multiple trace/CLI/receive-only log controls share one device channel without opening it twice. Project-level analysis tools are added on demand. Device configuration, connection, TX capability and TX authorization remain separate actions. Sample data lives only in an explicitly opened independent demo.
+
+Project schema 5 persists configuration, not connected state or TX grants; legacy project aliases migrate as unbound views. Main control tabs can be moved to native docking windows (tree context menu), and Ctrl+Shift+M focuses a central control without stopping subscriptions. See [device-workspace design](docs/DEVICE_WORKSPACE_V090.md), [Chinese README](README_zh.md), and [testing evidence](TESTING.md).
+
+![Actual native v0.9 clean workspace](docs/images/device-workspace-empty.png)
+
+![Actual native v0.9 disconnected source bindings](docs/images/device-workspace-bound.png)
+
+The historical notes/screenshots below describe explicitly isolated examples or earlier UI versions, not normal v0.9 startup. Physical Windows/ZLG/real-bus behavior of v0.9 remains unverified.
+
 
 **A native automotive embedded-debugging workstation.** CAN trace, CAN text console, passive CAN log, UART, DBC analysis and a guarded transmit workbench in one dockable Qt application.
 
-> **Product preview v0.8.0:** Native C++/Qt automotive-debugging workbench. Default CAN remains Mock and real ZLG defaults to listen-only. Optional pinned Windows x64 USBCANFD-200U active-bench single-shot CAN/FD and fragmented Console TX require independent opt-in and per-action confirmation. Periodic/sequence physical sending is not supported. Optional UART RX/TX is manually opened per port, default RX-only. Physical CAN/Windows runtime and actual electrical operation remain unverified; all examples are synthetic.
+> **Historical v0.8.0 isolated-example behavior:** Native C++/Qt automotive-debugging workbench. Default CAN remains Mock and real ZLG defaults to listen-only. Optional pinned Windows x64 USBCANFD-200U active-bench single-shot CAN/FD and fragmented Console TX require independent opt-in and per-action confirmation. Periodic/sequence physical sending is not supported. Optional UART RX/TX is manually opened per port, default RX-only. Physical CAN/Windows runtime and actual electrical operation remain unverified; all examples are synthetic.
 
 [中文说明](README_zh.md) · [Architecture and limits](docs/ARCHITECTURE.md) · [Release notes](RELEASE_NOTES.md) · [Software verification](TESTING.md) · [Official-tool workflow comparison](docs/UX_COMPARISON.md)
 
