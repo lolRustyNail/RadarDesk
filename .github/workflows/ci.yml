@@ -42,19 +42,27 @@ jobs:
       - name: Build and test MSVC x64
         shell: pwsh
         run: ./build-windows.ps1 -QtPrefix "$env:QT_ROOT_DIR"
-      # EXE only; no Qt DLLs or proprietary SDK. Requires user's compatible Qt runtime.
+      # Stage a flat, explicitly allowlisted EXE-only archive. The local
+      # deployment probe writes only into RUNNER_TEMP, never the artifact.
+      - name: Stage EXE-only artifact and verify launcher
+        shell: pwsh
+        run: |
+          $artifact = Join-Path $env:RUNNER_TEMP "radardesk-exe-only"
+          ./scripts/stage-windows-exe.ps1 -Output $artifact
+          ./tests/windows_launcher_test.ps1 -Launcher "$artifact/Run-RadarDesk.ps1" -Kit "$env:QT_ROOT_DIR" -Scratch "$env:RUNNER_TEMP/radardesk-launcher-probe"
+      - name: Check and run launcher in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $launcher = Join-Path $env:RUNNER_TEMP "radardesk-exe-only/Run-RadarDesk.ps1"
+          & $launcher -QtPrefix "$env:QT_ROOT_DIR" -CheckOnly
+          & $launcher -QtPrefix "$env:QT_ROOT_DIR" -OfflineSmoke
       # Never upload an unreviewed pull-request executable as a release artifact.
-      - name: Upload tested Windows executable only
+      - name: Upload tested Windows EXE and local launch instructions
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: RadarDesk-windows-x64-exe-only
           if-no-files-found: error
           retention-days: 7
-          path: |
-            build-msvc/bin/Release/RadarDesk.exe
-            README.md
-            README_zh.md
-            LICENSE
-            THIRD_PARTY_NOTICES.md
-            examples/Demo_Radar.dbc
+          path: ${{ runner.temp }}/radardesk-exe-only/

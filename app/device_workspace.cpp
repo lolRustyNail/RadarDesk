@@ -104,6 +104,32 @@ bool isCompatible(ViewKind kind, DeviceKind device) {
     return WorkspaceRegistry::requiresBinding(kind) &&
            (kind == ViewKind::Uart ? device == DeviceKind::Serial : device == DeviceKind::Zlg200U);
 }
+const QStringList &recordedAliases(const ReplaySources &sources, ViewKind kind) {
+    return kind == ViewKind::Uart ? sources.uart : sources.can;
+}
+bool subscribesToReplay(ViewKind kind) {
+    return WorkspaceRegistry::requiresBinding(kind) && kind != ViewKind::Tx;
+}
+QStringList sourceNotes(const ReplaySources &s, ViewKind kind) {
+    const bool uart = kind == ViewKind::Uart;
+    QStringList notes;
+    for (const auto &name : (uart ? s.declaredUartOnly : s.declaredCanOnly))
+        notes.append(QStringLiteral("仅配置，未观察到数据 / ")+name);
+    if (uart && s.uartLimited)
+        notes.append(QStringLiteral("仅列前 %1 个不同串口；原始文件未改动").arg(ReplaySources::MaxUartAliases));
+    if (uart && s.uartUnselectable)
+        notes.append(QStringLiteral("部分原始串口名不可显示；原始文件未改动"));
+    if (uart ? s.uartHintsLimited : s.canHintsLimited)
+        notes.append(QStringLiteral("仅列部分配置提示；不影响原始记录"));
+    return notes;
+}
+QString shortReplayAlias(const QString &alias,const QStringList &aliases) {
+    if(!alias.startsWith(QStringLiteral("SERIAL:"))||alias.size()<=7)return alias;
+    const auto shortened=alias.mid(7);
+    // A legacy COM7 and a canonical SERIAL:COM7 can both be real, distinct
+    // serial streams. Keep the short port first but don't visually conflate them.
+    return aliases.contains(shortened)?shortened+QStringLiteral(" [SERIAL]"):shortened;
+}
 QString displayDevice(const DeviceProfile &d) {
     if (d.kind == DeviceKind::Zlg200U)
         return QStringLiteral("%1 · #%2").arg(d.label).arg(d.canIndex);
@@ -879,8 +905,9 @@ bool MainWindow::bindWorkspaceView(const QString &id,const QString &endpoint,QSt
     const auto profile=registry_.view(id);if(!profile||!workspaceViews_.contains(id))return false;
     if(endpoint.startsWith("replay:")){
         const auto alias=endpoint.mid(7);
-        if(!hub_->replayMode()||!WorkspaceRegistry::requiresBinding(profile->kind)||profile->kind==ViewKind::Tx||
-           alias.isEmpty()||alias.size()>128||(profile->kind!=ViewKind::Uart&&alias!="CAN0"&&alias!="CAN1")){
+        const auto sources=hub_->replaySources();
+        if(!hub_->replayMode() || !subscribesToReplay(profile->kind) ||
+           !recordedAliases(sources,profile->kind).contains(alias)){
             if(error)*error=QStringLiteral("当前不可绑定回放通道");
             return false;
         }
@@ -1051,19 +1078,16 @@ bool MainWindow::removeWorkspaceView(const QString &id) {
 void MainWindow::refreshWorkspaceBindings() {
     if(!workspaceReady_||workspaceRefreshing_)return;
     QScopedValueRollback<bool> busy(workspaceRefreshing_,true);
-    if(!hub_->replayMode()) replayViewBindings_.clear();
-    // Recorded aliases are an explicit transient option; no project profile is fabricated.
-    QStringList recordedUart;
-    if(hub_->replayMode()){
-        for(const auto &event:hub_->snapshot())if(event.serial&&!recordedUart.contains(event.channel)&&recordedUart.size()<32)
-            recordedUart.append(event.channel);
-        const auto terms=hub_->replayConfig().value("profiles").toObject();
-        for(auto it=terms.begin();it!=terms.end();++it){
-            const auto alias=it.value().toObject().value("channel").toString();
-            if((alias.startsWith("SERIAL:")||alias.startsWith("COM"))&&!recordedUart.contains(alias)&&recordedUart.size()<32)
-                recordedUart.append(alias);
-        }
+    const auto archive=hub_->replayArchive();
+    if (!archive || workspaceReplayArchive_.lock()!=archive) {
+        // Aliases are scoped to one validated archive, even if a second file
+        // contains the same name. Never persist or auto-reapply this override.
+        if (!replayViewBindings_.isEmpty() || archive || !workspaceReplayArchive_.expired())
+            workspaceTreeSignature_.clear();
+        replayViewBindings_.clear();
+        workspaceReplayArchive_=archive;
     }
+    const auto sources=hub_->replaySources();
     const auto endpoints=registry_.endpoints();
     for(const auto &p:registry_.views()){
         auto it=workspaceViews_.find(p.id);
@@ -1071,19 +1095,22 @@ void MainWindow::refreshWorkspaceBindings() {
         auto &m=it.value();
         if(!WorkspaceRegistry::requiresBinding(p.kind)){m.pane->setStatus(QStringLiteral("工程级控件 · 独立窗口"),"info");continue;}
         QList<QPair<QString,QString>> options;
+        const bool replayReader=hub_->replayMode()&&subscribesToReplay(p.kind);
+        const auto &aliases=recordedAliases(sources,p.kind);
         for(const auto &ep:endpoints)if(isCompatible(p.kind,ep.kind)){
             const auto d=registry_.device(ep.deviceId);
-            options.append({ep.id,(d?d->label:QString())+QStringLiteral(" / ")+endpointName(ep)});
+            const bool matched=replayReader&&ep.id==p.binding&&!replayViewBindings_.contains(p.id)&&aliases.contains(ep.channel);
+            const auto prefix=matched?QStringLiteral("同名回放 · "):replayReader?QStringLiteral("工程设备 · "):QString();
+            options.append({ep.id,prefix+(d?d->label:QString())+QStringLiteral(" / ")+endpointName(ep)});
         }
-        if(hub_->replayMode()&&p.kind!=ViewKind::Tx){
-            const auto aliases=p.kind==ViewKind::Uart?recordedUart:QStringList{"CAN0","CAN1"};
-            for(const auto &alias:aliases)options.append({"replay:"+alias,QStringLiteral("离线记录 / ")+alias});
-        }
-        auto ep=registry_.endpoint(p.binding);
-        const bool useReplay=hub_->replayMode()&&p.kind!=ViewKind::Tx&&(!replayViewBindings_.value(p.id).isEmpty()||ep.has_value());
+        if(replayReader)for(const auto &alias:aliases)
+            options.append({"replay:"+alias,QStringLiteral("离线记录 / ")+alias});
+        const auto ep=registry_.endpoint(p.binding);
         const QString replayAlias=replayViewBindings_.value(p.id);
         const QString selected=!replayAlias.isEmpty()?"replay:"+replayAlias:p.binding;
-        const QString channel=!replayAlias.isEmpty()?replayAlias:(ep?ep->channel:QString());
+        const QString requested=!replayAlias.isEmpty()?replayAlias:(ep?ep->channel:QString());
+        const bool useReplay=replayReader && aliases.contains(requested);
+        const QString channel=replayReader&&!useReplay ? QString() : requested;
         bool online=false,armed=false;quint64 gen=0;
         if(ep&&!hub_->replayMode()){
             if(ep->kind==DeviceKind::Zlg200U&&canDevicePanel_){
@@ -1106,7 +1133,10 @@ void MainWindow::refreshWorkspaceBindings() {
         if(m.trace)m.trace->setWorkspaceBinding(channel,online,gen,useReplay);
         if(m.terminal)m.terminal->setWorkspaceBinding(channel,online,gen,useReplay);
         if(m.tx)m.tx->setWorkspaceBinding(channel,online,gen);
-        m.pane->setSources(options,selected);
+        const QString emptyReplayHint=!replayReader||useReplay?QString():!archive?
+            QStringLiteral("记录已失效。请重新打开并校验原始文件。"):
+            QStringLiteral("从上方选择记录中已观察到的通道；回放不会连接物理设备。");
+        m.pane->setSources(options,selected,replayReader?sourceNotes(sources,p.kind):QStringList{},emptyReplayHint);
         m.pane->setBound(!channel.isEmpty());
         QString status,tone="muted";
         if(channel.isEmpty())status=QStringLiteral("未绑定 · 尚无数据");
@@ -1114,6 +1144,14 @@ void MainWindow::refreshWorkspaceBindings() {
         else if(online){status=armed?QStringLiteral("已连接 · TX 已授权"):QStringLiteral("已连接 · TX 锁定");tone=armed?"warning":"success";}
         else status=QStringLiteral("离线 · TX 锁定");
         if(p.kind==ViewKind::Log)status=channel.isEmpty()?QStringLiteral("未绑定 · 只收"):useReplay?QStringLiteral("回放 · 只收"):online?QStringLiteral("已连接 · 只收"):QStringLiteral("离线 · 只收");
+        if(replayReader&&!useReplay){
+            status=!archive?QStringLiteral("回放失效 · 禁发"):
+                requested.isEmpty()?QStringLiteral("回放 · 未绑定 · 禁发"):
+                p.kind==ViewKind::Uart&&sources.uartLimited?QStringLiteral("未列入来源清单 · 禁发"):
+                QStringLiteral("未观察到此来源数据 · 禁发");
+        }
+        if(replayReader&&p.kind==ViewKind::Uart&&sources.uartLimited)
+            status+=QStringLiteral(" · 仅列前 %1 路").arg(ReplaySources::MaxUartAliases);
         m.pane->setStatus(status,tone);
         if(m.uartSend)m.uartSend->setEnabled(armed&&!hub_->replayMode());
         if(m.uartInput){
@@ -1325,7 +1363,7 @@ void MainWindow::updateWorkspaceTree() {
 #endif
     QString replayBindings;for(const auto &p:registry_.views())replayBindings+=replayViewBindings_.value(p.id)+"|"+(workspaceViewVisible(p.id,true)?"V":"H")+(workspaceControlCompact(p.id)?"C":"N");
     const QString signature=QString::fromUtf8(QJsonDocument(registry_.toJson()).toJson(QJsonDocument::Compact))+
-      active+replayBindings+projectPath_+referencedRecordPath_+recordPath_+QString::number(hub_->recording())+QString::number(hub_->replayMode())+QString::number(markerLabels_.size())+namedLayouts_.keys().join("|")+
+      active+replayBindings+projectPath_+referencedRecordPath_+recordPath_+QString::number(hub_->recording())+QString::number(hub_->replayMode())+QString::number(bool(hub_->replayArchive()))+QString::number(markerLabels_.size())+namedLayouts_.keys().join("|")+
       projectSearch_->text()+QString::number(int(theme::currentAppearance()));
     if(signature==workspaceTreeSignature_)return;
     workspaceTreeSignature_=signature;
@@ -1360,19 +1398,46 @@ void MainWindow::updateWorkspaceTree() {
     }
     make(devices,QStringLiteral("+ 添加物理设备"),"add-device","connect",theme::Tone::Primary);
     auto *nodes=make(root,QStringLiteral("独立控件  %1").arg(registry_.views().size()),"group:views","layout");
+    const auto sources=hub_->replaySources();
     for(const auto &v:registry_.views()){
         const auto ep=registry_.endpoint(v.binding);
-        QString desc=WorkspaceRegistry::requiresBinding(v.kind)?(ep?QStringLiteral(" · ")+endpointName(*ep):QStringLiteral(" · 未绑定")):QStringLiteral(" · 工程");
-        if(replayViewBindings_.contains(v.id))desc=QStringLiteral(" · 回放");
-        const bool hidden=!workspaceViewVisible(v.id,true);if(hidden)desc+=QStringLiteral(" · 隐藏");
-        QString prefix=hidden?QStringLiteral("隐藏 · "):QString();
-        if(replayViewBindings_.contains(v.id))prefix+=QStringLiteral("回放 · ");
-        else if(WorkspaceRegistry::requiresBinding(v.kind)&&!ep)prefix+=QStringLiteral("未绑定 · ");
+        const bool hidden=!workspaceViewVisible(v.id,true);
         const QString shown=(v.title==title(v.kind)?shortTitle(v.kind):v.title);
-        const QString suffix=ep&&!replayViewBindings_.contains(v.id)?QStringLiteral(" · ")+endpointName(*ep):QString();
-        auto *item=make(nodes,prefix+shown+suffix,"view:"+v.id,iconName(v.kind),hidden?theme::Tone::Muted:ep?theme::Tone::Primary:theme::Tone::Neutral);
-        if(workspaceControlCompact(v.id))desc+=QStringLiteral(" · 紧凑显示");
-        item->setToolTip(0,v.title+desc);item->setData(0,Qt::AccessibleTextRole,v.title+desc);
+        const bool reader=hub_->replayMode()&&subscribesToReplay(v.kind);
+        const QString selected=replayViewBindings_.value(v.id);
+        const QString requested=selected.isEmpty()?(ep?ep->channel:QString()):selected;
+        const bool observed=reader&&recordedAliases(sources,v.kind).contains(requested);
+        QString label, detail=v.title;
+        if(observed){
+            // Put the alias first: a renamed/hidden window must still be
+            // identifiable in the narrow, right-elided Explorer.
+            label=shortReplayAlias(requested,recordedAliases(sources,v.kind))+QStringLiteral(" 回放 · ")+shown;
+            if(hidden)label+=QStringLiteral(" · 隐藏");
+        } else {
+            if(hidden)label+=QStringLiteral("隐藏 · ");
+            if(reader&&!requested.isEmpty())label+=hub_->replayArchive()?QStringLiteral("无回放来源 · "):QStringLiteral("回放失效 · ");
+            else if(WorkspaceRegistry::requiresBinding(v.kind)&&!ep)label+=QStringLiteral("未绑定 · ");
+            label+=shown;
+            if(ep&&!reader)label+=QStringLiteral(" · ")+endpointName(*ep);
+        }
+        if(WorkspaceRegistry::requiresBinding(v.kind)){
+            auto device=ep?registry_.device(ep->deviceId):std::optional<DeviceProfile>{};
+            detail+=QStringLiteral("\n工程物理绑定：")+(ep?(device?displayDevice(*device)+" / ":QString())+ep->channel:QStringLiteral("未绑定"));
+        } else detail+=QStringLiteral("\n工程级控件");
+        if(reader){
+            detail+=QStringLiteral("\n实际回放来源：");
+            if(observed)detail+=requested+(selected.isEmpty()?QStringLiteral("（匹配工程通道名，不代表同一硬件）"):QStringLiteral("（本次选择）"));
+            else if(!hub_->replayArchive())detail+=QStringLiteral("记录失效");
+            else if(requested.isEmpty())detail+=QStringLiteral("未选择");
+            else detail+=v.kind==ViewKind::Uart&&sources.uartLimited?QStringLiteral("未列入有界来源清单"):QStringLiteral("记录中无匹配数据");
+            detail+=QStringLiteral(" · 禁发");
+        }
+        if(hidden)detail+=QStringLiteral("\n隐藏");
+        if(workspaceControlCompact(v.id))detail+=QStringLiteral("\n紧凑显示");
+        auto *item=make(nodes,label,"view:"+v.id,iconName(v.kind),hidden?theme::Tone::Muted:(observed||ep)?theme::Tone::Primary:theme::Tone::Neutral);
+        // Qt tooltips auto-detect rich text. Render file-supplied names literally.
+        item->setToolTip(0,QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace('\n',QStringLiteral("<br>"))));
+        item->setData(0,Qt::AccessibleTextRole,detail);
     }
     make(nodes,QStringLiteral("+ 添加控件"),"add-view","layout",theme::Tone::Primary);
     if(!namedLayouts_.isEmpty()){
@@ -1865,8 +1930,8 @@ QJsonObject MainWindow::workspaceViewSettings() const {
     for(const auto &p:registry_.views()){
         const auto it=workspaceViews_.constFind(p.id);if(it==workspaceViews_.cend())continue;
         QJsonObject v;
-        if(it->trace)v["trace"]=it->trace->config();
-        if(it->terminal)v["terminal"]=it->terminal->config();
+        if(it->trace){auto cfg=it->trace->config();if(hub_->replayMode())cfg.remove("channel");v["trace"]=cfg;}
+        if(it->terminal){auto cfg=it->terminal->config();if(hub_->replayMode())cfg.remove("channel");v["terminal"]=cfg;}
         v["dockPrimary"]=it->dock&&it->dock->objectName()=="workspacePrimary_"+p.id;
         v["visible"]=workspaceViewVisible(p.id,true);
         settings[p.id]=v;

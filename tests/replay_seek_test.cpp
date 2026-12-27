@@ -39,7 +39,10 @@ QVector<Spec> generate(const QString &path, int count, bool large) {
         return {};
     QCryptographicHash hash(QCryptographicHash::Sha256);
     for (int i = 0; i < count; i++) {
-        const QString channel = large ? QStringLiteral("COM7") : QStringLiteral("CAN0");
+        // Equal-length aliases keep the existing exact FIFO byte oracle; the
+        // first/last-only UARTs exercise manifest stability at the 24 MiB cap.
+        const QString channel = large ? (i==0 ? QStringLiteral("COM1") : i+1==count ? QStringLiteral("COM9") : QStringLiteral("COM7"))
+                                      : QStringLiteral("CAN0");
         const QString source = QStringLiteral("synthetic/replay-fixture");
         const QString note = QStringLiteral("SYNTHETIC");
         Spec s{quint64(i) * 2 + 1,
@@ -188,6 +191,11 @@ void exercise(const QString &path, const QVector<Spec> &all, const QString &csvP
         batchOk = true;
         const auto expected = legacy(all, pos);
         hub.seekReplay(pos);
+        if (byteCase) {
+            const auto sources=hub.replaySources();
+            check(sources.can.isEmpty()&&sources.uart==QStringList({"COM1","COM7","COM9"}),
+                  "byte-capped suffix does not displace first/last-only source evidence");
+        }
         cumulative += quint64(expected.first);
         bool order = emitted.size() == expected.prefix - expected.first;
         for (int i = 0; order && i < emitted.size(); i++)

@@ -4,6 +4,7 @@
 #include <QString>
 #include <QVector>
 #include "dbc/dbc.h"
+#include "dbc/dbc_start_provenance.h"
 
 class QComboBox;
 class QLineEdit;
@@ -22,6 +23,8 @@ class DbcBrowser : public QWidget {
     void refreshTheme();
     void setDatabase(const QString &channel, const DbcDatabase *db, const QString &label = QString());
     void setChannel(const QString &channel);
+    // Read-only recording-start metadata; never loads a path or changes mappings.
+    void setReplayProvenance(bool replay, const DbcStartMappings &mappings = {});
   signals:
     void watchRequested(const QString &channel, quint32 id, bool extended, const QString &signal);
 
@@ -36,13 +39,16 @@ class DbcBrowser : public QWidget {
     const DbcMessage *selectedMessage() const;
     const DbcSignal *selectedSignal() const;
     void refreshMessages();
+    void refreshProvenance();
     void refreshSignals();
     void refreshDetails();
     void requestWatch();
     void setFullFields(bool full);
     QComboBox *channel_, *stateFilter_;
     QLineEdit *messageSearch_, *signalSearch_;
-    QLabel *mappingInfo_, *messageInfo_, *signalInfo_, *details_;
+    QLabel *mappingInfo_, *messageInfo_, *signalInfo_, *details_, *provenanceInfo_;
+    bool replayProvenance_ = false;
+    DbcStartMappings startMappings_{};
     QPushButton *watch_;
     QToolButton *columns_;
     QLabel *contextTitle_;

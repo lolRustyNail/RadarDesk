@@ -8,6 +8,7 @@
 #include "app/terminal_highlight_regression.h"
 #include "app/compact_workspace_regression.h"
 #include "app/tx_inspector_regression.h"
+#include "app/dbc_provenance_regression.h"
 #include "drivers/can_device_panel.h"
 #ifdef RADARDESK_HAVE_SERIALPORT
 #include "drivers/serial_panel.h"
@@ -130,6 +131,8 @@ int main(int argc, char **argv) {
     parser.addOption(workspaceSmoke);
     QCommandLineOption workspaceLifecycle("workspace-lifecycle", "Run extended native offline device/control/project/layout and lifecycle regression.");
     parser.addOption(workspaceLifecycle);
+    QCommandLineOption replaySourcesAudit("replay-sources-audit", "Test verified whole-file sources and explorer filtering with the native workbench; no hardware.");
+    parser.addOption(replaySourcesAudit);
     QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
     parser.addOption(freeWorkspaceRegression);
     QCommandLineOption uiAudit("ui-audit", "Run actual native UI accessibility, compact toolbar and free-canvas viewport audit; no hardware.");
@@ -140,10 +143,16 @@ int main(int argc, char **argv) {
     parser.addOption(compactAudit);
     QCommandLineOption txInspectorAudit("tx-inspector-audit", "Test native Inspector text and offline state, including independent Mock. No hardware.");
     parser.addOption(txInspectorAudit);
+    QCommandLineOption dbcProvenanceAudit("dbc-provenance-audit", "Verify native recording-start DBC fingerprints and read-only comparison with synthetic data.");
+    parser.addOption(dbcProvenanceAudit);
     parser.process(app);
+    const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
-                          parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) || parser.isSet(workspaceSmoke) || parser.isSet(workspaceLifecycle) || parser.isSet(freeWorkspaceRegression) || parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) || parser.isSet(txInspectorAudit);
+                          parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
+                          parser.isSet(workspaceSmoke) || workspaceAudit || parser.isSet(freeWorkspaceRegression) ||
+                          parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) ||
+                          parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit);
     app.setProperty("radarTestMode", testMode);
     QSettings uiPreferences;
     const QString requested = parser.isSet(appearance) ? parser.value(appearance).trimmed().toLower()
@@ -183,7 +192,7 @@ int main(int argc, char **argv) {
         }
         acceptanceBase = automaticFolder->path();
     }
-    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke), testMode && !parser.isSet(workspaceSmoke) && !parser.isSet(workspaceLifecycle) && !parser.isSet(freeWorkspaceRegression) && !parser.isSet(uiAudit) && !parser.isSet(highlightAudit) && !parser.isSet(compactAudit) && !parser.isSet(txInspectorAudit));
+    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke), testMode && !parser.isSet(workspaceSmoke) && !workspaceAudit && !parser.isSet(freeWorkspaceRegression) && !parser.isSet(uiAudit) && !parser.isSet(highlightAudit) && !parser.isSet(compactAudit) && !parser.isSet(txInspectorAudit));
     if (parser.isSet(windowSize)) {
         const auto m = QRegularExpression("^(\\d+)x(\\d+)$", QRegularExpression::CaseInsensitiveOption)
                            .match(parser.value(windowSize));
@@ -192,6 +201,8 @@ int main(int argc, char **argv) {
     }
     w.show();
     if(parser.isSet(txInspectorAudit))return rd::runTxInspectorRegression(w,parser.value(captures));
+    if(parser.isSet(dbcProvenanceAudit))return rd::runDbcProvenanceRegression(w,parser.value(captures));
+    if(parser.isSet(replaySourcesAudit))return rd::runReplaySourcesAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
     if(parser.isSet(compactAudit))return rd::runCompactWorkspaceRegression(w,parser.value(captures));

@@ -1,3 +1,12 @@
+# RadarDesk 0.10.0-preview — Verified whole-file replay sources and start-time DBC provenance
+
+- Index actual observed CAN/UART aliases during strict full-record validation, with separate media and bounded source hints. The Explorer and selectors describe the actual source; old/sparse recordings, unobserved configurations, archive replacement, invalidation and alias overrides remain explicit. Never manufacture sources or persist a replay alias as a physical binding.
+- Record optional per-channel DBC definition fingerprints **at recording start**. The native dictionary, raw-event Inspector and replay tooltip compare this information with the actual current mapping, distinguish match/mismatch/unmapped/unknown, and never infer full-session sameness or automatically load a file.
+- The EXE-only Windows GitHub CI artifact includes a checked local Qt launcher, instructions and build identification. No runtime DLLs, vendor SDK, updater, credentials, or hardware behavior added.
+- [Replay](docs/REPLAY_V080.md) · [DBC provenance](docs/DBC_START_PROVENANCE.md) · [Windows launch](WINDOWS-LAUNCH.md) · [Verification](TESTING.md).
+
+- Reconstructed and fully rebuilt from the published v0.9.9 base; Linux local serial verification **64/64 (446.01 s)**, native source/DBC audits at normal and high DPI, no real hardware. Minimum multi-window density limitations are documented with genuine screenshots; Windows hosted CI still gates the new candidate.
+
 # RadarDesk 0.9.9-preview — Independent analysis cursor and effective-source navigation
 
 - Shared exact-event marker remains separate from each Trace's local selection; aggregate, chronology, follow, freeze, and filters remain independent.

@@ -4,6 +4,7 @@
 #include <QPair>
 #include <QPointer>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 class QComboBox;
 class QLabel;
@@ -40,7 +41,8 @@ class SourcePane final : public QWidget {
     QString displayedSourceText() const;
     // Each pair is {stable endpoint ID, human-readable name}. An empty ID is
     // unbound; missing non-empty selected IDs remain visibly unavailable.
-    void setSources(const QList<QPair<QString, QString>> &options, const QString &selectedId);
+    void setSources(const QList<QPair<QString, QString>> &options, const QString &selectedId,
+                    const QStringList &informationRows = {}, const QString &replayHint = {});
     void setBound(bool bound);
     // Free-canvas tiles keep the source header pinned; scroll only the body.
     // Dock/tab hosts can switch back to their ordinary content size hints.
@@ -63,6 +65,7 @@ class SourcePane final : public QWidget {
     bool bound_ = false;
     bool sourcesInitialized_ = false, pendingSources_ = false;
     QList<QPair<QString, QString>> sourceOptions_, displayedOptions_;
-    QString sourceSelected_, displayedMissing_, statusText_, statusTone_;
+    QStringList sourceNotes_, displayedNotes_;
+    QString replayHint_, sourceSelected_, displayedMissing_, statusText_, statusTone_;
 };
 } // namespace rd

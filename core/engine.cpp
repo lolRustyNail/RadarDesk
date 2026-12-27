@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QSet>
 #include <QtGlobal>
 #include <limits>
 #include <QCryptographicHash>
@@ -1451,6 +1452,65 @@ bool EventHub::recoverPrefix(const QString &input, const QString &output, Recove
         *result = RecoveryResult{count, prefixBytes, reason};
     return true;
 }
+namespace {
+// Preserve format compatibility: uncommon legacy channel labels can still be
+// replayed/exported. Never place control characters or bidi overrides in selectors.
+bool selectableReplayUart(const QString &s) {
+    if (s.isEmpty() || s.size() > 128 || !s.isValidUtf16() || s != s.trimmed()) return false;
+    return std::none_of(s.cbegin(), s.cend(), [](QChar c) {
+        return c.category() == QChar::Other_Control || c.category() == QChar::Other_Format ||
+               c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph;
+    });
+}
+struct ReplaySourceCollector {
+    ReplaySources result;
+    QSet<QString> seenUart, uartHints, canHints;
+    explicit ReplaySourceCollector(const QJsonObject &config) {
+        const auto profiles = config.value("profiles").toObject();
+        static const QRegularExpression com(QStringLiteral("^COM[0-9]+$"));
+        for (auto it = profiles.begin(); it != profiles.end(); ++it) {
+            const auto profile = it.value().toObject();
+            const QString alias = profile.value("channel").toString();
+            // Historical profile blobs did not store a media type. Only use
+            // recognizable terminal shapes; arbitrary metadata is not evidence.
+            const bool canShape = it.key()=="logDock" || it.key()=="consoleDock" || profile.value("rx").isString();
+            const bool uartShape = it.key()=="uartDock" && !profile.contains("rx");
+            const bool isCan = canShape && !uartShape && validCanChannel(alias);
+            const bool looksUart = com.match(alias).hasMatch() || (alias.startsWith("SERIAL:") && alias.size()>7);
+            if (!isCan && (canShape || profile.contains("rx") || !selectableReplayUart(alias) ||
+                           (!uartShape && !looksUart))) continue;
+            auto &hints = isCan ? canHints : uartHints;
+            if (hints.size() < ReplaySources::MaxProfileHints || hints.contains(alias)) hints.insert(alias);
+            else (isCan ? result.canHintsLimited : result.uartHintsLimited) = true;
+        }
+    }
+    void observe(const RawEvent &e) {
+        if (!e.serial) {
+            // Already restricted to valid CAN aliases by parseEvent: the list
+            // stays tiny, holds actual input names, and needs no per-row allocation.
+            if (!result.can.contains(e.channel)) {
+                result.can.append(e.channel);
+                canHints.remove(e.channel);
+            }
+        } else {
+            if (e.data.isEmpty() || seenUart.contains(e.channel)) return; // no bytes / already accounted
+            // Even after the selector cap, a known declaration must not be
+            // called unobserved if it subsequently appeared in the file.
+            uartHints.remove(e.channel);
+            if (!selectableReplayUart(e.channel)) { result.uartUnselectable = true; return; }
+            if (seenUart.size() == ReplaySources::MaxUartAliases) { result.uartLimited = true; return; }
+            seenUart.insert(e.channel);
+        }
+    }
+    ReplaySources finish() {
+        result.can.sort();
+        result.uart = seenUart.values();
+        result.declaredCanOnly = canHints.values(); result.declaredUartOnly = uartHints.values();
+        result.uart.sort(); result.declaredCanOnly.sort(); result.declaredUartOnly.sort();
+        return result;
+    }
+};
+} // namespace
 struct EventHub::ReplayArchive {
     struct Block {
         qint64 offset = 0, bytes = 0, firstNs = 0, lastNs = 0;
@@ -1464,6 +1524,7 @@ struct EventHub::ReplayArchive {
     int schema = 0;
     bool physical = false, active = false;
     QJsonObject config;
+    ReplaySources sources;
     QVector<Block> blocks;
     QByteArray header, footer;
     qint64 footerOffset = 0, firstNs = 0, lastNs = 0;
@@ -1623,6 +1684,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         return {};
     }
     a->config = h["config"].toObject();
+    ReplaySourceCollector sources(a->config);
     a->physical = physicalTraceHeader(h);
     a->active = activeTraceHeader(h);
     QHash<QString, QPair<quint64, quint64>> sourceOrder;
@@ -1683,6 +1745,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
             fail(error, "Invalid trace event, non-monotonic order or replay event limit exceeded");
             return {};
         }
+        sources.observe(e);
         if (block.count && (block.count >= 512 || block.bytes + line.size() > 1024 * 1024))
             finishBlock();
         if (!block.count) {
@@ -1720,10 +1783,14 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
     QFile proof;
     if (!a->open(proof, error))
         return {};
+    a->sources = sources.finish();
     a->tail = std::move(tail);
     if (progress)
         progress(a->size, a->size);
     return a;
+}
+ReplaySources EventHub::replaySources() const {
+    return m_replayArchive ? m_replayArchive->sources : ReplaySources{};
 }
 EventHub::ReplayArchivePtr EventHub::replayArchive() const {
     return m_replayArchive;

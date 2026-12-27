@@ -38,6 +38,15 @@ struct RawEvent {
     quint64 txOwner = 0;
     qint64 captureMonoNs = -1;
 };
+// Immutable, typed source evidence from the strict whole-file validation pass.
+struct ReplaySources {
+    static constexpr int MaxUartAliases = 64;
+    static constexpr int MaxProfileHints = 32;
+    QStringList can, uart;
+    QStringList declaredCanOnly, declaredUartOnly;
+    bool uartLimited = false, uartUnselectable = false;
+    bool canHintsLimited = false, uartHintsLimited = false;
+};
 struct RecoveryResult {
     quint64 eventCount = 0;
     qint64 prefixBytes = 0;
@@ -139,6 +148,7 @@ class EventHub : public QObject {
                                           ReplayCancel = {}, ReplayProgress = {});
     bool installPreparedReplay(const ReplayArchivePtr &, QString *error = nullptr);
     ReplayArchivePtr replayArchive() const;
+    ReplaySources replaySources() const;
     static PreparedSeekPtr prepareReplaySeek(const ReplayArchivePtr &, qint64 relativeNs,
                                              QString *error = nullptr, ReplayCancel = {}, ReplayProgress = {});
     bool applyPreparedReplaySeek(const PreparedSeekPtr &, QString *error = nullptr);

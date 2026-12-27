@@ -393,7 +393,7 @@ SourcePane::SourcePane(QWidget *content, bool requiresBinding, QWidget *parent)
         bar->addWidget(sources_, 1);
         connect(sources_, qOverload<int>(&QComboBox::activated), this,
                 [this](int index) {
-                    if (index < 0) return;
+                    if (index < 0 || !(sources_->model()->flags(sources_->model()->index(index, 0)) & Qt::ItemIsEnabled)) return;
                     const QString id = sources_->itemData(index).toString();
                     // The popup may still show a recently removed registry item.
                     // Never emit that stale ID or silently select another source.
@@ -465,7 +465,8 @@ bool SourcePane::hasSource(const QString &id) const {
     for (const auto &entry : sourceOptions_) if (entry.first == id) return true;
     return false;
 }
-void SourcePane::setSources(const QList<QPair<QString, QString>> &options, const QString &selectedId) {
+void SourcePane::setSources(const QList<QPair<QString, QString>> &options, const QString &selectedId,
+                            const QStringList &informationRows, const QString &replayHint) {
     if (!sources_) return;
     QList<QPair<QString, QString>> normalized;
     QSet<QString> seen;
@@ -474,10 +475,12 @@ void SourcePane::setSources(const QList<QPair<QString, QString>> &options, const
         seen.insert(option.first);
         normalized.append({option.first, option.second.isEmpty() ? option.first : option.second});
     }
-    if (sourcesInitialized_ && sourceOptions_ == normalized && sourceSelected_ == selectedId &&
+    if (sourcesInitialized_ && sourceOptions_ == normalized && sourceSelected_ == selectedId && sourceNotes_ == informationRows && replayHint_ == replayHint &&
         !pendingSources_ && sources_->currentData().toString() == selectedId) return;
     sourceOptions_ = normalized;
     sourceSelected_ = selectedId;
+    sourceNotes_ = informationRows;
+    replayHint_ = replayHint;
     pendingSources_ = true;
     updateSourcePresentation();
     if (!static_cast<SourceCombo *>(sources_)->popupOpen()) applySources();
@@ -486,7 +489,7 @@ void SourcePane::applySources() {
     if (!sources_ || static_cast<SourceCombo *>(sources_)->popupOpen()) return;
     const QSignalBlocker blocked(sources_);
     const QString missing = !sourceSelected_.isEmpty() && !hasSource(sourceSelected_) ? sourceSelected_ : QString();
-    if (!sourcesInitialized_ || displayedOptions_ != sourceOptions_ || displayedMissing_ != missing) {
+    if (!sourcesInitialized_ || displayedOptions_ != sourceOptions_ || displayedMissing_ != missing || displayedNotes_ != sourceNotes_) {
         sources_->clear();
         sources_->addItem(QStringLiteral("未绑定"), QString());
         for (const auto &entry : sourceOptions_) {
@@ -499,6 +502,16 @@ void SourcePane::applySources() {
             if (auto *model = qobject_cast<QStandardItemModel *>(sources_->model()))
                 if (auto *item = model->item(row)) item->setEnabled(false);
         }
+        // Informational rows (e.g. legacy profile-only declarations) have no
+        // binding ID and are not sources. Keep them out of hasSource().
+        for (const auto &note : sourceNotes_) {
+            const int row = sources_->count();
+            sources_->addItem(note);
+            sources_->setItemData(row, plainTooltip(note), Qt::ToolTipRole);
+            if (auto *model = qobject_cast<QStandardItemModel *>(sources_->model()))
+                if (auto *item = model->item(row)) item->setEnabled(false);
+        }
+        displayedNotes_ = sourceNotes_;
         displayedOptions_ = sourceOptions_;
         displayedMissing_ = missing;
     }
@@ -523,6 +536,10 @@ void SourcePane::updateSourcePresentation() {
         title = QStringLiteral("尚未绑定数据来源");
         hint = QStringLiteral("从上方选择设备通道。\n绑定不会自动连接设备。");
         for (const auto &entry : sourceOptions_) if (entry.first == sourceSelected_) { selectedName = entry.second; break; }
+    }
+    if (!replayHint_.isEmpty()) {
+        title = QStringLiteral("尚无可显示的回放来源");
+        hint = replayHint_;
     }
     if (emptyTitle_->text() != title) emptyTitle_->setText(title);
     if (emptyHint_->text() != hint) emptyHint_->setText(hint);

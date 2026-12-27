@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.9.9 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.0 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -79,6 +79,8 @@ else()
 endif()
 
 add_executable(RadarDesk WIN32 app/main.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/device_workspace.cpp app/workspace_regression.cpp app/workspace_regression.h app/free_workspace_regression.cpp app/free_workspace_regression.h app/workspace_ui_audit.cpp app/workspace_ui_audit.h app/terminal_highlight_regression.cpp app/terminal_highlight_regression.h app/compact_workspace_regression.cpp app/compact_workspace_regression.h app/tx_inspector_regression.cpp app/tx_inspector_regression.h ui/elided_label.h app/mainwindow.h)
+target_sources(RadarDesk PRIVATE app/dbc_provenance_regression.cpp app/dbc_provenance_regression.h
+                               app/replay_source_audit.cpp)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
 
@@ -118,8 +120,12 @@ if(BUILD_TESTING)
     set_tests_properties(tx_inspector_state_tests PROPERTIES TIMEOUT 20)
     add_test(NAME tx_inspector_gui COMMAND RadarDesk --tx-inspector-audit --window-size 1366x768 --theme light)
     set_tests_properties(tx_inspector_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    add_test(NAME dbc_start_provenance_gui COMMAND RadarDesk --dbc-provenance-audit --window-size 1366x768 --theme light)
+    add_test(NAME dbc_start_provenance_gui_hidpi COMMAND RadarDesk --dbc-provenance-audit --window-size 1366x768 --theme dark --font-size 11)
+    set_tests_properties(dbc_start_provenance_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    set_tests_properties(dbc_start_provenance_gui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
 
-    foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive external_can capture_contract workspace_registry)
+    foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive replay_sources external_can capture_contract workspace_registry)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_core)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
@@ -186,6 +192,8 @@ if(BUILD_TESTING)
     set_tests_properties(compact_workspace_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
     add_test(NAME compact_workspace_hidpi COMMAND RadarDesk --compact-workspace-audit --window-size 1090x610 --theme dark --font-size 11)
     set_tests_properties(compact_workspace_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 180)
+    add_test(NAME replay_sources_gui COMMAND RadarDesk --replay-sources-audit --window-size 960x640)
+    set_tests_properties(replay_sources_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME workspace_lifecycle COMMAND RadarDesk --workspace-lifecycle --window-size 1366x768)
     set_tests_properties(workspace_lifecycle PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
     add_test(NAME workspace_widgets_hidpi COMMAND device_workspace_widgets_tests)

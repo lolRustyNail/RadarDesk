@@ -256,6 +256,11 @@ DbcBrowser::DbcBrowser(QWidget *parent) : QWidget(parent) {
     head->addWidget(mappingInfo_);
     head->addStretch();
     root->addLayout(head);
+    provenanceInfo_ = smallInfo(this);
+    provenanceInfo_->setObjectName(QStringLiteral("dbcStartProvenance"));
+    provenanceInfo_->setAccessibleName(QStringLiteral("录制开始 DBC 指纹比较"));
+    provenanceInfo_->hide();
+    root->addWidget(provenanceInfo_);
     auto *split = new QSplitter(Qt::Horizontal, this);
     split->setChildrenCollapsible(false);
     split->setHandleWidth(5);
@@ -485,7 +490,32 @@ const DbcSignal *DbcBrowser::selectedSignal() const {
     const int n = visibleSignals_.at(src.row());
     return n >= 0 && n < m->fields.size() ? &m->fields.at(n) : nullptr;
 }
+void DbcBrowser::setReplayProvenance(bool replay, const DbcStartMappings &mappings) {
+    if (replay == replayProvenance_ && mappings == startMappings_) return;
+    replayProvenance_ = replay;
+    startMappings_ = mappings;
+    refreshProvenance();
+}
+void DbcBrowser::refreshProvenance() {
+    provenanceInfo_->setVisible(replayProvenance_);
+    if (!replayProvenance_) {
+        provenanceInfo_->clear();
+        provenanceInfo_->setToolTip({});
+        return;
+    }
+    const auto i = currentChannel();
+    const auto &map = mappings_[i];
+    const auto current = dbcStartFingerprint(map.mapped ? &map.db : nullptr);
+    const auto &start = startMappings_[i];
+    const auto comparison = compareDbcStart(start, current);
+    const auto summary = dbcStartSummary(start, current);
+    provenanceInfo_->setText(summary);
+    provenanceInfo_->setToolTip(dbcStartDetail(start, current) + QStringLiteral("\n") + dbcStartBoundaryText());
+    theme::setState(provenanceInfo_, comparison == DbcStartComparison::SameDefinition ||
+                                     comparison == DbcStartComparison::BothUnmapped ? "success" : "warning");
+}
 void DbcBrowser::refreshMessages() {
+    refreshProvenance();
     const auto &map = mappings_[currentChannel()];
     const QString label = map.label.isEmpty() ? QStringLiteral("DBC 快照") : map.label;
     mappingInfo_->setText(map.mapped ? QStringLiteral("%1   ·   %2 报文   ·   %3 警告")

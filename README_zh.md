@@ -1,3 +1,11 @@
+# RadarDesk 0.10.0-preview — 真实回放来源、DBC 定义依据与 Windows 启动
+
+离线回放先严格校验全文件并生成实际观察到的 CAN / UART 来源列表，不再局限于当前显示缓存；仅配置未观察到数据的名称不冒充实测来源，记录临时别名不保存成物理绑定。新记录标注录制开始时的解析 DBC 指纹，与当前显式映射比较，不复制、不自动查找或加载 DBC。Windows EXE-only 测试产物增加本地 Qt 环境检查与启动工具，不打包 Qt / VC++ 运行库，不联网安装、不自动连接设备。
+
+[回放来源说明](docs/REPLAY_V080.md) · [DBC 定义对比](docs/DBC_START_PROVENANCE.md) · [Windows 下载启动](WINDOWS-LAUNCH.md) · [测试](TESTING.md)
+
+![实际原生离线回放：工程 COM5 物理绑定与记录 COM7 来源明确区分](docs/images/replay-source-v0100.png)
+
 # RadarDesk 0.9.9-preview — 独立 Trace 联动
 
 同时打开按 ID 汇总和按时序的 Trace，普通单击只同步准确原始事件光标，不抢占另一个窗口的本地选区，也不改变其显示筛选、跟随、冻结或视图模式。明确定位才调整目标窗口；统计热点依据当前实际来源，历史别名覆盖物理绑定时不会跳错通道。原始记录/TX 权限不变。空工程在首个 UI 定时器之前即锁定采集、记录和 CAN 授权，全局停止始终启用；CAN TX 检查器根据实际会话、当前控件来源与既有门禁，分别说明离线、回放、只听、过渡、主动台架和 Mock，未映射 DBC 不冒充内置示例。[发送安全状态](docs/TX_INSPECTOR_STATE.md) · [用法与技术边界](docs/TRACE_SELECTION_SYNC.md) · [测试](TESTING.md)。
@@ -168,7 +176,7 @@ CAN Console、只收 CAN Log、UART 各自拥有独立的 **Aa 关键词高亮**
 
 ## 软件构建
 
-### Windows x64（待真机验证）
+### Windows x64（公开 CI 软件验证，真实硬件待实测）
 
 准备 Visual Studio 2022 C++ Build Tools、CMake 3.21+、Qt 6 MSVC2022 64-bit kit（Base / Widgets；如需真实串口 RX/TX，再装 Qt SerialPort）。项目可位于任意有权限的工作盘，不要求 C 盘：
 
@@ -177,7 +185,9 @@ CAN Console、只收 CAN Log、UART 各自拥有独立的 **Aa 关键词高亮**
     ctest --test-dir build-msvc -C Release --output-on-failure
     ./build-msvc/bin/Release/RadarDesk.exe
 
-或者使用 build-windows.ps1 -QtPrefix "D:/Qt/6.8.2/msvc2022_64"。脚本会暂时配置匹配 Qt DLL PATH 与插件目录，结束后恢复；该脚本待 Windows 验证；Qt DLL 部署可在确认发行许可后使用相同 kit 的 windeployqt。公开仓库的 CI 已准备 Windows 2022 x64/MSVC + Qt 6.8.3 自动编译和 CTest；通过后仅上传 EXE 不包含 Qt DLL，未实际运行 CI 时不宣称 Windows 通过。私有仓库不启动此 CI。Qt SerialPort 找不到时自动构建 Mock-only；也可显式指定 -DRADARDESK_ENABLE_SERIALPORT=OFF。
+或者使用 build-windows.ps1 -QtPrefix "D:/Qt/6.8.2/msvc2022_64"。脚本会暂时配置匹配 Qt DLL PATH 与插件目录，结束后恢复。此前预览版本已通过公开仓库 hosted Windows/MSVC 软件 CI；真实设备与硬件发送仍须独立验收。私有仓库不启动此 CI。Qt SerialPort 找不到时自动构建 Mock-only；也可显式指定 -DRADARDESK_ENABLE_SERIALPORT=OFF。
+
+**不想编译，直接用 GitHub 上的 Windows 测试产物？** 查看 [Windows 下载/本地启动指南](WINDOWS-LAUNCH.md)。EXE-only 包仅包含测试后的 EXE、启动器、构建校验值、说明和许可等，不包含 Qt DLL、VC++ 运行库或任何厂商 SDK。另行安装匹配的 Qt 6.8.3 MSVC2022 x64 + Serial Port 以及微软官方 x64 VC++ 运行库即可按指南启动。
 
 ### Linux（已实际验证 Qt 6.8.2）
 

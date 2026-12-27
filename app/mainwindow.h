@@ -178,6 +178,7 @@ class MainWindow final : public QMainWindow {
         bool compactTitle = false; // presentation only; never changes binding or receive state
     };
     QHash<QString, ManagedView> workspaceViews_;
+    std::weak_ptr<const EventHub::ReplayArchive> workspaceReplayArchive_;
     QHash<QString, QString> replayViewBindings_; // explicit transient recorded-channel selectors
     QStackedWidget *workspacePages_ = nullptr;
     WorkspaceWelcome *welcome_ = nullptr;
@@ -311,7 +312,7 @@ class MainWindow final : public QMainWindow {
     QSlider *replaySlider_ = nullptr;
     QTimer *replaySeekDebounce_ = nullptr;
     qint64 pendingReplaySeek_ = -1;
-    bool replaySeeking_ = false;
+    bool replaySeeking_ = false, replayOpening_ = false;
     QComboBox *replaySpeed_ = nullptr;
     QLabel *replayTime_ = nullptr;
     QElapsedTimer healthClock_;
@@ -319,6 +320,7 @@ class MainWindow final : public QMainWindow {
     qint64 lastHealthMs_ = 0;
     double measuredRate_ = 0;
     QString lastHealthHtml_, lastInspectorHtml_;
+    QString replayDbcTooltip_;
     struct Watch {
         QString channel;
         quint32 id = 0;
@@ -412,6 +414,7 @@ class MainWindow final : public QMainWindow {
     void refreshHealth();
     void updateWatches(const QVector<rd::RawEvent> &, int onlyWatch = -1, bool historical = false);
     void refreshDbBrowser(const QString &channel);
+    void refreshReplayDbcProvenance();
     void syncScopeSeries();
     void addDemoWatches();
     void refreshWatchTable();

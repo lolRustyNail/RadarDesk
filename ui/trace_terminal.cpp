@@ -2388,7 +2388,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
 bool TerminalPanel::acceptsWorkspaceEvent(const RawEvent &e) const {
     if (!workspaceManaged_)
         return true;
-    if (workspaceChannel_.isEmpty() || e.channel != workspaceChannel_)
+    if (workspaceChannel_.isEmpty() || e.channel != workspaceChannel_ || e.serial != (kind_ == Kind::Uart))
         return false;
     if (workspaceReplay_)
         return hub_->replayMode();

@@ -8,7 +8,7 @@ RadarDesk's original project source is licensed under MIT. The application links
 - ZLG device names identify optional interoperability only. No proprietary ZLG binaries, headers, firmware, documentation copies or trademarks as branding are distributed. RadarDesk is not affiliated with ZLG or Vector.
 - Do not add a vendor SDK or externally licensed database unless its redistribution terms have been checked and the required notices are retained.
 
-A source-only repository avoids bundling Qt or vendor runtime libraries. A separate binary release requires the publisher to comply with applicable Qt/OS dependency distribution terms and supply any required notices/source information based on its build.
+The EXE-only CI artifact excludes Qt and Microsoft runtime DLLs, vendor SDKs, and installers. The optional local launcher uses a separately acquired matching Qt kit; a user-requested local windeployqt deployment is not itself a redistributable release. A source-only repository avoids bundling Qt or vendor runtime libraries. A separate binary release requires the publisher to comply with applicable Qt/OS dependency distribution terms and supply any required notices/source information based on its build.
 
 
 ## Optional official ZLG SDK (not redistributed)

@@ -11,6 +11,7 @@
 #include "ui/tx_panel.h"
 #include "ui/signal_scope.h"
 #include "ui/dbc_browser.h"
+#include "dbc/dbc_start_provenance.h"
 #include "ui/session_manager.h"
 #include "ui/fault_trigger_panel.h"
 #include "drivers/can_device_panel.h"
@@ -782,6 +783,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
         if (channel == "CAN0")
             dbcPath_ = path;
         refreshDbBrowser(channel);
+        refreshReplayDbcProvenance();
         updateTree();
         updateInspector();
         const auto *newDb = tx_->databaseForChannel(channel);
@@ -845,6 +847,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
         updateTimeline();
         refreshState();
     });
+    connect(hub_, &EventHub::stateChanged, this, &MainWindow::refreshReplayDbcProvenance);
     connect(hub_, &EventHub::stateChanged, this, &MainWindow::refreshState);
     connect(hub_, &EventHub::notice, this, [this](const QString &s) {
         statusBar()->showMessage(s, 5500);
@@ -1651,7 +1654,8 @@ void MainWindow::filterTree(const QString &text) {
         return;
     const QString query = text.trimmed();
     std::function<bool(QTreeWidgetItem *, bool)> walk = [&](QTreeWidgetItem *node, bool ancestor) {
-        const bool self = ancestor || query.isEmpty() || node->text(0).contains(query, Qt::CaseInsensitive);
+        const bool self = ancestor || query.isEmpty() || node->text(0).contains(query, Qt::CaseInsensitive) ||
+                          node->data(0, Qt::AccessibleTextRole).toString().contains(query, Qt::CaseInsensitive);
         bool any = self;
         for (int i = 0; i < node->childCount(); ++i)
             any = walk(node->child(i), self) || any;
@@ -2166,6 +2170,15 @@ void MainWindow::updateInspector() {
                  true);
     if (!e.serial) {
         const auto *db = tx_->databaseForChannel(e.channel);
+        if (hub_->replayMode()) {
+            const auto maps = hub_->replayArchive() ? readDbcStartMappings(hub_->replayConfig()) : DbcStartMappings{};
+            const auto index = dbcStartChannel(e.channel);
+            const auto start = index < 0 ? DbcStartFingerprint{} : maps[index];
+            const auto current = index < 0 ? DbcStartFingerprint{} : dbcStartFingerprint(db);
+            const auto comparison = compareDbcStart(start, current);
+            out += note(dbcStartSummary(start, current) + QStringLiteral("；仅录制开始时的定义，非全程证明。回放解码使用当前映射。"),
+                        comparison != DbcStartComparison::SameDefinition && comparison != DbcStartComparison::BothUnmapped);
+        }
         if (const auto *m = db ? db->find(e.can.id, e.can.extended) : nullptr) {
             out += section(QStringLiteral("DBC 解码 · %1 / %2").arg(e.channel, m->name));
             QMap<QString, double> decoded;
@@ -2516,6 +2529,14 @@ void MainWindow::chooseRecord() {
 }
 bool MainWindow::openReplayAt(const QString &path, QString *error) {
     if (error) error->clear();
+    // The progress dialog runs a nested event loop. Commands arriving during
+    // validation may not install a competing file or change the requested seek.
+    if (replayOpening_ || replaySeeking_) {
+        if (error) *error = QStringLiteral("已有回放读取正在进行，请稍后重试。");
+        return false;
+    }
+    QScopedValueRollback<bool> opening(replayOpening_,true);
+    const auto requestedScene=sceneGeneration_;
 #ifdef RADARDESK_HAVE_SERIALPORT
     if(serialPanel_&&serialPanel_->isOpen()){
         if(error)*error=QStringLiteral("请先在设备配置中结束真实串口连接，再打开历史会话");
@@ -2556,6 +2577,10 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
         [&](QString *why, EventHub::ReplayCancel cancel, EventHub::ReplayProgress progress) {
             return EventHub::prepareReplay(normalized, why, std::move(cancel), std::move(progress));
         }, error);
+    if (archive && requestedScene!=sceneGeneration_) {
+        archive.reset();
+        if (error) *error=QStringLiteral("工作区已切换，未应用过期的回放读取。");
+    }
     if (!archive || !hub_->installPreparedReplay(archive, error)) {
         openingReplayPath_.clear();
         activateBookmarks();
@@ -2579,7 +2604,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     return true;
 }
 bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
-    if (!hub_->replayMode() || replaySeeking_)
+    if (!hub_->replayMode() || replaySeeking_ || replayOpening_)
         return false;
     if (replaySeekDebounce_) replaySeekDebounce_->stop();
     pendingReplaySeek_ = -1;
@@ -2725,7 +2750,13 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
         o["managedViewSettings"] = workspaceViewSettings();
         o["workspacePresentation"] = workspacePresentation();
     }
-    o["trace"] = trace_->config();
+    const auto savedPanelConfig=[&](QJsonObject config){
+        // In the device workspace, the registry owns durable bindings. Do
+        // not serialize a file-only alias as a legacy physical channel.
+        if(deviceFirst_&&hub_->replayMode())config.remove("channel");
+        return config;
+    };
+    o["trace"] = savedPanelConfig(trace_->config());
     auto tc = tx_->config();
     auto mappings = tc.value("dbcPaths").toObject();
     const auto base = QFileInfo(path).absoluteDir();
@@ -2748,7 +2779,7 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
     QJsonObject terms;
     for (auto *d : findChildren<QDockWidget *>())
         if (auto *panel = terminalForDock(d))
-            terms[d->objectName()] = panel->config();
+            terms[d->objectName()] = savedPanelConfig(panel->config());
     o["terminals"] = terms;
     const auto portableRef = [&](const QString &file) {
         if (file.isEmpty())
@@ -3254,13 +3285,12 @@ void MainWindow::updateReplayControls() {
     const qint64 dur = hub_->replayDurationNs(), pos = hub_->replayPositionNs();
     const auto metadata = hub_->replayConfig();
     const auto title = metadata.value("workspace").toString();
-    if (metadata["recovery"].isObject()) {
-        replayBar_->setToolTip(
-            QStringLiteral("恢复前缀；原记录完整性和原始丢失未知，新校验仅覆盖派生数据。"));
-    } else
-        replayBar_->setToolTip(
-            title.isEmpty() ? QStringLiteral("只读回放；会话未保存工程配置")
-                            : QStringLiteral("会话工作区：%1；仅展示元数据，未应用设备/发送配置").arg(title));
+    const QString sessionTip = metadata["recovery"].isObject()
+        ? QStringLiteral("恢复前缀；原记录完整性和原始丢失未知，新校验仅覆盖派生数据。")
+        : title.isEmpty() ? QStringLiteral("只读回放；会话未保存工程配置")
+                          : QStringLiteral("会话工作区：%1；仅展示元数据，未应用设备/发送配置").arg(title);
+    const auto replayTip = sessionTip + replayDbcTooltip_;
+    if (replayBar_->toolTip() != replayTip) replayBar_->setToolTip(replayTip);
     if (!replaySlider_->isSliderDown() && pendingReplaySeek_ < 0 && !replaySeeking_) {
         QSignalBlocker block(replaySlider_);
         replaySlider_->setValue(dur > 0 ? qBound(0, int(static_cast<long double>(pos) * 10000 / dur), 10000)
@@ -3308,6 +3338,9 @@ QJsonObject MainWindow::recordingMetadata() const {
         {"canMode", hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("physical-active") : QStringLiteral("physical-rx")) : (deviceFirst_ ? QStringLiteral("offline") : QStringLiteral("mock"))},
         {"profiles", terms},
         {"dbcChannels", maps},
+        {"dbcProvenanceAtStart", writeDbcStartMappings({{
+            dbcStartFingerprint(tx_->databaseForChannel(QStringLiteral("CAN0"))),
+            dbcStartFingerprint(tx_->databaseForChannel(QStringLiteral("CAN1")))}})},
         {"trace", trace_->config()},
         {"txPermissionPersisted", false}};
     if (acceptanceOnly_ && !storyToken_.isEmpty())
@@ -3639,6 +3672,25 @@ void MainWindow::pinWatch() {
         QStringLiteral("请选择 %1 / %2 的活动信号").arg(it->channel, msg->name), vals.keys(), 0, false, &ok);
     if (ok)
         addWatch(it->channel, it->can.id, it->can.extended, name);
+}
+void MainWindow::refreshReplayDbcProvenance() {
+    if (!dbcBrowser_ || !tx_) return;
+    const bool replay = hub_->replayMode();
+    const auto start = replay && hub_->replayArchive() ? readDbcStartMappings(hub_->replayConfig()) : DbcStartMappings{};
+    dbcBrowser_->setReplayProvenance(replay, start);
+    QString tip;
+    if (replay) {
+        for (int i = 0; i < 2; ++i) {
+            const auto channel = dbcStartChannelName(i);
+            tip += QStringLiteral("\n\n") + channel + QStringLiteral(" · ") +
+                   dbcStartDetail(start[i], dbcStartFingerprint(tx_->databaseForChannel(channel)));
+        }
+        tip += QStringLiteral("\n") + dbcStartBoundaryText();
+    }
+    if (replayDbcTooltip_ != tip) {
+        replayDbcTooltip_ = tip;
+        updateReplayControls();
+    }
 }
 void MainWindow::refreshDbBrowser(const QString &channel) {
     if (!dbcBrowser_ || !tx_)

@@ -1,3 +1,11 @@
+# RadarDesk 0.10.0-preview · Recorded-source index, DBC provenance and local Windows launch
+
+Replay lists **actually observed** CAN/UART aliases from the complete validated recording, including sources outside the bounded display history; a file-only alias is not saved as a physical binding. DBC comparisons identify the parsing definition at recording start versus the current mapping, without copying or automatically loading a DBC file. A checked local Windows launcher accompanies the EXE-only CI artifact, using the explicitly selected matching Qt kit and no bundled runtime or installer.
+
+[Replay sources](docs/REPLAY_V080.md) · [DBC start-time definition provenance](docs/DBC_START_PROVENANCE.md) · [Windows download and launch](WINDOWS-LAUNCH.md) · [Verification](TESTING.md)
+
+![Actual native offline replay: the physical COM5 binding and the recorded COM7 source remain distinct](docs/images/replay-source-v0100.png)
+
 # RadarDesk 0.9.9-preview · Independent Trace observation
 
 Two Trace windows can now work side by side in aggregate and chronological modes. A normal click publishes a distinct exact-frame cursor without changing either window's local selection, filter, follow or freeze state. Explicit raw-frame navigation remains targeted. Statistics hotspots use the actual live or replay channel, never a temporarily overridden device alias. The single-row workbench and global TX stop remain unchanged. Empty-project acquisition, recording and CAN authorization start disabled before the first UI timer tick. The CAN TX Inspector distinguishes real device occupancy, listen-only, active-bench grants, the selected current binding, replay and independent Mock without inventing a DBC or a send path. [发送安全状态](docs/TX_INSPECTOR_STATE.md) · [使用与验证](docs/TRACE_SELECTION_SYNC.md) · [Verification](TESTING.md).
@@ -170,7 +178,9 @@ Install Visual Studio 2022 C++ Build Tools, CMake and a matching Qt 6 MSVC 2022 
     ctest --test-dir build-msvc -C Release --output-on-failure
     ./build-msvc/bin/Release/RadarDesk.exe
 
-Before CTest and executable launch with the manual commands, place the matching Qt kit bin folder in the current process PATH. The build-windows.ps1 script accepts -QtPrefix and temporarily configures PATH and the Qt plugin folder. Deploy runtime DLLs with your licensed Qt kit's windeployqt if distributing. A complete Win64 Qt MinGW cross-link with the official SDK RX option has succeeded; native Windows/MSVC build, executable launch and hardware operation remain pending. For optional RX use the explicit -EnableZlgRx -ZlgSdkRoot arguments described in the SDK guide. The included GitHub Actions workflow is prepared to compile and test the public repository on hosted Windows x64 (Qt 6.8.3 MSVC, pinned install action) and publish an EXE-only CI artifact after success. No workflow run or Windows result is claimed yet; the artifact requires a compatible Qt runtime. CI is deliberately disabled for private repositories to avoid unintended billed minutes.
+Before CTest and executable launch with the manual commands, place the matching Qt kit bin folder in the current process PATH. The build-windows.ps1 script accepts -QtPrefix and temporarily configures PATH and the Qt plugin folder. For optional ZLG RX use the explicit -EnableZlgRx -ZlgSdkRoot arguments described in the SDK guide. The public hosted Windows/MSVC CI has passed for prior preview releases; physical CAN/UART hardware operation is not established by that CI. Private-repository CI is deliberately disabled to avoid unintended billed minutes.
+
+**Using the EXE-only Windows artifact without building from source?** Follow [Windows download and local launch](WINDOWS-LAUNCH.md). The tested artifact is staged with its local Qt launcher, build hash and notices, but without Qt/VC++ runtime DLLs or any proprietary SDK. Select the matching Qt 6.8.3 MSVC x64 kit and official Microsoft x64 runtime separately.
 
 ### Headless verification
 
