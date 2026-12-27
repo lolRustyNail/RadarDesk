@@ -26,7 +26,9 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStatusBar>
-#include <QStackedWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <functional>
 #include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -137,17 +139,27 @@ bool clickTab(QTabBar *tabs,const QString &data){
     click(tabs,rect.center());settle(60);
     return tabs->currentIndex()>=0&&tabs->tabData(tabs->currentIndex()).toString()==data;
 }
-bool ribbonPage(QTabBar *tabs,QStackedWidget *pages,const QString &key){
-    return tabs&&pages&&tabs->currentIndex()>=0&&tabs->tabData(tabs->currentIndex()).toString()==key&&
-        pages->currentWidget()&&pages->currentWidget()->isVisible()&&pages->currentWidget()->objectName()=="workspaceRibbonPage_"+key;
+void chord(QWidget *target,int k,Qt::KeyboardModifiers modifiers){
+    const auto text=QString(QChar(k)).toLower();
+    QKeyEvent press(QEvent::KeyPress,k,modifiers,text);QApplication::sendEvent(target,&press);
+    QKeyEvent release(QEvent::KeyRelease,k,modifiers,text);QApplication::sendEvent(target,&release);settle(40);
 }
-QToolButton *ribbonTraceButton(QWidget *page){
-    if(!page)return nullptr;
-    for(auto *button:page->findChildren<QToolButton*>()){
-        const auto *a=button->defaultAction();if(!a||!button->isVisible())continue;
-        if(a->objectName()=="workspaceRibbonTraceAction")return button;
-    }
-    return nullptr;
+bool useCreationDialog(const QString &name,bool accept,const std::function<void()> &open){
+    bool used=false;
+    QTimer guard,pick;guard.setSingleShot(true);
+    QObject::connect(&guard,&QTimer::timeout,[]{
+        if(auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget()))d->reject();
+    });
+    QObject::connect(&pick,&QTimer::timeout,[&]{
+        auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!d||d->objectName()!=name)return;
+        auto *box=d->findChild<QDialogButtonBox*>();
+        auto *button=box?box->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel):nullptr;
+        if(!button||!inside(d,button))return;
+        pick.stop();used=true;click(button,button->rect().center());
+    });
+    guard.start(1800);pick.start(50);open();settle(60);
+    return used&&!QApplication::activeModalWidget();
 }
 bool saveDesktopFromUi(QWidget *button,const QString &name){
     if(!button||!button->isVisible()||!button->isEnabled())return false;
@@ -186,82 +198,79 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
         if(parts.size()==2)expected=QSize(parts[0].toInt(),parts[1].toInt());
     }
     check(w.size()==expected,"actual top-level viewport is the requested logical size, not inflated by toolbar or controls");
+    auto *desktopStrip=w.findChild<QWidget*>("workspaceDesktopStrip");
+    auto *desktop=w.findChild<QTabBar*>("workspaceDesktopTabs");
+    auto *desktopSave=w.findChild<QWidget*>("workspaceDesktopSave");
     bool visible=true;
-    for(const auto &id:{QString("workspaceAddDevice"),QString("workspaceAddView"),QString("measurementToggle"),QString("stopAllTx"),QString("workspaceFreeLayoutAction"),QString("workspaceFocusAction"),QString("workspaceTileAction")}){
-        auto *b=actionButton(w,bar,id);const bool mayBeDisabled=id=="workspaceFocusAction"||id=="workspaceTileAction"||id=="stopAllTx";
-        const bool ok=b&&inside(bar,b)&&inside(&w,b)&&(mayBeDisabled||b->isEnabled())&&(named(b)||!b->text().trimmed().isEmpty());
-        qInfo()<<"actual toolbar action"<<id<<(b?mapped(bar,b):QRect())<<ok;visible&=ok;
+    for(const auto &id:{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle","recordingToggle",
+                        "workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction","stopAllTx"}){
+        auto *b=actionButton(w,bar,id);
+        visible&=b&&inside(bar,b)&&inside(&w,b)&&named(b)&&b->focusPolicy()!=Qt::NoFocus;
     }
-    check(visible&&inside(bar,layouts)&&inside(&w,layouts)&&named(layouts)&&layouts->isEnabled()&&layouts->menu(),"critical toolbar controls and the real layout popup button are visible, reachable and named");
+    check(visible&&bar->height()<50&&!w.findChild<QToolBar*>("workspaceRibbonToolbar"),
+          "single compact global row keeps all project, measurement and safety actions inside the actual viewport");
+    auto *arm=actionButton(w,bar,"workspaceArmAction"),*stop=actionButton(w,bar,"stopAllTx");
+    auto *measure=actionButton(w,bar,"measurementToggle");
+    check(arm&&stop&&measure&&!measure->isEnabled()&&!arm->isEnabled()&&stop->isEnabled()&&
+          arm->toolButtonStyle()!=Qt::ToolButtonIconOnly&&stop->toolButtonStyle()!=Qt::ToolButtonIconOnly&&
+          arm->text().contains(QStringLiteral("锁定"))&&stop->text().contains(QStringLiteral("停止")),
+          "empty workspace has no measurement source, written TX lock and enabled emergency stop");
+    int stopSignals=0;
+    if(stop&&inside(bar,stop)){
+        const QPoint hit=stop->mapTo(bar,stop->rect().center());
+        auto *target=bar->childAt(hit);
+        if(target&&(target==stop||stop->isAncestorOf(target))){
+            auto connection=QObject::connect(stop->defaultAction(),&QAction::triggered,[&]{++stopSignals;});
+            click(target,target->mapFrom(bar,hit));QObject::disconnect(connection);
+        }
+    }
+    check(stopSignals==1&&idle(w),"real pointer hits the global stop button itself (not overflow or an overlay) and preserves safe idle state");
+    check(!actionButton(w,bar,"workspaceAddDevice")&&!actionButton(w,bar,"workspaceAddView")&&!actionButton(w,bar,"workspaceTileAction")&&
+          desktopStrip&&desktop&&inside(desktopStrip,desktop)&&inside(desktopStrip,layouts)&&inside(desktopStrip,desktopSave)&&tabFor(desktop,QString())>=0,
+          "no duplicate object/layout actions on top; native layout commands and named tabs are adjacent below canvas");
+    if(!desktopStrip||!desktop||!desktopSave||!layouts)return 1;
     auto *openLayoutAction=w.findChild<QAction*>("workspaceOpenLayoutCommands");
     auto *tileShortcut=w.findChild<QAction*>("workspaceTileAction");auto *cascadeShortcut=w.findChild<QAction*>("workspaceCascadeAction");
     w.activateWindow();layouts->setFocus(Qt::TabFocusReason);settle();
-    check(layouts->focusPolicy()!=Qt::NoFocus&&layouts->hasFocus()&&openLayoutAction&&openLayoutAction->shortcut()==QKeySequence("Ctrl+Shift+Y")&&
+    check(layouts->hasFocus()&&openLayoutAction&&openLayoutAction->shortcut()==QKeySequence("Ctrl+Shift+Y")&&
           tileShortcut&&tileShortcut->shortcut()==QKeySequence("Ctrl+Shift+G")&&cascadeShortcut&&cascadeShortcut->shortcut()==QKeySequence("Ctrl+Shift+J"),
-          "actual layout button accepts keyboard focus and open/tile/cascade commands expose their declared native shortcuts");
-    // The ribbon category is a presentation/navigation action, not a driver
-    // operation. Exercise the actual tab hit rectangles and keyboard arrows.
-    auto *ribbon=w.findChild<QTabBar*>("workspaceRibbonTabs");
-    auto *ribbonPages=w.findChild<QStackedWidget*>("workspaceRibbonCommands");
-    auto *desktop=w.findChild<QTabBar*>("workspaceDesktopTabs");
-    auto *desktopSave=w.findChild<QWidget*>("workspaceDesktopSave");
-    const QStringList categories{"home","devices","analysis","windows","sessions"};
-    bool ribbonStructure=ribbon&&ribbonPages&&inside(&w,ribbon)&&inside(&w,ribbonPages)&&ribbon->count()==categories.size();
-    for(const auto &category:categories)ribbonStructure&=tabFor(ribbon,category)>=0;
-    check(ribbonStructure&&desktop&&inside(&w,desktop)&&tabFor(desktop,QString())>=0&&desktopSave&&inside(&w,desktopSave)&&named(desktopSave),
-          "native five-category ribbon, live desktop tab and explicit desktop-save control are visible inside the actual viewport");
-    if(!ribbonStructure||!desktop||!desktopSave)return 1;
-    bool navigated=true,commandsAccessible=true;
-    const QList<int> expectedCommands{5,4,8,4,5};
-    for(int j=0;j<categories.size();++j){const auto category=categories[j];
-        navigated&=clickTab(ribbon,category)&&ribbonPage(ribbon,ribbonPages,category);
-        auto *page=ribbonPages->currentWidget();int available=0;
-        if(page)for(auto *button:page->findChildren<QToolButton*>()){
-            const bool accessible=button->defaultAction()&&inside(page,button)&&inside(ribbonPages,button)&&named(button);
-            commandsAccessible&=accessible;if(accessible)++available;
-        }
-        commandsAccessible&=available>=expectedCommands[j];
-        qInfo()<<"actual ribbon navigation"<<category<<ribbon->currentIndex()<<(page?page->objectName():QString())<<"reachable commands"<<available;}
-    check(navigated&&w.workspaceRegistry().devices().isEmpty()&&w.workspaceRegistry().views().isEmpty()&&idle(w),
-          "actual pointer switches all ribbon categories and raises matching native command pages without data/device/TX effects");
-    check(commandsAccessible,"all five contextual ribbon pages display their native accessible command buttons inside the actual viewport");
-    check(clickTab(ribbon,"windows")&&ribbonPage(ribbon,ribbonPages,"windows"),"actual Window ribbon exposes project-navigation command");
-    auto *projectDock=w.findChild<QDockWidget*>("projectDock");auto *rail=w.findChild<QToolBar*>("activityRail");QToolButton *explorerCommand=nullptr;
-    for(auto *b:ribbonPages->currentWidget()->findChildren<QToolButton*>())if(b->defaultAction()&&b->defaultAction()->text()==QStringLiteral("项目导航")){explorerCommand=b;break;}
-    const bool railHidden=!rail||rail->isHidden();
-    if(explorerCommand&&projectDock&&railHidden)click(explorerCommand,explorerCommand->rect().center());
-    check(railHidden&&projectDock&&projectDock->isHidden(),"actual Window ribbon hides project tree while classic navigation rail remains hidden");
-    // Dispatch a real Ctrl+B key sequence to the currently focused widget,
-    // not an QAction trigger. The global MainWindow shortcut must survive the
-    // optional activity rail being hidden.
-    if(projectDock&&projectDock->isHidden()){
-        w.activateWindow();QWidget *focused=QApplication::focusWidget();if(!focused||!w.isAncestorOf(focused))focused=&w;
-        QKeyEvent press(QEvent::KeyPress,Qt::Key_B,Qt::ControlModifier,"b");QApplication::sendEvent(focused,&press);
-        QKeyEvent release(QEvent::KeyRelease,Qt::Key_B,Qt::ControlModifier,"b");QApplication::sendEvent(focused,&release);settle(60);
-    }
-    const bool shortcutRestored=projectDock&&!projectDock->isHidden()&&(!rail||rail->isHidden());
-    check(shortcutRestored&&idle(w),"global actual Ctrl+B restores project tree with optional classic rail still hidden");
-    if(projectDock&&projectDock->isHidden()&&explorerCommand)click(explorerCommand,explorerCommand->rect().center());
-    bool keyboardRibbon=clickTab(ribbon,"devices");ribbon->setFocus(Qt::TabFocusReason);key(ribbon,Qt::Key_Right);settle();
-    keyboardRibbon&=ribbonPage(ribbon,ribbonPages,"analysis");key(ribbon,Qt::Key_Left);settle();
-    keyboardRibbon&=ribbonPage(ribbon,ribbonPages,"devices");
-    check(keyboardRibbon&&idle(w),"actual native Left/Right keys navigate ribbon categories with no hardware or authorization effects");
-    check(clickTab(ribbon,"analysis")&&ribbonPage(ribbon,ribbonPages,"analysis"),"actual Analysis ribbon becomes the active real command page");
-    shot("00-analysis-ribbon-audit");
-    auto *traceCommand=ribbonTraceButton(ribbonPages->currentWidget());
-    bool ribbonTraceTriggered=false;QTimer ribbonSignalContext;
-    if(traceCommand&&traceCommand->isEnabled()&&inside(ribbonPages,traceCommand)){
-        QObject::connect(traceCommand->defaultAction(),&QAction::triggered,&ribbonSignalContext,[&]{ribbonTraceTriggered=true;});
-        click(traceCommand,traceCommand->rect().center());settle(60);
-    }
-    const auto ribbonViews=w.workspaceRegistry().views();
-    const bool createdTrace=ribbonTraceTriggered&&ribbonViews.size()==1&&ribbonViews.first().kind==ViewKind::Trace&&
-        w.workspaceRegistry().devices().isEmpty()&&idle(w)&&canvas->controlIds().size()==1;
-    check(createdTrace,"click actual Analysis ribbon Trace command emits QAction and opens exactly one unbound native control without hardware");
-    if(createdTrace){const auto id=ribbonViews.first().id;check(w.removeWorkspaceView(id)&&!w.workspaceRegistry().view(id)&&canvas->controlIds().isEmpty()&&idle(w),
-        "remove ribbon-created control, retaining clean isolated workspace for the original audit");}
-    else return 1;
-    check(clickTab(ribbon,"home")&&ribbonPage(ribbon,ribbonPages,"home")&&idle(w),"return to the actual Home ribbon and clean workspace");
+          "bottom layout menu accepts keyboard focus; established open/tile/cascade shortcuts preserved");
+    auto *projectDock=w.findChild<QDockWidget*>("projectDock");auto *tree=w.findChild<QTreeWidget*>("projectTree");
+    auto *welcomeDevice=w.findChild<QPushButton*>("welcomeAddDevice");auto *welcomeView=w.findChild<QPushButton*>("welcomeAddView");
+    auto *demo=w.findChild<QPushButton*>("welcomeDemo");
+    auto treeEntry=[&](const QString &id)->QTreeWidgetItem*{
+        if(tree)for(QTreeWidgetItemIterator i(tree);*i;++i)if((*i)->data(0,Qt::UserRole).toString()==id)return *i;
+        return nullptr;
+    };
+    auto clickEntry=[&](const QString &id){
+        if(auto *item=treeEntry(id)){tree->scrollToItem(item);settle();auto r=tree->visualItemRect(item);
+            if(r.isValid()&&tree->viewport()->rect().contains(r.center()))click(tree->viewport(),r.center());}
+    };
+    check(tree&&inside(&w,tree)&&treeEntry("add-device")&&treeEntry("add-view")&&
+          welcomeDevice&&!welcomeDevice->isVisible()&&welcomeView&&!welcomeView->isVisible()&&demo&&inside(&w,demo),
+          "visible tree owns both creation routes; welcome offers a real standalone offline demo without duplicate add buttons");
+    check(useCreationDialog("addWorkspaceDeviceDialog",false,[&]{clickEntry("add-device");})&&w.workspaceRegistry().devices().isEmpty()&&idle(w),
+          "click real tree Add Device and cancel native dialog: zero devices, no opens or TX");
+    check(useCreationDialog("addWorkspaceViewDialog",true,[&]{clickEntry("add-view");}),"click real tree Add Control and confirm default Trace");
+    const auto created=w.workspaceRegistry().views();
+    if(!check(created.size()==1&&created.first().kind==ViewKind::Trace&&created.first().binding.isEmpty()&&canvas->controlIds().size()==1&&idle(w),
+              "tree creation opens exactly one unbound native Trace with no hardware or authorization"))return 1;
+    check(w.removeWorkspaceView(created.first().id)&&canvas->controlIds().isEmpty()&&idle(w),"remove isolated tree-created control");
+    auto sendProjectShortcut=[&](int k,Qt::KeyboardModifiers mod){
+        w.activateWindow();settle(60); // A closed native dialog can return activation asynchronously.
+        QWidget *target=QApplication::focusWidget();if(!target||!w.isAncestorOf(target))target=&w;
+        chord(target,k,mod);
+    };
+    w.activateWindow();layouts->setFocus();sendProjectShortcut(Qt::Key_B,Qt::ControlModifier);
+    check(projectDock&&projectDock->isHidden()&&inside(&w,welcomeDevice)&&inside(&w,welcomeView)&&inside(&w,demo),"Ctrl+B closes resource tree and exposes fallback creation and offline demo in the empty canvas");
+    shot("00-collapsed-tree-audit");
+    check(useCreationDialog("addWorkspaceDeviceDialog",false,[&]{sendProjectShortcut(Qt::Key_D,Qt::ControlModifier|Qt::ShiftModifier);})&&idle(w),
+          "actual Ctrl+Shift+D opens device dialog while tree is hidden without opening hardware");
+    check(useCreationDialog("addWorkspaceViewDialog",false,[&]{sendProjectShortcut(Qt::Key_W,Qt::ControlModifier|Qt::ShiftModifier);})&&idle(w),
+          "actual Ctrl+Shift+W opens view dialog while tree is hidden without creating controls on cancel");
+    sendProjectShortcut(Qt::Key_B,Qt::ControlModifier);
+    check(tree&&tree->isVisible()&&welcomeView&&!welcomeView->isVisible()&&welcomeDevice&&!welcomeDevice->isVisible()&&idle(w),
+          "Ctrl+B restores the tree, removing both fallback buttons once it is visible");
     shot("01-clean-toolbar-audit");
     QString why,can,uart;
     const QString longCan=QStringLiteral("通用离线台架设备 长名称测试 独立控制器及诊断通道");
@@ -272,7 +281,7 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     const QStringList titles{title,QStringLiteral("CAN CLI"),QStringLiteral("CAN Log"),QStringLiteral("UART")};
     bool added=true;for(int i=0;i<controls.size();++i)added&=w.addWorkspaceView(controls[i].first,controls[i].second,titles[i],nullptr,&why);
     if(!check(added&&canvas->controlIds().size()==4,"create four independent native controls"))return 1;
-    check(w.size()==expected&&actionButton(w,bar,"workspaceFocusAction")&&actionButton(w,bar,"workspaceFocusAction")->isEnabled(),"adding controls preserves requested viewport and enables focus action");
+    check(w.size()==expected&&w.findChild<QToolButton*>("workspaceDesktopFocus")&&w.findChild<QToolButton*>("workspaceDesktopFocus")->isEnabled(),"adding controls preserves requested viewport and enables focus action");
     w.showWorkspaceView("trace");settle(30);auto *traceSource=source(w,"trace");
     check(traceSource&&selectPopup(traceSource,can+"/can0")&&binding(w,"trace")==can+"/can0", "actual source popup click selects a CAN channel");
     if(traceSource){traceSource->setFocus();key(traceSource,Qt::Key_Down);}
@@ -293,14 +302,14 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     auto *uartSend=uartPane?uartPane->findChild<QPushButton*>("workspaceUartSend"):nullptr;
     check(safeStatus&&cliSend&&!cliSend->isEnabled()&&(!uartSend||!uartSend->isEnabled())&&idle(w),"all offline source chips keep full read-only or TX-locked semantics and actual send buttons disabled");
     const auto tile=w.findChild<QAction*>("workspaceTileAction"),cascade=w.findChild<QAction*>("workspaceCascadeAction");
-    auto *focusButton=actionButton(w,bar,"workspaceFocusAction");auto *traceWin=canvas->window("trace");
+    auto *focusButton=w.findChild<QToolButton*>("workspaceDesktopFocus");auto *traceWin=canvas->window("trace");
     if(focusButton&&traceWin){canvas->activateControl("trace");click(focusButton,focusButton->rect().center());settle(40);}
-    check(traceWin&&traceWin->isMaximized(),"actual toolbar focus button maximizes the selected internal control");
+    check(traceWin&&traceWin->isMaximized(),"actual desktop focus button maximizes the selected internal control");
     if(focusButton&&traceWin){click(focusButton,focusButton->rect().center());settle(40);}
-    check(traceWin&&!traceWin->isMaximized(),"same actual toolbar focus button restores the native control");
-    check(tile&&cascade&&pickLayoutAction(layouts,tile),"click actual toolbar layout popup and choose tile");
+    check(traceWin&&!traceWin->isMaximized(),"same actual desktop focus button restores the native control");
+    check(tile&&cascade&&pickLayoutAction(layouts,tile),"click actual desktop layout popup and choose tile");
     QSet<QPoint> positions;for(const auto &v:controls)if(auto win=canvas->window(v.second))positions.insert(win->pos());check(positions.size()==4,"tile command separates all four independent controls");
-    check(pickLayoutAction(layouts,cascade),"click actual toolbar layout popup and choose cascade");settle();shot("02-native-cascade-audit");
+    check(pickLayoutAction(layouts,cascade),"click actual desktop layout popup and choose cascade");settle();shot("02-native-cascade-audit");
     // Intentionally compact viewport: the source/status header must remain
     // pinned and wholly inside the subwindow while its actual terminal body scrolls.
     auto *logWin=canvas->window("logDock");auto *logPane=w.findChild<SourcePane*>("workspacePane_logDock");
@@ -385,9 +394,11 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
           canvas->presentation().value("windows").toObject()==beforeSaveDesktop&&idle(w),
           "actual bottom Save button opens native dialog, typed name/OK creates distinct desktop tab, and does not change current geometry or authorization");
     check(clickTab(desktop,"Audit offline layout")&&canvas->controlVisible("logDock")&&idle(w),"original named desktop still restores independently after saving a second layout");
-    check(clickTab(ribbon,"analysis")&&ribbonPage(ribbon,ribbonPages,"analysis")&&desktop->tabData(desktop->currentIndex()).toString()=="Audit offline layout"&&idle(w),
-          "ribbon navigation and named desktop selection remain independent");
-    shot("06-ribbon-named-desktop-audit");
+    sendProjectShortcut(Qt::Key_B,Qt::ControlModifier);
+    check(projectDock&&projectDock->isHidden()&&desktop->tabData(desktop->currentIndex()).toString()=="Audit offline layout"&&idle(w),
+          "hiding navigation preserves the selected named desktop and safety state");
+    sendProjectShortcut(Qt::Key_B,Qt::ControlModifier);
+    shot("06-named-desktop-audit");
     if(!screens.isEmpty()){
         // User-facing populated screenshot must be actual data from an
         // explicitly opened, separately created synthetic history file. The

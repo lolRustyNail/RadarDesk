@@ -80,6 +80,22 @@ int main(int argc, char **argv) {
           contained(welcome.findChild<QPushButton *>("welcomeDemo"),&welcome), "welcome actions remain visible in 1090x610 layout");
     check(welcome.findChild<QPushButton *>("welcomeAddDevice")->text()==QStringLiteral("添加设备") &&
           welcome.findChild<QPushButton *>("welcomeAddView")->text()==QStringLiteral("添加控件"), "explicit welcome action captions");
+    welcome.setResourceTreeVisible(true);settle();
+    check(!welcome.findChild<QPushButton*>("welcomeAddDevice")->isVisible() &&
+          !welcome.findChild<QPushButton*>("welcomeAddView")->isVisible() &&
+          !welcome.findChild<QLabel*>("welcomeAddDeviceHint")->isVisible() &&
+          contained(welcome.findChild<QPushButton*>("welcomeDemo"),&welcome),
+          "visible resource tree replaces duplicate welcome creation buttons and hints");
+    welcome.setResourceTreeVisible(false);settle();
+    check(contained(welcome.findChild<QPushButton*>("welcomeAddView"),&welcome) &&
+          welcome.findChild<QLabel*>("welcomeInstructionsText")->text().contains("Ctrl+B"),
+          "collapsed tree enables keyboard-discoverable welcome fallback");
+    check(workbenchTxSummary(false,false,true)==QStringLiteral("锁定") &&
+          workbenchTxSummary(false,true,false)==QStringLiteral("UART 已授权") &&
+          workbenchTxSummary(true,false,true)==QStringLiteral("CAN 已授权") &&
+          workbenchTxSummary(true,true,true)==QStringLiteral("CAN 已授权 / UART 已授权") &&
+          workbenchTxSummary(true,false,false)==QStringLiteral("仿真已许可"),
+          "global status never says locked when either independent TX gate is armed");
     welcome.hide();
 
     auto *editor = new QLineEdit;

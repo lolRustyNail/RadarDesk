@@ -180,8 +180,7 @@ void MainWindow::ensureActivityRail() {
     if(deviceFirst_&&classicRailAction_){QSignalBlocker block(classicRailAction_);classicRailAction_->setChecked(classicRailVisible_);}
     if(deviceFirst_){
         // Restore old QMainWindow project states without accidentally hiding
-        // the new common safety strip or the new functional category strip.
-        if(auto *ribbon=findChild<QToolBar*>("workspaceRibbonToolbar"))ribbon->show();
+        // global safety controls.
         if(auto *common=findChild<QToolBar*>("mainToolbar")) common->show();
     }
     syncActivityRail();
@@ -223,7 +222,7 @@ void MainWindow::syncActivityRail() {
 void MainWindow::toggleExplorer() {
     if (!projectDock_)
         return;
-    if (projectDock_->isVisible() && explorerSelected_) {
+    if (projectDock_->isVisible() && (deviceFirst_ || explorerSelected_)) {
         projectDock_->hide();
         explorerSelected_ = false;
     } else {

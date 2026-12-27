@@ -82,6 +82,18 @@ WorkspaceDesktopStrip::WorkspaceDesktopStrip(QWidget *parent) : QWidget(parent) 
     setLayouts({}, {});
 }
 
+QToolButton *WorkspaceDesktopStrip::addCommand(const QString &objectName, QAction *action) {
+    auto *button = new QToolButton(this);
+    button->setObjectName(objectName);
+    theme::setRole(button, "tool");
+    button->setFocusPolicy(Qt::StrongFocus);
+    button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    button->setIconSize(QSize(15, 15));
+    if (action) button->setDefaultAction(action);
+    static_cast<QHBoxLayout *>(layout())->addWidget(button, 0, Qt::AlignVCenter);
+    return button;
+}
+
 void WorkspaceDesktopStrip::setLayouts(const QStringList &names, const QString &currentName) {
     QStringList ordered;
     QSet<QString> seen;

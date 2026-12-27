@@ -193,7 +193,8 @@ QToolButton[rdRole="desktopTab"]:checked,QPushButton[rdRole="desktopTab"]:checke
 QToolButton[rdRole="ribbonTab"]:focus,QPushButton[rdRole="ribbonTab"]:focus,QToolButton[rdRole="desktopTab"]:focus,QPushButton[rdRole="desktopTab"]:focus { border-color:@focus@; }
 QToolButton[rdRole="ribbonTab"]:disabled,QPushButton[rdRole="ribbonTab"]:disabled,QToolButton[rdRole="desktopTab"]:disabled,QPushButton[rdRole="desktopTab"]:disabled { color:@disabledText@; background:@disabledFill@; border-color:@disabledLine@; }
 QToolBar#mainToolbar,QWidget#mainToolbar { background:@chrome@; border:0; border-bottom:1px solid @line@; padding:1px 3px; spacing:2px; }
-QToolBar#mainToolbar QToolButton { padding:3px 5px; }
+QToolBar#mainToolbar QToolButton { padding:4px 7px; }
+QToolButton#workspaceTxState:disabled { color:@secondary@; background:@surface@; border:1px solid @line@; }
 /* Workspace activity rail and custom toolbar containers. */
 QWidget[rdRole="rail"] { background:@chromeStrong@; border:0; border-right:1px solid @line@; }
 QWidget[rdRole="topbar"],QWidget[rdRole="toolbar"] { background:@chrome@; border:0; border-bottom:1px solid @line@; }

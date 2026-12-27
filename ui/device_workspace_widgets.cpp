@@ -59,6 +59,7 @@ QPushButton *welcomeCommand(QGridLayout *layout, QWidget *parent, int row,
     button->setIconSize(QSize(16, 16));
     button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     auto *hint = plainLabel(description, parent, "muted", true);
+    hint->setObjectName(objectName+"Hint");
     layout->addWidget(button, row, 0, Qt::AlignVCenter);
     layout->addWidget(hint, row, 1, Qt::AlignVCenter);
     return button;
@@ -257,6 +258,12 @@ class CompactStatus final : public QLabel {
 };
 } // namespace
 
+QString workbenchTxSummary(bool canArmed, bool uartArmed, bool physicalCan) {
+    if (!canArmed) return uartArmed ? QStringLiteral("UART 已授权") : QStringLiteral("锁定");
+    const auto can = physicalCan ? QStringLiteral("CAN 已授权") : QStringLiteral("仿真已许可");
+    return uartArmed ? can + QStringLiteral(" / UART 已授权") : can;
+}
+
 WorkspaceWelcome::WorkspaceWelcome(QWidget *parent) : QWidget(parent) {
     setObjectName("welcomePage");
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -278,14 +285,14 @@ WorkspaceWelcome::WorkspaceWelcome(QWidget *parent) : QWidget(parent) {
     // A conventional engineering setup group: one modest rectangular
     // panel, native command buttons, one explanatory column. The surrounding
     // MDI canvas stays empty until the user adds a device or instrument.
-    auto *panel = new QGroupBox(QStringLiteral("工作区配置"), body);
+    auto *panel = new QGroupBox(QStringLiteral("开始工作"), body);
     panel->setObjectName("welcomeInstructions");
     panel->setMaximumWidth(520);
     panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto *layout = new QVBoxLayout(panel);
     layout->setContentsMargins(10, 10, 10, 8);
     layout->setSpacing(6);
-    auto *title = plainLabel(QStringLiteral("新建调试工作区"), panel, "section", true);
+    auto *title = plainLabel(QStringLiteral("准备调试工作区"), panel, "section", true);
     title->setObjectName("welcomeTitle");
     layout->addWidget(title);
     auto *subtitle = plainLabel(QStringLiteral("添加设备或独立控件。设备配置与连接相互独立，默认不连接、不发送。"),
@@ -328,6 +335,18 @@ WorkspaceWelcome::WorkspaceWelcome(QWidget *parent) : QWidget(parent) {
     root->addWidget(scroll);
     setCounts(0, 0);
     refreshTheme();
+}
+void WorkspaceWelcome::setResourceTreeVisible(bool visible) {
+    // The canvas is an orientation guide, not a second object toolbar.
+    // Only offer creation shortcuts here when the tree itself is closed.
+    for(auto *b:{device_,view_}){
+        b->setVisible(!visible);
+        if(auto *hint=findChild<QLabel*>(b->objectName()+"Hint"))hint->setVisible(!visible);
+    }
+    if(auto *guide=findChild<QLabel*>("welcomeInstructionsText"))
+        guide->setText(visible
+            ? QStringLiteral("从左侧工程树添加设备和控件，再为控件选择通道。只保存配置，不会自动连接或发送。")
+            : QStringLiteral("工程树已收起。可在此添加设备或独立控件，或按 Ctrl+B 重新展开。不会自动连接或发送。"));
 }
 void WorkspaceWelcome::setCounts(int devices, int views) {
     const QString text = QStringLiteral("当前工作区 · %1 个设备 · %2 个控件")

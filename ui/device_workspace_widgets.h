@@ -11,10 +11,13 @@ class QPushButton;
 class QStackedWidget;
 class QScrollArea;
 namespace rd {
+// Independently scoped authorizations; never describe an armed UART as globally locked.
+QString workbenchTxSummary(bool canArmed, bool uartArmed, bool physicalCan);
 class WorkspaceWelcome final : public QWidget {
     Q_OBJECT
   public:
     explicit WorkspaceWelcome(QWidget *parent = nullptr);
+    void setResourceTreeVisible(bool visible);
     void setCounts(int devices, int views);
     void refreshTheme();
   signals:

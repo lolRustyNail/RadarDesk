@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
         const auto m = QRegularExpression("^(\\d+)x(\\d+)$", QRegularExpression::CaseInsensitiveOption)
                            .match(parser.value(windowSize));
         if (m.hasMatch())
-            w.resize(qBound(1080, m.captured(1).toInt(), 3840), qBound(610, m.captured(2).toInt(), 2160));
+            w.resize(qBound(w.minimumWidth(), m.captured(1).toInt(), 3840), qBound(w.minimumHeight(), m.captured(2).toInt(), 2160));
     }
     w.show();
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));

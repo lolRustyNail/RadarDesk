@@ -1,3 +1,17 @@
+# Software verification — RadarDesk v0.9.8-preview
+
+## Workbench navigation and TX visibility
+
+Linux Qt 6.8.2 / GCC 14.2 Release, Qt SerialPort enabled, vendor ZLG SDK disabled. All test data and screenshots are synthetic. No hardware, driver load, real CAN/UART transmission or Windows pixel rendering was tested locally.
+
+**Final local result: 58/58 CTest targets passed (292.25 s, serial).** The 56 baseline targets are retained; 960×640 and 900×520/125% are permanent additional GUI targets. The earlier three-way parallel stress run timed out once in the existing 32-cycle high-DPI free/dock test on this cloud host; no timeout was increased and no iteration was removed. After caching unchanged toolbar density, the final serial run passed that case in 43.57 s (44.20 s at normal density). Native compatibility and real offscreen widget checks are not a physical-bus or on-screen Windows validation.
+
+- Run the shipped executable's device-first window with `--ui-audit --window-size 1366x768 --theme light`. Select `--screenshot-dir <dir>` to also write and explicitly open a local synthetic recording and capture the real widgets.
+- Repeat at 960×640/light and at 1090×610 and 900×520/dark with `QT_SCALE_FACTOR=1.25` and `--font-size 11`. Audit uses the actual tree, modal OK/Cancel, keyboard shortcuts, layout menu, focus buttons, source combos and desktop tabs; toolbar containment is measured in logical coordinates, screenshots in device pixels.
+- The audit checks tree ownership versus collapsed-tree fallback, disabled F5 without any source, genuine mouse hit on global stop (not overflow), explicit lock/stop labels, and preservation of offline state through layout changes. The widget test checks all independent CAN/UART/virtual TX status combinations without arming hardware.
+- With the exact previous executable, generate a normal v5 project offline (3 configured devices, 6 views). In a separate probe linked to the candidate's own window, opening this file via the native Ctrl+O dialog restored those resources and the safety row, not the obsolete category toolbar. No acquisition, replay or authorization was started.
+- Before/after dimensions, actual screenshots, user workflow and source references: [工作台导航](docs/WORKBENCH_V098.md). Existing rendering and hardware limits in prior sections are unchanged.
+
 # Software verification — RadarDesk v0.9.7-preview
 
 ## Final Windows native edge-refinement release

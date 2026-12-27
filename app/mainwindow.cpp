@@ -47,6 +47,8 @@
 #include <QFormLayout>
 #include <QAbstractItemView>
 #include <QScrollBar>
+#include <QScreen>
+#include <QStyle>
 #include <QEventLoop>
 #include <QDockWidget>
 #include <QFile>
@@ -438,11 +440,18 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     : QMainWindow(parent), hub_(new EventHub(this)), acceptanceOnly_(acceptanceOnly),
       deviceFirst_(!acceptanceOnly && !demoWorkspace) {
     hub_->setMockAllowed(!deviceFirst_);
-    setWindowTitle(acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v0.9.5")
-                                   : QStringLiteral("RadarDesk · 车载雷达联合调试 · v0.9.5 Preview"));
+    setWindowTitle((acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v%1")
+                                    : QStringLiteral("RadarDesk · 车载雷达联合调试 · v%1 Preview")).arg(qApp->applicationVersion()));
     setObjectName("RadarDeskMainWindow");
-    resize(1720, 1000);
-    setMinimumSize(1080, 610);
+    setMinimumSize(deviceFirst_ ? QSize(900, 520) : QSize(1080, 610));
+    QSize preferred(1720, 1000);
+    if (deviceFirst_ && screen()) {
+        // A normal launch (not just a test with --window-size) must keep
+        // the right-hand stop command and bottom layouts on laptop screens.
+        const auto margins = QSize(16, 16 + style()->pixelMetric(QStyle::PM_TitleBarHeight));
+        preferred = preferred.boundedTo(screen()->availableGeometry().size() - margins);
+    }
+    resize(preferred.expandedTo(minimumSize()));
     setDockNestingEnabled(true);
     setDockOptions(AnimatedDocks | AllowNestedDocks | AllowTabbedDocks | GroupedDragging);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
@@ -1023,7 +1032,7 @@ void MainWindow::buildMenusAndToolbar() {
     theme::setRole(title, "title");
     title->setContentsMargins(13, 0, 16, 0);
     menuBar()->setCornerWidget(title, Qt::TopLeftCorner);
-    auto *version = new QLabel(QStringLiteral("NATIVE PREVIEW  /  0.9.5"), menuBar());
+    auto *version = new QLabel(QStringLiteral("NATIVE PREVIEW  /  %1").arg(qApp->applicationVersion()), menuBar());
     theme::setRole(version, "muted");
     version->setContentsMargins(8, 0, 12, 0);
     menuBar()->setCornerWidget(version, Qt::TopRightCorner);
@@ -1159,7 +1168,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
     help->addAction(QStringLiteral("关于 RadarDesk"), this, [this] {
         QMessageBox::information(
-            this, QStringLiteral("RadarDesk 0.9.5 Product Preview"),
+            this, QStringLiteral("RadarDesk %1 Product Preview").arg(qApp->applicationVersion()),
             QStringLiteral("C++17 / Qt Widgets  原生联合调试工作台\n\nMock CAN；可选经校验 Win64 ZLG 200U "
                            "默认只听；可显式选择隔离台架主动模式并确认单次 TX（真机未验证）。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
                            "字典/趋势、被动规则书签、原始会话和恢复前缀。"
@@ -2290,7 +2299,7 @@ void MainWindow::refreshState() {
 #ifdef RADARDESK_HAVE_SERIALPORT
     active = active || (serialPanel_ && serialPanel_->isOpen());
 #endif
-    const auto measurementText = active ? QStringLiteral("停止采集") : (deviceFirst_ ? QStringLiteral("配置设备") : QStringLiteral("开始 Mock"));
+    const auto measurementText = active ? QStringLiteral("停止采集") : (deviceFirst_ ? QStringLiteral("采集设置") : QStringLiteral("开始 Mock"));
     if (startAction_->text() != measurementText) {
         startAction_->setText(measurementText);
         if (auto *toolbar = findChild<QToolBar *>("mainToolbar"))
@@ -2336,14 +2345,15 @@ void MainWindow::refreshState() {
         }
     }
     startAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
+                             (!deviceFirst_ || active || !registry_.devices().isEmpty()) &&
                              (!realGate || (canDevicePanel_ && canDevicePanel_->isBusy())));
     recordAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
                               (!realGate || realReceiving || hub_->recording()) && (!deviceFirst_ || active || hub_->recording()));
     replayAction_->setEnabled(!acceptanceOnly_ && !realGate);
     recordAction_->setText(hub_->recording() ? QStringLiteral("停止记录") : QStringLiteral("记录"));
     replayAction_->setText(hub_->replayMode() ? QStringLiteral("退出回放") : QStringLiteral("回放"));
-    const auto armText = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实TX已授权") : QStringLiteral("仿真已许可"))
-                                        : QStringLiteral("TX 锁定");
+    const auto armText = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("CAN TX 已授权") : QStringLiteral("仿真已许可"))
+                                        : (deviceFirst_ ? QStringLiteral("CAN TX 锁定") : QStringLiteral("TX 锁定"));
     if (armAction_->text() != armText) {
         armAction_->setText(armText);
         armAction_->setIcon(theme::icon(hub_->txArmed() ? "unlock" : "lock",
@@ -2352,6 +2362,10 @@ void MainWindow::refreshState() {
     armAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
                            ((!realGate && hub_->isMockRunning()) || (realReceiving && hub_->externalCanTxMode())));
 
+    bool uartArmed = false;
+#ifdef RADARDESK_HAVE_SERIALPORT
+    uartArmed = serialPanel_ && serialPanel_->anyTxArmed();
+#endif
     const auto hs = hub_->health();
     healthLabel_->setText(
         QStringLiteral("事件 %1   ·   丢弃 入 %2 / 显 %3 / 录 %4   ·   %5   ·   TX %6")
@@ -2365,7 +2379,7 @@ void MainWindow::refreshState() {
                  : deviceFirst_ && active ? QStringLiteral("真实串口")
                  : hub_->replayMode()    ? QStringLiteral("只读回放")
                                          : QStringLiteral("离线"))
-            .arg(hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实授权") : QStringLiteral("仿真授权")) : QStringLiteral("锁定")));
+            .arg(workbenchTxSummary(hub_->txArmed(), uartArmed, hub_->externalCanTxMode())));
     timeLabel_->setText((selectedUnavailable_ ? QStringLiteral("书签 #%1 未定位  |  %2")
                                               : QStringLiteral("Session · 事件 #%1  |  %2"))
                             .arg(selected_)

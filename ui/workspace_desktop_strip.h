@@ -4,6 +4,7 @@
 #include <QStringList>
 #include <QWidget>
 
+class QAction;
 class QTabBar;
 class QToolButton;
 
@@ -18,6 +19,7 @@ public:
 
     // The names are ordered as supplied by the caller. Empty currentName is
     // the live workspace. An unknown name also selects the live entry.
+    QToolButton *addCommand(const QString &objectName, QAction *action = nullptr);
     void setLayouts(const QStringList &names, const QString &currentName);
 
 signals:

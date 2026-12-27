@@ -1,3 +1,7 @@
+# RadarDesk 0.9.8 Preview · Single-row engineering workbench
+
+Configure devices and create independent controls in the **left project tree**, run acquisition/record/replay from a **single top row**, and manage layouts **below the canvas**. Closing the tree keeps the native menu/keyboard routes available; empty projects offer an offline demo. CAN TX state and the global stop stay labeled even on narrow screens. [使用说明、原生界面对照与快捷键](docs/WORKBENCH_V098.md) · [Verification](TESTING.md).
+
 # RadarDesk 0.9.7 — Refined compact window seams
 
 The previous four-pixel resize target was also painted as a heavy four-pixel frame. Compact windows now use a continuous one-logical-pixel outline, coherent header/body fill, a consistent flat grip mark, and a single accent line for the active window. The complete four-pixel pointer target, geometry, native docking and title recovery remain unchanged. Project compatibility, independent terminals, highlighting, capture and replay are preserved. See [actual Windows pixel comparison and screenshots](docs/COMPACT_EDGE_REFINEMENT_V097.md).

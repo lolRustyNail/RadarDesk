@@ -45,7 +45,6 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
-#include <QTabBar>
 #include <QTextBrowser>
 #include <QTableWidget>
 #include <QTimer>
@@ -185,6 +184,8 @@ void MainWindow::initializeDeviceWorkspace() {
     if (timelineAction_) { QSignalBlocker b(timelineAction_); timelineAction_->setChecked(false); }
     if (auto *t = findChild<QWidget *>("unifiedTimeline")) t->hide();
     if (replayBar_) replayBar_->hide();
+    connect(projectDock_,&QDockWidget::visibilityChanged,welcome_,&WorkspaceWelcome::setResourceTreeVisible);
+    welcome_->setResourceTreeVisible(!projectDock_->isHidden());
     connect(welcome_, &WorkspaceWelcome::addDeviceRequested, this, &MainWindow::chooseWorkspaceDevice);
     connect(welcome_, &WorkspaceWelcome::addViewRequested, this, &MainWindow::chooseWorkspaceView);
     connect(welcome_, &WorkspaceWelcome::demoRequested, this, &MainWindow::launchAcceptanceWindow);
@@ -227,7 +228,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     wordmark->setObjectName("workbenchWordmark");
     theme::setRole(wordmark,"section"); wordmark->setContentsMargins(8,0,12,0);
     menuBar()->setCornerWidget(wordmark,Qt::TopLeftCorner);
-    auto *version = new QLabel(QStringLiteral("ENGINEERING WORKBENCH  /  0.9.7"),menuBar());
+    auto *version = new QLabel(QStringLiteral("ENGINEERING WORKBENCH  /  %1").arg(qApp->applicationVersion()),menuBar());
     theme::setRole(version,"muted"); version->setContentsMargins(8,0,12,0);
     menuBar()->setCornerWidget(version,Qt::TopRightCorner);
     auto *file = menuBar()->addMenu(QStringLiteral("文件"));
@@ -265,41 +266,39 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     addView->setObjectName("workspaceAddView");addView->setShortcut(QKeySequence("Ctrl+Shift+W"));
     theme::decorate(addView,"layout",QStringLiteral("添加独立显示/调试控件 · Ctrl+Shift+W"));
     viewsMenu->addSeparator();
-    QMap<ViewKind,QAction*> viewActions;
     for(const auto &v:views) {
         const auto kind=v.kind;
         auto *a=viewsMenu->addAction(theme::icon(QString::fromLatin1(v.icon)),title(kind),this,[this,kind]{ensureWorkspaceView(kind);});
         a->setToolTip(QString::fromUtf8(v.hint));
         theme::decorate(a,QString::fromLatin1(v.icon),QString::fromUtf8(v.hint));
-        a->setObjectName(kind==ViewKind::Trace?QStringLiteral("workspaceRibbonTraceAction"):QStringLiteral("workspaceViewAction_")+QString::fromLatin1(v.id));
-        viewActions.insert(kind,a);
+        a->setObjectName(QStringLiteral("workspaceViewAction_")+QString::fromLatin1(v.id));
     }
-    viewsMenu->addSeparator();
-    viewsMenu->addAction(projectDock_->toggleViewAction());
-    viewsMenu->addAction(QStringLiteral("显示所有已添加控件"),this,&MainWindow::resetWorkspaceLayout);
-    freeLayoutAction_=viewsMenu->addAction(theme::icon("layout"),QStringLiteral("自由布局"));
+    auto *windowMenu=menuBar()->addMenu(QStringLiteral("视图"));
+    windowMenu->addAction(projectDock_->toggleViewAction());
+    windowMenu->addAction(QStringLiteral("显示所有已添加控件"),this,&MainWindow::resetWorkspaceLayout);
+    freeLayoutAction_=windowMenu->addAction(theme::icon("layout"),QStringLiteral("自由布局"));
     freeLayoutAction_->setCheckable(true);freeLayoutAction_->setChecked(freeWorkspaceMode_);
     freeLayoutAction_->setObjectName("workspaceFreeLayoutAction");freeLayoutAction_->setShortcut(QKeySequence("Ctrl+Shift+L"));
     theme::decorate(freeLayoutAction_,"layout",QStringLiteral("切换自由画布 / 停靠布局 · Ctrl+Shift+L"));
     connect(freeLayoutAction_,&QAction::toggled,this,&MainWindow::setWorkspaceFreeLayout);
-    canvasTileAction_=viewsMenu->addAction(QStringLiteral("自由画布 · 网格平铺"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeTiled();});
+    canvasTileAction_=windowMenu->addAction(QStringLiteral("自由画布 · 网格平铺"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeTiled();});
     canvasTileAction_->setObjectName("workspaceTileAction");
     canvasTileAction_->setShortcut(QKeySequence("Ctrl+Shift+G"));
     theme::decorate(canvasTileAction_,"grid",QStringLiteral("平铺可见控件 · Ctrl+Shift+G；仅调整布局，不改变数据或绑定"));
-    canvasCascadeAction_=viewsMenu->addAction(QStringLiteral("自由画布 · 层叠排列"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeCascaded();});
+    canvasCascadeAction_=windowMenu->addAction(QStringLiteral("自由画布 · 层叠排列"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeCascaded();});
     canvasCascadeAction_->setObjectName("workspaceCascadeAction");
     canvasCascadeAction_->setShortcut(QKeySequence("Ctrl+Shift+J"));
-    workspaceFocusAction_=viewsMenu->addAction(theme::icon("focusframe"),QStringLiteral("最大化 / 恢复当前控件"),this,&MainWindow::toggleWorkspaceFocus);
+    workspaceFocusAction_=windowMenu->addAction(theme::icon("focusframe"),QStringLiteral("最大化 / 恢复当前控件"),this,&MainWindow::toggleWorkspaceFocus);
     workspaceFocusAction_->setObjectName("workspaceFocusAction");workspaceFocusAction_->setShortcut(QKeySequence("Ctrl+Shift+M"));
     theme::decorate(workspaceFocusAction_,"focusframe",QStringLiteral("最大化 / 恢复或聚焦当前控件 · Ctrl+Shift+M"));
 
-    workspaceCompactActiveAction_=viewsMenu->addAction(theme::icon("layout"),QStringLiteral("隐藏当前控件标题栏（紧凑显示）"));
+    workspaceCompactActiveAction_=windowMenu->addAction(theme::icon("layout"),QStringLiteral("隐藏当前控件标题栏（紧凑显示）"));
     workspaceCompactActiveAction_->setObjectName("workspaceCompactActiveAction");
     workspaceCompactActiveAction_->setCheckable(true);
     workspaceCompactActiveAction_->setShortcut(QKeySequence("Ctrl+Alt+T"));
     workspaceCompactActiveAction_->setShortcutContext(Qt::WindowShortcut);
     theme::decorate(workspaceCompactActiveAction_,"layout",QStringLiteral("独立隐藏 / 恢复当前控件外层标题栏；保留来源和安全状态 · Ctrl+Alt+T"));
-    connect(viewsMenu,&QMenu::aboutToShow,this,&MainWindow::updateWorkspaceCompactAction);
+    connect(windowMenu,&QMenu::aboutToShow,this,&MainWindow::updateWorkspaceCompactAction);
     connect(workspaceCompactActiveAction_,&QAction::triggered,this,[this]{
         const auto id=workspaceCompactTarget();
         if(!id.isEmpty())setWorkspaceControlCompact(id,!workspaceControlCompact(id));
@@ -317,21 +316,18 @@ void MainWindow::buildDeviceMenusAndToolbar() {
             break;
         }
     });
-    auto *preferences=viewsMenu->addAction(QStringLiteral("工作台设置…"),this,&MainWindow::showPreferences);
-    auto *explorer=viewsMenu->addAction(QStringLiteral("项目导航"),this,&MainWindow::toggleExplorer);
-    auto *inspect=viewsMenu->addAction(QStringLiteral("检查器"),this,&MainWindow::toggleInspectorSidebar);
-    auto *appearance=viewsMenu->addAction(QStringLiteral("切换浅色 / 深色"),this,[this]{setWorkbenchAppearance(theme::currentAppearance()==theme::Appearance::Dark?theme::Appearance::Light:theme::Appearance::Dark,!qApp->property("radarTestMode").toBool());});
-    classicRailAction_=viewsMenu->addAction(QStringLiteral("显示快捷导航栏"));
+    auto *preferences=windowMenu->addAction(QStringLiteral("工作台设置…"),this,&MainWindow::showPreferences);
+    auto *inspect=windowMenu->addAction(QStringLiteral("检查器"),this,&MainWindow::toggleInspectorSidebar);
+    auto *appearance=windowMenu->addAction(QStringLiteral("切换浅色 / 深色"),this,[this]{setWorkbenchAppearance(theme::currentAppearance()==theme::Appearance::Dark?theme::Appearance::Light:theme::Appearance::Dark,!qApp->property("radarTestMode").toBool());});
+    classicRailAction_=windowMenu->addAction(QStringLiteral("显示快捷导航栏"));
     classicRailAction_->setCheckable(true);classicRailAction_->setChecked(false);
     connect(classicRailAction_,&QAction::toggled,this,[this](bool shown){classicRailVisible_=shown;ensureActivityRail();});
 
     auto *session=menuBar()->addMenu(QStringLiteral("会话"));
-    session->addAction(QStringLiteral("开始/停止原始记录"),this,&MainWindow::chooseRecord);
-    session->addAction(QStringLiteral("打开/退出离线回放"),this,&MainWindow::chooseReplay);
+    auto *sessionDivider=session->addSeparator();
     auto *recover= session->addAction(QStringLiteral("恢复中断记录…"),this,&MainWindow::chooseRecoverTrace);
     auto *exportCsv=session->addAction(QStringLiteral("导出 CSV…"),this,&MainWindow::exportSession);
     session->addAction(QStringLiteral("故障片段…"),this,&MainWindow::exportFaultWindow)->setShortcut(QKeySequence("Ctrl+Shift+F"));
-    session->addAction(QStringLiteral("添加事件书签"),this,&MainWindow::mark)->setShortcut(Qt::Key_F8);
     session->addAction(QStringLiteral("播放 / 暂停回放"),this,[this]{
         if(!hub_->replayMode())return;
         if(hub_->replayPlaying())hub_->pauseReplay();else hub_->playReplay();
@@ -342,72 +338,33 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     demo->setObjectName("acceptanceLauncher");demo->setShortcut(QKeySequence("Ctrl+Shift+A"));
     help->addAction(QStringLiteral("独立 Mock 示例"),this,&MainWindow::openLegacyDemo);
     help->addAction(QStringLiteral("关于 RadarDesk"),this,[this]{
-        QMessageBox::information(this,QStringLiteral("RadarDesk 0.9.5 Preview"),
+        QMessageBox::information(this,QStringLiteral("RadarDesk %1 Preview").arg(qApp->applicationVersion()),
               QStringLiteral("真实设备 / 独立控件工作台\n\n设备先配置、控件独立绑定。不自动连接、合成数据或授权。"
               "\n可选 ZLG 200U（Win64 SDK）、Qt SerialPort；网口仅项目占位，尚无 Ethernet 接收。"
               "\n物理 CAN 默认只听；真实台架单次发送仍须明确确认。Mock 在独立示例窗口中。"));
     });
-    // Classic engineering command ribbon. The category row changes only
-    // its contextual command page; the common measurement/safety strip is
-    // always present and unchanged. Reuse the same live actions as menus.
-    auto *ribbon=addToolBar(QStringLiteral("命令功能区"));
-    ribbon->setObjectName("workspaceRibbonToolbar");ribbon->setMovable(false);ribbon->setFloatable(false);
-    ribbon->setAllowedAreas(Qt::TopToolBarArea);theme::setRole(ribbon,"ribbon");ribbon->toggleViewAction()->setEnabled(false);
-    auto *ribbonRow=new QWidget(ribbon);theme::setRole(ribbonRow,"ribbon");
-    auto *ribbonLayout=new QHBoxLayout(ribbonRow);ribbonLayout->setContentsMargins(1,0,2,0);ribbonLayout->setSpacing(7);
-    auto *categories=new QTabBar(ribbonRow);categories->setObjectName("workspaceRibbonTabs");
-    theme::setRole(categories,"ribbonTab");categories->setDrawBase(false);categories->setExpanding(false);
-    categories->setUsesScrollButtons(true);categories->setFocusPolicy(Qt::StrongFocus);
-    categories->setAccessibleName(QStringLiteral("功能区分类：主页、设备、分析、窗口、会话"));
-    ribbonLayout->addWidget(categories);
-    auto *commands=new QStackedWidget(ribbonRow);commands->setObjectName("workspaceRibbonCommands");
-    commands->setMinimumWidth(0);commands->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
-    ribbonLayout->addWidget(commands,1);
-    // Icons are original RadarDesk vector artwork; the menu actions remain
-    // the sole business logic and keyboard shortcut owners.
+    // Resource creation belongs to the tree. Native menus and shortcuts remain
+    // available when it is collapsed. Keep global actions in one low row.
     const auto decorateCommand=[](QAction *a,const QString &icon){
         if(a&&a->icon().isNull())theme::decorate(a,icon,a->text());
     };
     decorateCommand(newProject,"new");decorateCommand(openProject,"folder");decorateCommand(saveProjectAction,"save");
     decorateCommand(importDbc,"database");decorateCommand(configureDevice,"settings");decorateCommand(editDevice,"settings");
-    decorateCommand(preferences,"settings");decorateCommand(explorer,"project");decorateCommand(inspect,"inspector");
-    decorateCommand(appearance,"theme");decorateCommand(classicRailAction_,"layout");decorateCommand(recover,"session");decorateCommand(exportCsv,"export");
+    decorateCommand(preferences,"settings");decorateCommand(inspect,"inspector");decorateCommand(appearance,"theme");
+    decorateCommand(classicRailAction_,"layout");decorateCommand(recover,"session");decorateCommand(exportCsv,"export");
     decorateCommand(demo,"check");
-    using Command=QPair<QAction*,QString>;
-    const auto addCategory=[&](const QString &key,const QString &label,const QList<Command> &actions){
-        const int index=categories->addTab(label);categories->setTabData(index,key);
-        auto *page=new QWidget(commands);page->setObjectName("workspaceRibbonPage_"+key);theme::setRole(page,"ribbonGroup");
-        auto *row=new QHBoxLayout(page);row->setContentsMargins(5,0,2,0);row->setSpacing(5);
-        for(const auto &entry:actions){
-            if(!entry.first)continue;
-            auto *button=new QToolButton(page);button->setDefaultAction(entry.first);
-            button->setObjectName("ribbonButton_"+entry.first->objectName());theme::setRole(button,"tool");
-            button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);button->setIconSize(QSize(15,15));
-            button->setText(entry.second);button->setAccessibleName(entry.first->text());button->setFocusPolicy(Qt::StrongFocus);
-            // QAction icon refreshes (e.g. theme changes) must not replace
-            // the concise ribbon label with its full menu sentence.
-            connect(entry.first,&QAction::changed,button,[button,caption=entry.second]{
-                if(button->text()!=caption)button->setText(caption);
-            });
-            if(entry.first->toolTip().isEmpty())button->setToolTip(entry.first->text());
-            row->addWidget(button);
-        }
-        row->addStretch(1);commands->addWidget(page);
-    };
-    addCategory("home",QStringLiteral("主页"),{{newProject,QStringLiteral("新建")},{openProject,QStringLiteral("打开")},{saveProjectAction,QStringLiteral("保存")},{importDbc,QStringLiteral("导入 DBC")},{preferences,QStringLiteral("选项")}});
-    addCategory("devices",QStringLiteral("设备"),{{addDevice,QStringLiteral("添加设备")},{configureDevice,QStringLiteral("配置设备")},{editDevice,QStringLiteral("编辑配置")},{explorer,QStringLiteral("工程树")}});
-    addCategory("analysis",QStringLiteral("分析"),{{viewActions.value(ViewKind::Trace),QStringLiteral("Trace")},{viewActions.value(ViewKind::Console),QStringLiteral("CLI")},{viewActions.value(ViewKind::Log),QStringLiteral("Log")},{viewActions.value(ViewKind::Uart),QStringLiteral("UART")},{viewActions.value(ViewKind::Scope),QStringLiteral("趋势")},{viewActions.value(ViewKind::Dbc),QStringLiteral("DBC")},{viewActions.value(ViewKind::Statistics),QStringLiteral("统计")},{viewActions.value(ViewKind::Tx),QStringLiteral("CAN TX")}});
-    addCategory("windows",QStringLiteral("窗口"),{{explorer,QStringLiteral("工程树")},{inspect,QStringLiteral("检查器")},{appearance,QStringLiteral("主题")},{classicRailAction_,QStringLiteral("快捷栏")},{workspaceCompactActiveAction_,QStringLiteral("紧凑显示")}});
-    addCategory("sessions",QStringLiteral("会话"),{{viewActions.value(ViewKind::Sessions),QStringLiteral("会话记录")},{viewActions.value(ViewKind::Timeline),QStringLiteral("时间轴")},{recover,QStringLiteral("恢复记录")},{exportCsv,QStringLiteral("导出 CSV")},{demo,QStringLiteral("独立演示")}});
-    connect(categories,&QTabBar::currentChanged,commands,&QStackedWidget::setCurrentIndex);
-    categories->setCurrentIndex(0);commands->setCurrentIndex(0);
-    ribbon->addWidget(ribbonRow);addToolBarBreak(Qt::TopToolBarArea);
-    auto *bar=addToolBar(QStringLiteral("工作台控制"));
+    newProject->setObjectName("workspaceNewProject");newProject->setIconText(QStringLiteral("新建"));
+    openProject->setObjectName("workspaceOpenProject");openProject->setIconText(QStringLiteral("打开"));
+    saveProjectAction->setObjectName("workspaceSaveProject");saveProjectAction->setIconText(QStringLiteral("保存"));
+    preferences->setObjectName("workspacePreferences");preferences->setIconText(QStringLiteral("设置"));
+
+    auto *bar=addToolBar(QStringLiteral("工程与测量"));
     bar->setObjectName("mainToolbar");bar->setMovable(false);bar->setFloatable(false);
     bar->setAllowedAreas(Qt::TopToolBarArea);bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    bar->setIconSize(QSize(20,20));theme::setRole(bar,"ribbon");bar->toggleViewAction()->setEnabled(false);
-    bar->addAction(addDevice);bar->addAction(addView);bar->addSeparator();
-    startAction_=bar->addAction(theme::icon("connect",theme::Tone::Success),QStringLiteral("配置设备"),this,[this]{
+    bar->toggleViewAction()->setEnabled(false);
+    for(auto *a:{newProject,openProject,saveProjectAction})bar->addAction(a);
+    bar->addSeparator();
+    startAction_=bar->addAction(theme::icon("connect",theme::Tone::Success),QStringLiteral("采集设置"),this,[this]{
         bool active=canDevicePanel_&&canDevicePanel_->isBusy();
 #ifdef RADARDESK_HAVE_SERIALPORT
         active=active||(serialPanel_&&serialPanel_->isOpen());
@@ -420,8 +377,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
 #endif
             return;
         }
-        if(registry_.devices().isEmpty())chooseWorkspaceDevice();
-        else {
+        if(!registry_.devices().isEmpty()) {
             auto d=registry_.devices().first();
             if(tree_&&tree_->currentItem()){
                 QString key=tree_->currentItem()->data(0,Qt::UserRole).toString();
@@ -436,7 +392,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         }
     });
     startAction_->setObjectName("measurementToggle");startAction_->setShortcut(QKeySequence("F5"));
-    startAction_->setToolTip(QStringLiteral("F5：打开设备配置或停止实际采集；绝不自动连接"));
+    startAction_->setToolTip(QStringLiteral("F5：配置已添加设备的采集；采集中用于停止。不会自动连接"));
     recordAction_=bar->addAction(theme::icon("record",theme::Tone::Danger),QStringLiteral("记录"),this,&MainWindow::chooseRecord);
     recordAction_->setObjectName("recordingToggle");
     replayAction_=bar->addAction(theme::icon("session"),QStringLiteral("回放"),this,&MainWindow::chooseReplay);
@@ -447,7 +403,11 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *mark=bar->addAction(theme::icon("bookmark"),QStringLiteral("书签"),this,&MainWindow::mark);
     mark->setObjectName("workspaceBookmarkAction");
     theme::decorate(mark,"bookmark",QStringLiteral("F8：标记所选原始事件"));
-    bar->addSeparator();
+    mark->setShortcut(Qt::Key_F8);
+    session->insertAction(sessionDivider,recordAction_);session->insertAction(sessionDivider,replayAction_);
+    session->insertAction(sessionDivider,mark);
+    auto *spacer=new QWidget(bar);spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);bar->addWidget(spacer);
+    bar->addAction(preferences);bar->addSeparator();
     armAction_=bar->addAction(theme::icon("lock"),QStringLiteral("TX 锁定"),this,[this]{
         if(hub_->txArmed()){stopTx();return;}
         if(!hub_->replayMode()&&hub_->externalCanTxMode()&&canDevicePanel_){
@@ -455,19 +415,18 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         }
     });
     armAction_->setObjectName("workspaceArmAction");
+    armAction_->setToolTip(QStringLiteral("CAN 发送授权；UART 授权独立。停止 TX 会撤销两者。"));
     auto *stop=bar->addAction(theme::icon("stop",theme::Tone::Danger),QStringLiteral("停止 TX"),this,&MainWindow::stopTx);
     stop->setObjectName("stopAllTx");stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
     theme::decorate(stop,"stop",QStringLiteral("撤销所有 CAN/UART 授权；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
-    bar->addSeparator();
-    bar->addAction(freeLayoutAction_);
-    if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(freeLayoutAction_))){
-        b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);b->setAccessibleName(QStringLiteral("切换自由 / 停靠布局"));
-    }
-    bar->addAction(workspaceFocusAction_);
-    if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(workspaceFocusAction_))){b->setToolButtonStyle(Qt::ToolButtonIconOnly);b->setAccessibleName(QStringLiteral("聚焦 / 恢复控件"));}
-    bar->addAction(canvasTileAction_);
-    auto *layout=new QToolButton(bar);layout->setIcon(theme::icon("layout"));layout->setObjectName("workspaceLayoutMenu");
-    layout->setText(QStringLiteral("布局"));layout->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(armAction_)))b->setObjectName("workspaceTxState");
+    // Layout commands stay with the bottom desktop tabs, never mixed into
+    // the main measurement bar. Keep focus directly reachable for dense traces.
+    auto *focus=desktopStrip_->addCommand("workspaceDesktopFocus",workspaceFocusAction_);
+    focus->setAccessibleName(QStringLiteral("聚焦 / 恢复当前控件"));
+    auto *layout=desktopStrip_->addCommand("workspaceLayoutMenu");
+    layout->setIcon(theme::icon("layout"));
+    layout->setText(freeWorkspaceMode_?QStringLiteral("自由布局"):QStringLiteral("停靠布局"));layout->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     layout->setAccessibleName(QStringLiteral("布局操作：平铺、层叠、保存和恢复"));
     layout->setFocusPolicy(Qt::StrongFocus);
     layout->setPopupMode(QToolButton::InstantPopup);layout->setToolTip(QStringLiteral("布局操作 · 平铺、层叠、保存、恢复"));
@@ -514,19 +473,24 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         bool ok=false;auto n=QInputDialog::getItem(this,QStringLiteral("删除布局"),QStringLiteral("名称"),names,0,false,&ok);
         if(ok){namedLayouts_.remove(n);workspaceName_="device";refreshWorkspaceList();updateTree();}
     });
-    layout->setMenu(menu);bar->addWidget(layout);
-    auto *openLayout=viewsMenu->addAction(QStringLiteral("打开布局命令"),layout,&QToolButton::showMenu);
+    layout->setMenu(menu);
+    auto *openLayout=windowMenu->addAction(QStringLiteral("打开布局命令"),layout,&QToolButton::showMenu);
     openLayout->setObjectName("workspaceOpenLayoutCommands");openLayout->setShortcut(QKeySequence("Ctrl+Shift+Y"));
-    auto *spacer=new QWidget(bar);spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);bar->addWidget(spacer);
     workspaceCombo_=new QComboBox(bar);workspaceCombo_->setObjectName("workspaceTemplates");
     workspaceCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);workspaceCombo_->setMinimumContentsLength(10);
-    deviceWorkspaceComboAction_=bar->addWidget(workspaceCombo_);
+    workspaceCombo_->hide(); // Backing model for legacy project/layout adapters, not a second selector.
     connect(workspaceCombo_,qOverload<int>(&QComboBox::activated),this,[this](int){setWorkspace(workspaceCombo_->currentData().toString());});
     refreshWorkspaceList();
-    for(auto *a:{mark,replayAction_})if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(a)))
-        b->setAccessibleName(a->text());
+    for(auto *a:bar->actions()){
+        if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(a))){
+            b->setAccessibleName(a->text());b->setFocusPolicy(Qt::StrongFocus);
+            connect(a,&QAction::changed,b,[a,b]{
+                if(b->accessibleName()!=a->text())b->setAccessibleName(a->text());
+            });
+        }
+    }
     if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(stop)))theme::setRole(b,"danger");
-    connect(startAction_,&QAction::changed,this,&MainWindow::updateDeviceToolbarDensity);
+    bar->setProperty("workspaceToolbarCompact",QVariant()); // All actions have now been installed.
     updateDeviceToolbarDensity();
 }
 void MainWindow::chooseWorkspaceDevice() {
@@ -1192,54 +1156,23 @@ void MainWindow::sendWorkspaceUart(const QString &id) {
 void MainWindow::updateDeviceToolbarDensity() {
     if(!deviceFirst_)return;
     auto *bar=findChild<QToolBar*>("mainToolbar");if(!bar)return;
-    // Logical width AND chosen font determine the amount of toolbar text.
-    // The layout menu stays adjacent to the free/dock switch in both regimes.
-    // Small screens can restore saved layouts from this menu even if the
-    // redundant name combobox is intentionally hidden.
-    const int pt=qMax(9,qApp->font().pointSize());
-    const bool compact=width()*9 < 1240*pt;
-    const auto set=[&](const QString &key,const QString &caption,bool iconOnly){
-        auto *a=findChild<QAction*>(key);if(!a)return;
-        auto *button=qobject_cast<QToolButton*>(bar->widgetForAction(a));if(!button)return;
-        const auto style=iconOnly?Qt::ToolButtonIconOnly:(compact?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);
-        if(button->toolButtonStyle()!=style)button->setToolButtonStyle(style);
-        const auto text=caption.isEmpty()?a->text():caption;
-        if(button->text()!=text)button->setText(text);
-        button->setAccessibleName(a->text());
-        if(a->toolTip().isEmpty())button->setToolTip(a->text());
-    };
-    bar->setIconSize(compact?QSize(16,16):QSize(21,21));
-    set("workspaceAddDevice",compact?QStringLiteral("加设备"):QStringLiteral("添加设备"),false);
-    set("workspaceAddView",compact?QStringLiteral("加控件"):QStringLiteral("添加控件"),false);
-    const QString configCaption=compact&&startAction_?(startAction_->text().contains(QStringLiteral("停止"))?QStringLiteral("停止采集"):QStringLiteral("配置")):QString();
-    set("measurementToggle",configCaption,false);
-    set("recordingToggle",QString(),compact);set("workspaceReplayAction",QString(),compact);
-    set("workspaceBookmarkAction",QString(),compact);set("workspaceArmAction",QString(),false);
-    set("stopAllTx",QString(),false);set("workspaceFreeLayoutAction",QString(),false);
-    set("workspaceFocusAction",QStringLiteral("聚焦"),compact);set("workspaceTileAction",QStringLiteral("平铺"),compact);
-    if(auto *layout=findChild<QToolButton*>("workspaceLayoutMenu"))
-        layout->setToolButtonStyle(compact?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonTextUnderIcon);
-    // Named workspaces have a real bottom desktop strip, so the old
-    // duplicated selector is no longer another visible toolbar control.
-    // Keep its internal model for old layout code and the direct menu.
-    if(deviceWorkspaceComboAction_&&deviceWorkspaceComboAction_->isVisible())deviceWorkspaceComboAction_->setVisible(false);
-    bar->setProperty("workspaceToolbarCompact",compact);
-    if(auto *commands=findChild<QStackedWidget*>("workspaceRibbonCommands")) {
-        auto *analysis=commands->findChild<QWidget*>("workspaceRibbonPage_analysis");
-        auto *categories=findChild<QTabBar*>("workspaceRibbonTabs");
-        if(analysis&&categories){
-            // The dedicated category row may have enough width even when
-            // the common safety toolbar needs compact mode. Prefer readable
-            // icon + caption, sacrifice captions only when real metrics demand.
-            const auto buttons=analysis->findChildren<QToolButton*>();
-            int desired=16+5*buttons.size();
-            for(auto *b:buttons)desired+=b->sizeHint().width()+
-                (b->toolButtonStyle()==Qt::ToolButtonIconOnly?b->fontMetrics().horizontalAdvance(b->text())+8:0);
-            const bool captionsFit=desired<=width()-categories->sizeHint().width()-42;
-            const auto style=captionsFit?Qt::ToolButtonTextBesideIcon:Qt::ToolButtonIconOnly;
-            for(auto *b:buttons)if(b->toolButtonStyle()!=style)b->setToolButtonStyle(style);
-        }
+    // Scale with logical width and the selected font. TX state and the stop
+    // command always retain their written labels, including on narrow screens.
+    const bool compact=width()*9 < 1020*qMax(9,qApp->font().pointSize());
+    const auto cached=bar->property("workspaceToolbarCompact");
+    if(cached.isValid()&&cached.toBool()==compact)return;
+    // Reparenting/focusing controls can update canvas actions many times.
+    // Density is a width/font decision; avoid reapplying styles or emitting
+    // accessibility-name events when neither the regime nor a label changed.
+    bar->setIconSize(QSize(16,16));
+    for(auto *a:bar->actions()){
+        auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(a));
+        if(!b||a->isSeparator())continue;
+        const auto id=a->objectName();
+        const bool keepText=a==armAction_||id=="stopAllTx"||a==startAction_||a==recordAction_||a==replayAction_;
+        b->setToolButtonStyle((compact&&!keepText)||id=="workspacePreferences"?Qt::ToolButtonIconOnly:Qt::ToolButtonTextBesideIcon);
     }
+    bar->setProperty("workspaceToolbarCompact",compact);
 }
 bool MainWindow::workspaceKindVisible(ViewKind kind) const {
     for(const auto &p:registry_.views())if(p.kind==kind&&workspaceViewVisible(p.id,true))return true;
@@ -1250,6 +1183,7 @@ void MainWindow::updateCanvasActions() {
     QSignalBlocker b(freeLayoutAction_);
     freeLayoutAction_->setChecked(freeWorkspaceMode_);
     freeLayoutAction_->setText(freeWorkspaceMode_?QStringLiteral("自由布局"):QStringLiteral("停靠布局"));
+    if(auto *menu=findChild<QToolButton*>("workspaceLayoutMenu"))menu->setText(freeLayoutAction_->text());
     freeLayoutAction_->setToolTip(freeWorkspaceMode_?QStringLiteral("自由画布：拖动每个控件标题栏和边缘，独立调整位置和尺寸；点击切换停靠布局（Ctrl+Shift+L）"):
         QStringLiteral("停靠布局：分栏、页签及外部浮窗；点击切换自由画布（Ctrl+Shift+L）"));
     bool visible=false;if(freeCanvas_)for(const auto &id:freeCanvas_->controlIds())visible|=freeCanvas_->controlVisible(id);
