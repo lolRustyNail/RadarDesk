@@ -1,7 +1,7 @@
 # RadarDesk 0.10.5-preview — Exact native terminal wrap caching
 
 - Cache only the original conservative bold wrapping height for unchanged complete displayed text, with the actual font/device DPI, width, direction/alignment, style and font context. Always retain Qt's fresh base size hint; no fixed row height, skipped source events, disabled following, or changes to stored data, filters, selections, assembly and TX gates.
-- The independent native software experiment preserved strict capture/display/record/replay counts across four runs and improved GUI timer scheduling. Two additional native exact-geometry/three-Terminal rolling tests cover normal and 125% fractional DPI. [Details and limitations](docs/TERMINAL_WRAP_CACHE.md). Integrated local and Hosted Windows/Linux verification remain required before promotion.
+- The independent native software experiment preserved strict capture/display/record/replay counts across four runs and improved GUI timer scheduling. Two additional native exact-geometry/three-Terminal rolling tests cover normal and 125% fractional DPI. [Details and limitations](docs/TERMINAL_WRAP_CACHE.md). The fresh uninstrumented integrated Linux Release build passed 87/87 (406.07 s); both actual native highlight audits passed 22/22 with screenshots, and a strict 120-second-requested normal-follow mixed synthetic workload preserved all 287,309 accepted/displayed/recorded/strict replay events (0/0/0 ingress/display/record loss). Hosted Windows/Linux verification remains required before promotion. [Exact release evidence](TESTING.md).
 
 # RadarDesk 0.10.4-preview — Recoverable DBC configuration and atomic device preflight
 
