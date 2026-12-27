@@ -134,9 +134,17 @@ int ReplayTransportStrip::textWidth(const QString &text) const {
     return QFontMetrics(time_->font()).horizontalAdvance(text) + 6;
 }
 int ReplayTransportStrip::badgeWidth(bool compact) const {
-    // Account for the styled padding and bold pill font even when the other
-    // text presentation is not currently installed.
-    return badge_->fontMetrics().horizontalAdvance(badgeText(compact)) + 12;
+    // The polished QLabel's native size hint includes style padding, frame
+    // and its default text indent. A hand-estimated +12 underestimated the
+    // actual native grid by 6px or 8px on Qt 6.4/6.8, letting the slider/time
+    // or time/speed rectangles overlap at the compact boundary even though
+    // every individual control remained inside the transport.
+    // Measure the actual chrome independently of the text currently shown,
+    // then apply the same native chrome to the requested presentation.
+    badge_->ensurePolished();
+    const auto metrics = badge_->fontMetrics();
+    const int chrome = qMax(0, preferredWidth(badge_) - metrics.horizontalAdvance(badge_->text()));
+    return metrics.horizontalAdvance(badgeText(compact)) + chrome;
 }
 int ReplayTransportStrip::playWidth() const {
     // Play and pause have equal character counts, but translated font

@@ -14,6 +14,7 @@
 #include <QStyleOptionSlider>
 #include <QTimer>
 #include <QToolButton>
+#include <QGridLayout>
 #include <cstdlib>
 #include <limits>
 
@@ -84,7 +85,83 @@ static bool selectMenu(QToolButton *button, QAction *action, bool keyboard) {
     return visibleHit && activated && !menu->isVisible();
 }
 static bool paintedLabel(QLabel *label) {
-    return label && label->fontMetrics().horizontalAdvance(label->text()) <= label->width();
+    return label && label->fontMetrics().horizontalAdvance(label->text()) <= label->contentsRect().width();
+}
+// Check actual native rectangles, not merely the chosen density enum or
+// each individual rectangle's containment. When Qt's native grid minimum
+// exceeds a host by a few pixels, neighbors may overlap while both are
+// still inside the strip. Use visible text content rectangles as well.
+static bool completeBoundary(ReplayTransportStrip &strip) {
+    const auto density=strip.property("replayTransportDensity").toString();
+    const bool wide=density=="wide",stacked=density=="stacked";
+    if(!wide&&!stacked&&density!="compact")return false;
+    auto *badge=strip.findChild<QLabel*>("replayReadOnly");
+    auto *time=strip.findChild<QLabel*>("replayTime");auto *more=strip.findChild<QToolButton*>("replayMore");
+    QList<QWidget*> items{badge,strip.playPause(),strip.positionSlider(),time,strip.speedBox()};
+    if(wide)items.append({strip.previousMarker(),strip.nextMarker(),strip.exportButton()});else items.append(more);
+    bool complete=true;
+    for(auto *item:items)complete&=inside(strip,item);
+    for(qsizetype i=0;i<items.size();++i)for(qsizetype j=i+1;j<items.size();++j)
+        if(items[i]->geometry().intersects(items[j]->geometry())){
+            qWarning()<<"native density boundary overlap"<<strip.size()<<density<<items[i]->objectName()<<items[i]->geometry()
+                      <<items[j]->objectName()<<items[j]->geometry();
+            complete=false;
+        }
+    const auto sameRow=[](QWidget *a,QWidget *b){return a->geometry().top()<b->geometry().bottom()&&b->geometry().top()<a->geometry().bottom();};
+    const bool upper=sameRow(badge,strip.playPause())&&sameRow(badge,strip.positionSlider());
+    const bool lower=sameRow(time,strip.speedBox())&&(wide||sameRow(time,more));
+    const bool arrangement=stacked ? strip.positionSlider()->geometry().bottom()<time->geometry().top()&&upper&&lower
+                                   : sameRow(strip.positionSlider(),time)&&upper&&lower;
+    return complete&&arrangement&&strip.positionSlider()->width()>=90&&paintedLabel(badge)&&paintedLabel(time)&&
+        badge->text()==(wide?QStringLiteral("REPLAY · 只读"):QStringLiteral("只读"))&&
+        (wide?more->isHidden():strip.previousMarker()->isHidden()&&strip.nextMarker()->isHidden()&&strip.exportButton()->isHidden());
+}
+static void checkNativeBoundaries(ReplayTransportStrip &strip,const QString &fullTime,QApplication &app,const QFont &font) {
+    auto *badge=strip.findChild<QLabel*>("replayReadOnly");auto *time=strip.findChild<QLabel*>("replayTime");
+    auto *more=strip.findChild<QToolButton*>("replayMore");auto *grid=qobject_cast<QGridLayout*>(strip.layout());
+    auto *info=strip.findChild<QAction*>("replayExactTimeInfo");
+    const auto preferred=[](QWidget *w){return qMax(w->sizeHint().width(),w->minimumSizeHint().width());};
+    const auto sliderValue=strip.positionSlider()->value();const auto speedValue=strip.speedBox()->currentData();
+    const auto originalSlider=strip.positionSlider();
+    for(const auto appearance:{theme::Appearance::Dark,theme::Appearance::Light}) {
+        theme::setAppearance(app,appearance);app.setFont(font);
+        strip.resize(456,80);settle();
+        check(strip.property("replayTransportDensity")=="compact","native boundary fixture gets actual compact label and measured styled hints");
+        const auto margins=grid->contentsMargins();
+        const int minTime=qMax(64,time->fontMetrics().horizontalAdvance(QStringLiteral("0.000 s"))+6);
+        // Independent native measurement of the compact row minimum. In
+        // particular badge sizeHint includes stylesheet padding + Qt indent.
+        // Sweep both sides of it with actual layouts so earlier +12 estimate
+        // and the later time-column allocation defect cannot regress.
+        const int compactMin=margins.left()+margins.right()+5*grid->horizontalSpacing()+preferred(badge)+
+            preferred(strip.playPause())+strip.positionSlider()->minimumWidth()+minTime+preferred(strip.speedBox())+preferred(more);
+        strip.resize(857,80);settle();
+        check(strip.property("replayTransportDensity")=="wide","native boundary fixture measures actual wide row");
+        const int wideMin=grid->minimumSize().width();
+        const int timeHeadroom=qMax(0,time->width()-minTime);
+        qInfo()<<"native measured density thresholds compact/wide"<<compactMin<<wideMin<<"time headroom"<<timeHeadroom<<"Qt"<<qVersion()<<"font"<<font.family();
+        bool all=true,sawStacked=false,sawCompact=false,sawWide=false;
+        auto examine=[&](int width){
+            strip.resize(width,96);settle();
+            // Match the control's actual natural height instead of relying on
+            // a generously tall test container to hide row placement defects.
+            strip.resize(width,strip.sizeHint().height());settle();
+            const auto mode=strip.property("replayTransportDensity").toString();
+            sawStacked|=mode=="stacked";sawCompact|=mode=="compact";sawWide|=mode=="wide";
+            const bool fit=strip.width()==width&&completeBoundary(strip)&&strip.positionSlider()==originalSlider&&
+                strip.positionSlider()->value()==sliderValue&&strip.speedBox()->currentData()==speedValue&&
+                time->toolTip()==fullTime&&time->accessibleName()==fullTime&&info->text()==fullTime;
+            if(!fit)qWarning()<<"native density boundary width failure"<<width<<strip.size()<<mode;
+            all&=fit;
+        };
+        const int lower=qMax(strip.minimumSizeHint().width()+8,compactMin-12),upper=qMin(wideMin-5,compactMin+timeHeadroom+12);
+        for(int width=lower;width<=upper;++width)examine(width);
+        for(int width=upper;width>=lower;--width)examine(width);
+        for(int width=wideMin-10;width<=wideMin+10;++width)examine(width);
+        for(int width=wideMin+10;width>=wideMin-10;--width)examine(width);
+        check(all&&sawStacked&&sawCompact&&sawWide,"native style-measured boundary sweeps in both directions preserve every complete non-overlapping control, time, slider and speed");
+    }
+    strip.resize(456,64);settle();
 }
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
@@ -226,6 +303,12 @@ int main(int argc, char **argv) {
     check(strip.property("replayTransportDensity") == "compact" && inside(strip, more) &&
               slider->value() == priorState && speed->currentData().toDouble() == 2.0,
           "theme and density changes retain slider and speed state");
+    const int beforeBoundarySlider=sliderChanges,beforeBoundarySpeed=speedChanges;
+    const int beforeBoundaryPrevious=previous,beforeBoundaryNext=following,beforeBoundaryExports=exports;
+    checkNativeBoundaries(strip,time->toolTip(),app,font);
+    check(sliderChanges==beforeBoundarySlider&&speedChanges==beforeBoundarySpeed&&previous==beforeBoundaryPrevious&&
+              following==beforeBoundaryNext&&exports==beforeBoundaryExports,
+          "native boundary sweep does not seek, select speed or trigger any replay command");
     strip.setReplayActive(false);
     check(!more->isEnabled() && !prior->isEnabled() && !next->isEnabled() && !exportCsv->isEnabled(),
           "leaving replay invalidates every menu command");
