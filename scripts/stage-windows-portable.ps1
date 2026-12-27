@@ -52,9 +52,18 @@ foreach ($name in $crtFiles) {
     $file = Resolve-LocalPath (Join-Path $crtDir $name) $false
     Assert-X64Pe $file
     $signature = Get-AuthenticodeSignature -LiteralPath $file
+    $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '<none>' }
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+    $digest = Get-PortableHash $file
+    # Public certificate and file metadata only. A failed Authenticode policy
+    # remains a hard failure, with enough evidence to distinguish publisher
+    # naming from actual signature/trust problems on the hosted runner.
+    Write-Host "CRT candidate: $name redist=$crtVersion version=$($info.FileVersion) SHA256=$digest type=$($signature.SignatureType) status=$($signature.Status) signer=$subject"
     if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
-        !$signature.SignerCertificate -or $signature.SignerCertificate.Subject -notmatch '(?i)(^|,\s*)CN=Microsoft Corporation(,|$)') {
-        throw "CRT redistributable must have a valid Microsoft signature: $name"
+        !$signature.SignerCertificate -or
+        $subject -notmatch '(?i)(^|,\s*)CN=(Microsoft Corporation|Microsoft Windows)(,|$)' -or
+        $subject -notmatch '(?i)(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw "CRT redistributable must have a valid Microsoft signature: $name (status=$($signature.Status), type=$($signature.SignatureType), signer=$subject)"
     }
 }
 $exe = Resolve-LocalPath (Join-Path $buildDir 'bin/Release/RadarDesk.exe') $false
