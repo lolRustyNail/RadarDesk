@@ -460,15 +460,18 @@ void DbcBrowser::setChannel(const QString &channel) {
     if (channel == "CAN0" || channel == "CAN1")
         channel_->setCurrentText(channel);
 }
-void DbcBrowser::setDatabase(const QString &channel, const DbcDatabase *db, const QString &label) {
+void DbcBrowser::setDatabase(const QString &channel, const DbcDatabase *db, const QString &label,
+                             const QString &problem) {
     if (channel != "CAN0" && channel != "CAN1")
         return;
     const int i = (channel == "CAN1" ? 1 : 0);
     Mapping snapshot;
+    snapshot.label = label;
     if (db) {
         snapshot.db = *db;
-        snapshot.label = label;
         snapshot.mapped = true;
+    } else {
+        snapshot.problem = problem;
     }
     mappings_[i] = std::move(snapshot);
     if (i == currentChannel())
@@ -518,16 +521,32 @@ void DbcBrowser::refreshMessages() {
     refreshProvenance();
     const auto &map = mappings_[currentChannel()];
     const QString label = map.label.isEmpty() ? QStringLiteral("DBC 快照") : map.label;
-    mappingInfo_->setText(map.mapped ? QStringLiteral("%1   ·   %2 报文   ·   %3 警告")
-                                           .arg(label)
-                                           .arg(map.db.messages().size())
-                                           .arg(map.db.warnings().size())
-                                     : QStringLiteral("未映射 DBC"));
-    mappingInfo_->setToolTip(
-        map.mapped ? (label + QStringLiteral("\n") + map.db.warnings().join(QStringLiteral("\n")))
-                   : QStringLiteral("请在项目中导入该通道的 DBC"));
-    theme::setRole(mappingInfo_, map.mapped ? "pill" : "muted");
-    theme::setState(mappingInfo_, !map.mapped                   ? "muted"
+    const bool failed = !map.mapped && !map.problem.isEmpty();
+    if (failed) {
+        mappingInfo_->setText(QStringLiteral("映射加载失败") +
+                              (map.label.isEmpty() ? QString() : QStringLiteral(" · ") + map.label));
+        mappingInfo_->setToolTip(QStringLiteral("<qt>") +
+            map.problem.toHtmlEscaped().replace('\n', QStringLiteral("<br/>")) +
+            QStringLiteral("</qt>"));
+        // The complete configured identity and actual failure remain
+        // accessible even if the free window has a narrow viewport.
+        mappingInfo_->setAccessibleName(mappingInfo_->text());
+        mappingInfo_->setAccessibleDescription(map.problem);
+    } else {
+        mappingInfo_->setText(map.mapped ? QStringLiteral("%1   ·   %2 报文   ·   %3 警告")
+                                               .arg(label)
+                                               .arg(map.db.messages().size())
+                                               .arg(map.db.warnings().size())
+                                         : QStringLiteral("未映射 DBC"));
+        mappingInfo_->setToolTip(
+            map.mapped ? (label + QStringLiteral("\n") + map.db.warnings().join(QStringLiteral("\n")))
+                       : QStringLiteral("请在项目中导入该通道的 DBC"));
+        mappingInfo_->setAccessibleName(mappingInfo_->text());
+        mappingInfo_->setAccessibleDescription(mappingInfo_->toolTip());
+    }
+    theme::setRole(mappingInfo_, map.mapped || failed ? "pill" : "muted");
+    theme::setState(mappingInfo_, failed                       ? "warning"
+                                  : !map.mapped                ? "muted"
                                   : map.db.warnings().isEmpty() ? "success"
                                                                 : "warning");
     messages_->selectionModel()->clear();

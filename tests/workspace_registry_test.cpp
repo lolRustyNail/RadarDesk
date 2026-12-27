@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "core/workspace_registry.h"
+#include "core/workspace_device_settings.h"
 
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -32,9 +33,120 @@ void rejectUnchanged(WorkspaceRegistry &registry, const QJsonObject &bad, const 
     QString error;
     check(!registry.fromJson(bad, &error) && !error.isEmpty() && registry.toJson() == before, description);
 }
+QJsonObject canFormat(int a0, int d0, int a1, int d1) {
+    return QJsonObject{{"schema",1},{"channels",QJsonArray{
+        QJsonObject{{"index",0},{"enabled",false},{"arbitrationBps",a0},{"dataBps",d0},{"nonIso",true}},
+        QJsonObject{{"index",1},{"enabled",true},{"arbitrationBps",a1},{"dataBps",d1},{"nonIso",false}}}}};
+}
+bool sameCan(const WorkspaceCanFormat &a, const WorkspaceCanFormat &b) {
+    return a.enabled == b.enabled && a.arbitration == b.arbitration && a.data == b.data && a.nonIso == b.nonIso;
+}
+bool sameSerial(const WorkspaceSerialFormat &a, const WorkspaceSerialFormat &b) {
+    return a.baud == b.baud && a.dataBits == b.dataBits && a.stopBits == b.stopBits && a.parity == b.parity;
+}
+void testDeviceFormats() {
+    QString error = "stale";
+    std::array<WorkspaceCanFormat,2> can{};
+    WorkspaceSerialFormat serial;
+    check(parseWorkspaceCanFormat({},&can,&error) && error.isEmpty() &&
+          sameCan(can[0],{true,500000,2000000,false}) && sameCan(can[1],{false,500000,2000000,false}),
+          "empty CAN format uses existing offline defaults");
+    error = "stale";
+    check(parseWorkspaceSerialFormat({},&serial,&error) && error.isEmpty() &&
+          sameSerial(serial,{115200,8,1,QLatin1Char('N')}),
+          "empty serial format uses existing offline defaults");
+    // Independent fixed expectations, not derived from the production lists.
+    for (int arb : {50000,100000,125000,250000,500000,800000,1000000})
+        for (int data : {100000,125000,250000,500000,800000,1000000,2000000,4000000,5000000}) {
+            check(parseWorkspaceCanFormat(canFormat(arb,data,800000,5000000),&can,&error) &&
+                  error.isEmpty() && sameCan(can[0],{false,arb,data,true}) &&
+                  sameCan(can[1],{true,800000,5000000,false}),
+                  "all previously offered CAN timings remain independently accepted on both channels");
+        }
+    const auto validCan = canFormat(250000,1000000,1000000,4000000);
+    auto reversed = validCan;
+    const auto rows = reversed.value("channels").toArray();
+    reversed["channels"] = QJsonArray{rows.at(1),rows.at(0)};
+    reversed["allowTx"] = true; // extra non-format fields remain ignored
+    check(parseWorkspaceCanFormat(reversed,&can,&error) && sameCan(can[0],{false,250000,1000000,true}) &&
+          sameCan(can[1],{true,1000000,4000000,false}),"two unique channel indices independent of array order");
+    const auto originalCan = can;
+    const auto rejectCan = [&](const QJsonObject &bad, const char *reason) {
+        error.clear();
+        check(!parseWorkspaceCanFormat(bad,&can,&error) && !error.isEmpty() &&
+              sameCan(can[0],originalCan[0]) && sameCan(can[1],originalCan[1]) &&
+              !parseWorkspaceCanFormat(bad,nullptr),reason);
+    };
+    auto bad = validCan; bad["schema"] = "1"; rejectCan(bad,"CAN schema text not silently coerced");
+    bad = validCan; bad["schema"] = 2; rejectCan(bad,"unknown CAN schema rejected");
+    bad = validCan; bad.remove("schema"); rejectCan(bad,"nonempty CAN format requires schema");
+    bad = validCan; bad.remove("channels"); rejectCan(bad,"missing channel list rejected");
+    bad = validCan; bad["channels"] = QJsonObject{}; rejectCan(bad,"wrong channel list type rejected");
+    bad = validCan; bad["channels"] = QJsonArray{rows.at(0)}; rejectCan(bad,"truncated channel list rejected");
+    bad = validCan; bad["channels"] = QJsonArray{rows.at(0),rows.at(1),rows.at(0)}; rejectCan(bad,"oversized channel array rejected");
+    bad = validCan; bad["channels"] = QJsonArray{rows.at(0),false}; rejectCan(bad,"non-object channel rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"index",0),"duplicate CAN channel rejected without partial commit");
+    rejectCan(changeArrayField(validCan,"channels",1,"index",2),"out-of-range CAN channel rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"index",0.5),"fractional CAN index rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"index",true),"boolean CAN index rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"enabled",1),"numeric enabled flag rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"nonIso","false"),"string protocol flag rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"arbitrationBps",123456),"unsupported in-range arbitration rate rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"dataBps",3000000),"unsupported in-range CAN data rate rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"dataBps",2000000.5),"fractional CAN data rate rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"dataBps",5000001),"out-of-range CAN data rate rejected");
+    rejectCan(changeArrayField(validCan,"channels",1,"arbitrationBps",QStringLiteral("500000")),"text bitrate rejected");
+    bad = validCan;
+    auto incomplete = rows;
+    auto last = incomplete.at(1).toObject(); last.remove("nonIso"); incomplete.replace(1,last);
+    bad["channels"] = incomplete; rejectCan(bad,"missing required protocol flag rejected");
+    auto bothOff = changeArrayField(validCan,"channels",1,"enabled",false);
+    check(parseWorkspaceCanFormat(bothOff,&can,&error) && !can[0].enabled && !can[1].enabled,
+          "valid offline all-disabled draft remains supported");
+
+    for (int baud : {300,57600,4000000})
+        for (int bits : {5,6,7,8})
+            for (int stop : {1,2})
+                for (const QString &parity : {QStringLiteral("N"),QStringLiteral("E"),QStringLiteral("O")}) {
+                    const QJsonObject valid{{"schema",1},{"baud",baud},{"dataBits",bits},{"stopBits",stop},
+                                           {"parity",parity},{"allowTx",true}};
+                    check(parseWorkspaceSerialFormat(valid,&serial,&error) && error.isEmpty() &&
+                          sameSerial(serial,{baud,bits,stop,parity.at(0)}),
+                          "all legal offline serial format boundaries and parities preserved");
+                }
+    const QJsonObject validSerial{{"schema",1},{"baud",57600},{"dataBits",7},{"parity","E"},{"stopBits",2}};
+    check(parseWorkspaceSerialFormat(validSerial,&serial,&error) && sameSerial(serial,{57600,7,2,QLatin1Char('E')}),
+          "non-default UART format exact");
+    const auto originalSerial = serial;
+    const auto rejectSerial = [&](const QJsonObject &bad, const char *reason) {
+        error.clear();
+        check(!parseWorkspaceSerialFormat(bad,&serial,&error) && !error.isEmpty() &&
+              sameSerial(serial,originalSerial) && !parseWorkspaceSerialFormat(bad,nullptr),reason);
+    };
+    for (const QString &required : {QStringLiteral("schema"),QStringLiteral("baud"),QStringLiteral("dataBits"),
+                                     QStringLiteral("parity"),QStringLiteral("stopBits")}) {
+        bad = validSerial; bad.remove(required); rejectSerial(bad,"nonempty UART object requires each format field");
+    }
+    bad = validSerial; bad["schema"] = true; rejectSerial(bad,"boolean UART schema rejected");
+    bad = validSerial; bad["schema"] = 1.5; rejectSerial(bad,"fractional UART schema rejected even without SerialPort");
+    bad = validSerial; bad["schema"] = 2; rejectSerial(bad,"unknown UART schema rejected");
+    bad = validSerial; bad["baud"] = 299; rejectSerial(bad,"UART baud below minimum rejected");
+    bad = validSerial; bad["baud"] = 4000001; rejectSerial(bad,"UART baud above maximum rejected");
+    bad = validSerial; bad["baud"] = "57600"; rejectSerial(bad,"UART text baud rejected");
+    bad = validSerial; bad["dataBits"] = 7.5; rejectSerial(bad,"fractional UART bits rejected");
+    bad = validSerial; bad["dataBits"] = 9; rejectSerial(bad,"out-of-range UART bits rejected");
+    bad = validSerial; bad["stopBits"] = 0; rejectSerial(bad,"unsupported stop bits rejected");
+    bad = validSerial; bad["stopBits"] = true; rejectSerial(bad,"boolean stop bits rejected");
+    bad = validSerial; bad["parity"] = "e"; rejectSerial(bad,"unsupported parity rejected");
+    bad = validSerial; bad["parity"] = QJsonValue(QJsonValue::Null); rejectSerial(bad,"null parity rejected");
+    check(parseWorkspaceCanFormat(validCan,nullptr,&error) && error.isEmpty() &&
+          parseWorkspaceSerialFormat(validSerial,nullptr,&error) && error.isEmpty(),
+          "same parsers permit pure preflight with no output draft");
+}
 } // namespace
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    testDeviceFormats();
     WorkspaceRegistry registry;
     QString error, zlg, uart, ethernet;
     check(registry.devices().isEmpty() && registry.views().isEmpty() && registry.endpoints().isEmpty(),

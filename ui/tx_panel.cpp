@@ -30,6 +30,7 @@
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QDir>
 #include <QFontDatabase>
 #include <QRegularExpression>
 #include <QSignalBlocker>
@@ -47,6 +48,56 @@ const QString demoDbc = QStringLiteral("VERSION \"RadarDesk synthetic demo\"\n"
                                        " SG_ Mode : 8|8@1+ (1,0) [0|2] \"\" Demo\n"
                                        " SG_ DemoValue : 23|16@0+ (1,0) [0|65535] \"\" Demo\n"
                                        "VAL_ 801 Mode 0 \"IDLE\" 1 \"ACTIVE\" 2 \"TEST\" ;\n");
+// Project files may refer to an absent definition. Resolve only an
+// explicitly configured, lexically local path (never a same-name search).
+// Reject network/device/resource/URI shapes before normalizing or accessing.
+QString configuredLocalDbc(const QString &input, const QString &projectDirectory) {
+    const auto safeShape = [](const QString &value) {
+        if (value.isEmpty() || value.size() > 2048 || value.trimmed().isEmpty())
+            return false;
+        for (const QChar c : value)
+            if (c.category() == QChar::Other_Control)
+                return false;
+        QString shape = value;
+        shape.replace('\\', '/');
+        if (shape.startsWith("//") || shape.startsWith(":/") || shape.contains("://"))
+            return false;
+#ifdef Q_OS_WIN
+        static const QRegularExpression drive(QStringLiteral("^[A-Za-z]:/"));
+        if (shape.contains(':') && (!drive.match(shape).hasMatch() || shape.mid(2).contains(':')))
+            return false;
+        static const QRegularExpression reserved(QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)"),
+                                                QRegularExpression::CaseInsensitiveOption);
+        const auto parts = shape.split('/', Qt::SkipEmptyParts);
+        for (const auto &part : parts)
+            if (part != "." && part != ".." &&
+                (reserved.match(part).hasMatch() || part.endsWith('.') || part.endsWith(' ')))
+                return false;
+#else
+        if (shape.contains(':'))
+            return false;
+#endif
+        return true;
+    };
+    if (!safeShape(input))
+        return {};
+    const auto native = QDir::fromNativeSeparators(input);
+    const auto base = projectDirectory.isEmpty() ? QDir::current() : QDir(projectDirectory);
+    const auto resolved = QDir::cleanPath(QDir::isAbsolutePath(native) ? native : base.absoluteFilePath(native));
+    if (!safeShape(resolved) || !QDir::isAbsolutePath(resolved))
+        return {};
+#ifdef Q_OS_WIN
+    // Root-relative and drive-relative references are not stable identities.
+    static const QRegularExpression absoluteDrive(QStringLiteral("^[A-Za-z]:/"));
+    if (!absoluteDrive.match(resolved).hasMatch())
+        return {};
+#else
+    for (const auto &root : {QStringLiteral("/dev"), QStringLiteral("/proc"), QStringLiteral("/sys")})
+        if (resolved == root || resolved.startsWith(root + '/'))
+            return {};
+#endif
+    return resolved;
+}
 QLabel *caption(const QString &label, QWidget *parent = nullptr,
                 const QString &role = QStringLiteral("muted")) {
     auto *title = new QLabel(label, parent);
@@ -752,6 +803,8 @@ bool TxPanel::loadDbc(const QString &channel, const QString &path, QString *erro
     clearEditing();
     databases_[idx] = std::move(candidate);
     paths_[idx] = QFileInfo(path).absoluteFilePath();
+    unresolvedPaths_[idx].clear();
+    loadErrors_[idx].clear();
     labels_[idx] = QFileInfo(path).fileName();
     if (currentDbIndex() == idx)
         refreshMessages();
@@ -760,6 +813,17 @@ bool TxPanel::loadDbc(const QString &channel, const QString &path, QString *erro
     if (idx == 0)
         emit dbcChanged(paths_[idx]);
     return true;
+}
+QString TxPanel::configuredDbcPath(const QString &channel) const {
+    if (channel != QStringLiteral("CAN0") && channel != QStringLiteral("CAN1"))
+        return {};
+    const int idx = channel == QStringLiteral("CAN1") ? 1 : 0;
+    return paths_[idx].isEmpty() ? unresolvedPaths_[idx] : paths_[idx];
+}
+QString TxPanel::dbcLoadError(const QString &channel) const {
+    if (channel != QStringLiteral("CAN0") && channel != QStringLiteral("CAN1"))
+        return {};
+    return loadErrors_[channel == QStringLiteral("CAN1") ? 1 : 0];
 }
 QJsonObject TxPanel::config() const {
     QJsonArray rows;
@@ -778,11 +842,12 @@ QJsonObject TxPanel::config() const {
                                 {"dbcDraft", j.dbcDraft},
                                 {"dbcRevision", QString::fromLatin1(j.dbcRevision.toHex())}});
     }
-    return QJsonObject{{"dbcPath", paths_[0]},
-                       {"dbcPaths", QJsonObject{{"CAN0", paths_[0]}, {"CAN1", paths_[1]}}},
+    const auto primary = configuredDbcPath(QStringLiteral("CAN0"));
+    return QJsonObject{{"dbcPath", primary},
+                       {"dbcPaths", QJsonObject{{"CAN0", primary}, {"CAN1", configuredDbcPath(QStringLiteral("CAN1"))}}},
                        {"jobs", rows}};
 }
-void TxPanel::applyConfig(const QJsonObject &cfg) {
+void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirectory) {
     // Explicit configuration loading always stops timers, discards pending mock
     // sends, and disarms the hub. Runtime authorization/status is never saved.
     stopAll();
@@ -792,30 +857,38 @@ void TxPanel::applyConfig(const QJsonObject &cfg) {
     for (int i = 0; i < 2; ++i) {
         const QString channel = QStringLiteral("CAN%1").arg(i);
         const auto value = mappings.contains(channel) ? mappings.value(channel)
-                                                      : (i == 0 ? cfg.value("dbcPath") : QJsonValue());
-        if (!value.isString() && demoExamples_)
-            continue;
+                                                      : (i == 0 ? cfg.value("dbcPath") : QJsonValue(QJsonValue::Undefined));
+        if (value.isUndefined() && demoExamples_)
+            continue; // Legacy direct demo configuration without a mapping field.
         const auto path = value.toString();
+        const bool empty = value.isUndefined() || (value.isString() && path.isEmpty());
+        const auto resolved = empty ? QString() : configuredLocalDbc(path, projectDirectory);
         QString err;
-        if (path.isEmpty()) {
-            databases_[i] = DbcDatabase();
-            paths_[i].clear();
-            labels_[i] = QStringLiteral("未映射 DBC");
+        if (!empty && resolved.isEmpty())
+            err = QStringLiteral("DBC 路径必须为普通本地文件，不能是网络、设备或资源路径");
+        if (!resolved.isEmpty() && loadDbc(channel, resolved, &err))
+            continue;
+
+        // Neither an absent definition nor a rejected path represents a loaded
+        // database. Never leave the previous channel's data or approval active.
+        databases_[i] = DbcDatabase();
+        paths_[i].clear();
+        unresolvedPaths_[i] = resolved; // empty for unsafe/malformed or explicitly cleared references
+        loadErrors_[i].clear();
+        labels_[i] = QStringLiteral("未映射 DBC");
+        if (empty) {
             if (demoExamples_ && i == 0 && databases_[0].loadText(demoDbc, &err))
                 labels_[0] = QStringLiteral("Demo_Radar · 合成");
-            emit dbcMappingChanged(channel, {});
-            if (i == 0)
-                emit dbcChanged({});
-        } else if (!loadDbc(channel, path, &err)) {
-            databases_[i] = DbcDatabase();
-            paths_[i].clear();
+        } else {
+            loadErrors_[i] = err.isEmpty() ? QStringLiteral("DBC 无法加载") : err;
             labels_[i] = QStringLiteral("映射加载失败");
-            emit dbcMappingChanged(channel, {});
-            if (i == 0)
-                emit dbcChanged({});
+            if (!resolved.isEmpty())
+                labels_[i] += QStringLiteral(" · ") + QFileInfo(resolved).fileName();
+            dbcError += channel + QStringLiteral(": ") + loadErrors_[i] + QStringLiteral(" ");
         }
-        if (!err.isEmpty())
-            dbcError += channel + QStringLiteral(": ") + err + QStringLiteral(" ");
+        emit dbcMappingChanged(channel, {});
+        if (i == 0)
+            emit dbcChanged({});
     }
     refreshMessages();
     int rejected = 0;
@@ -1047,7 +1120,14 @@ void TxPanel::refreshMessages() {
     }
     const bool bound = draftChannelAllowed(channel_->currentText());
     dbInfo_->setText(bound ? labels_[currentDbIndex()] : QStringLiteral("未绑定 CAN 端点"));
-    dbInfo_->setToolTip(bound ? databases_[currentDbIndex()].warnings().join(QStringLiteral("\n")) : QString());
+    const int index = currentDbIndex();
+    if (bound && !loadErrors_[index].isEmpty()) {
+        const QString problem = unresolvedPaths_[index] + QStringLiteral("\n") + loadErrors_[index];
+        dbInfo_->setToolTip(QStringLiteral("<qt>") + problem.toHtmlEscaped().replace('\n', QStringLiteral("<br/>")) +
+                            QStringLiteral("</qt>"));
+    } else {
+        dbInfo_->setToolTip(bound ? databases_[index].warnings().join(QStringLiteral("\n")) : QString());
+    }
     rebuildSignalEditors();
     refreshPreview();
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "core/workspace_device_settings.h"
 #include "ui/workspace_desktop_strip.h"
 #include "ui/theme.h"
 #include "ui/device_workspace_widgets.h"
@@ -93,16 +94,50 @@ bool localPathShape(const QString &path) {
     return !p.isEmpty() && !p.startsWith("//") && !p.startsWith(":/") && !p.contains("://") &&
            !p.contains(QChar(0));
 }
+QString localFileIdentity(const QString &path) {
+    // Do not query explicitly non-local reference shapes. The lexical guard
+    // is not a network sandbox for filesystem-provided local aliases.
+    if (!localPathShape(path)) return {};
+    const QFileInfo original(path);
+    const auto absolute = original.absoluteFilePath();
+    if (!localPathShape(absolute)) return {};
+    const auto canonical = original.canonicalFilePath();
+    if (!canonical.isEmpty())
+        return localPathShape(canonical) ? QDir::cleanPath(canonical) : QString();
+
+    // A missing leaf has no canonicalFilePath. Walk only its explicit parent
+    // chain to the nearest existing directory and append the missing tail.
+    // This prevents a new project occupying an unresolved DBC identity via
+    // a symlink/junction alias, without searching for or opening any DBC.
+    const auto lexical = QDir::cleanPath(absolute);
+    QString current = lexical;
+    QStringList missing;
+    while (localPathShape(current)) {
+        const QFileInfo entry(current);
+        if (!missing.isEmpty()) {
+            const auto parent = entry.canonicalFilePath();
+            if (!parent.isEmpty()) {
+                if (!localPathShape(parent)) return {};
+                if (!entry.isDir()) break;
+                return QDir::cleanPath(QDir(parent).filePath(missing.join('/')));
+            }
+        }
+        const auto name = entry.fileName();
+        const auto parent = QDir::cleanPath(entry.absolutePath());
+        if (name.isEmpty() || parent == current || !localPathShape(parent)) break;
+        missing.prepend(name);
+        current = parent;
+    }
+    return lexical;
+}
 bool sameLocalFile(const QString &a,const QString &b) {
-    if(a.isEmpty()||b.isEmpty())return false;
-    const auto normalized=[](const QString &p){
-        QFileInfo f(p);const auto c=f.canonicalFilePath();
-        return QDir::cleanPath(c.isEmpty()?f.absoluteFilePath():c);
-    };
+    if (!localPathShape(a) || !localPathShape(b)) return false;
+    const auto first = localFileIdentity(a), second = localFileIdentity(b);
+    if(first.isEmpty()||second.isEmpty())return false;
 #ifdef Q_OS_WIN
-    return normalized(a).compare(normalized(b),Qt::CaseInsensitive)==0;
+    return first.compare(second,Qt::CaseInsensitive)==0;
 #else
-    return normalized(a)==normalized(b);
+    return first==second;
 #endif
 }
 bool decodeProjectState(const QJsonValue &value,qsizetype limit,QByteArray *out, bool inspectDockState) {
@@ -1395,6 +1430,9 @@ void MainWindow::buildTree() {
             else if (act.startsWith("device:")) showWorkspaceDevice(act.mid(7));
             else if (act.startsWith("endpoint:")) {
                 if (const auto ep = registry_.endpoint(act.mid(9))) showWorkspaceDevice(ep->deviceId);
+            } else if (act == "dbc:CAN0" || act == "dbc:CAN1") {
+                showDbcBrowser();
+                dbcBrowser_->setChannel(act.mid(4));
             } else if (act.startsWith("view:")) showWorkspaceView(act.mid(5));
             else if (act.startsWith("custom:")) applyNamedWorkspace(act.mid(7));
             else if (act.startsWith("mark:")) goMarker(act.mid(5).toULongLong());
@@ -1543,16 +1581,22 @@ void MainWindow::updateTree() {
             item(devices, QStringLiteral("REAL RX · ") + source, "dock:serialRxDock");
 #endif
     auto *db = item(project, QStringLiteral("DBC 数据库"), "group:dbc");
-    item(db,
-         dbcPath_.isEmpty() ? (tx_->databaseForChannel("CAN0") ? QStringLiteral("CAN0 · Demo_Radar（合成）")
-                                                               : QStringLiteral("CAN0 · 未映射"))
-                            : QStringLiteral("CAN0 · ") + QFileInfo(dbcPath_).fileName(),
-         "dbc:CAN0");
-    item(db,
-         QStringLiteral("CAN1 · ") + (tx_->dbcPathForChannel("CAN1").isEmpty()
-                                          ? QStringLiteral("未映射")
-                                          : QFileInfo(tx_->dbcPathForChannel("CAN1")).fileName()),
-         "dbc:CAN1");
+    for (const auto &channel : {QStringLiteral("CAN0"), QStringLiteral("CAN1")}) {
+        const auto configured = tx_->configuredDbcPath(channel);
+        const auto problem = tx_->dbcLoadError(channel);
+        const auto *loaded = tx_->databaseForChannel(channel);
+        const auto name = configured.isEmpty() ? QString() : QFileInfo(configured).fileName();
+        const auto label = !problem.isEmpty() ? QStringLiteral("映射加载失败") +
+                                  (name.isEmpty() ? QString() : QStringLiteral(" · ") + name)
+                         : !name.isEmpty() ? name
+                         : loaded ? QStringLiteral("Demo_Radar（合成）") : QStringLiteral("未映射");
+        auto *mapping = item(db, channel + QStringLiteral(" · ") + label, QStringLiteral("dbc:") + channel);
+        if (!problem.isEmpty()) {
+            const auto detail = configured + QStringLiteral("\n") + problem;
+            mapping->setToolTip(0, QStringLiteral("<qt>") +
+                detail.toHtmlEscaped().replace('\n', QStringLiteral("<br/>")) + QStringLiteral("</qt>"));
+        }
+    }
     auto *views = item(project, QStringLiteral("分析与调试"), "group:views");
     item(views, QStringLiteral("报文 Trace"), "trace");
     item(views, QStringLiteral("CAN TX · 发送计划"), "tx");
@@ -2092,9 +2136,13 @@ void MainWindow::updateInspector() {
         for (const auto &channel : {QStringLiteral("CAN0"), QStringLiteral("CAN1")}) {
             const auto path = tx_->dbcPathForChannel(channel);
             const auto *db = tx_->databaseForChannel(channel);
-            out += field(channel, !db ? QStringLiteral("未映射 DBC")
-                                      : !path.isEmpty() ? QFileInfo(path).fileName()
-                                                       : QStringLiteral("内置合成数据库"));
+            const auto problem = tx_->dbcLoadError(channel);
+            const auto configured = tx_->configuredDbcPath(channel);
+            out += field(channel, !problem.isEmpty() ? QStringLiteral("映射加载失败") +
+                                    (configured.isEmpty() ? QString() : QStringLiteral(" · ") + QFileInfo(configured).fileName())
+                                  : !db ? QStringLiteral("未映射 DBC")
+                                  : !path.isEmpty() ? QFileInfo(path).fileName()
+                                                   : QStringLiteral("内置合成数据库"));
         }
         out += section(QStringLiteral("发送前核对"));
         out += QStringLiteral("<p>① 通道、ID 与帧格式</p><p>② 实际长度、DLC、BRS</p><p>③ DBC 工程量及 HEX</p>"
@@ -2997,14 +3045,20 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
             *error = QStringLiteral("工程须保存为普通本地文件");
         return false;
     }
-    if(deviceFirst_){
-        QStringList sources{recordPath_,liveRecordPath_,referencedRecordPath_,tx_->dbcPathForChannel("CAN0"),tx_->dbcPathForChannel("CAN1")};
-        for(const auto &mark:bookmarks_)if(!mark.file.isEmpty())sources.append(mark.file);
-        for(const auto &source:sources)if(sameLocalFile(path,source)){
-            if(error)*error=QStringLiteral("工程文件不得覆盖已关联原始记录或 DBC 文件");
+    // A missing DBC still names a resource; Save As must never create a
+    // project at that expected definition path.
+    QStringList sources{tx_->configuredDbcPath(QStringLiteral("CAN0")),
+                        tx_->configuredDbcPath(QStringLiteral("CAN1"))};
+    if (deviceFirst_) {
+        sources << recordPath_ << liveRecordPath_ << referencedRecordPath_;
+        for (const auto &mark : bookmarks_)
+            if (!mark.file.isEmpty()) sources.append(mark.file);
+    }
+    for (const auto &source : sources)
+        if (sameLocalFile(path, source)) {
+            if (error) *error = QStringLiteral("工程文件不得覆盖已关联原始记录或 DBC 文件");
             return false;
         }
-    }
     QJsonObject o{
         {"version", deviceFirst_ ? 5 : 4},
         {"workspace", workspaceName_},
@@ -3205,8 +3259,19 @@ bool MainWindow::openProject(const QString &path, QString *error) {
         if(inputObject.contains("deviceSettings")){
             const auto value=inputObject.value("deviceSettings");const auto cfg=value.toObject();
             if(!value.isObject()||cfg.size()>32)return reject(QStringLiteral("设备参数结构无效"));
-            for(auto it=cfg.begin();it!=cfg.end();++it)if(!incoming.device(it.key())||!it.value().isObject())
-                return reject(QStringLiteral("设备参数包含未知标识或无效字段"));
+            for(auto it=cfg.begin();it!=cfg.end();++it){
+                const auto profile=incoming.device(it.key());
+                if(!profile||!it.value().isObject())
+                    return reject(QStringLiteral("设备参数包含未知标识或无效字段"));
+                // Reject malformed persisted values before resetIdleWorkspace
+                // or any UI/device replacement. This is pure JSON validation
+                // even when this build lacks the corresponding adapter.
+                const auto settings=it.value().toObject();
+                QString reason;
+                if((profile->kind==DeviceKind::Zlg200U&&!parseWorkspaceCanFormat(settings,nullptr,&reason))||
+                   (profile->kind==DeviceKind::Serial&&!parseWorkspaceSerialFormat(settings,nullptr,&reason)))
+                    return reject(QStringLiteral("设备 %1 参数无效；未改变当前工程：%2").arg(profile->label,reason));
+            }
         }
         if(inputObject.contains("namedLayouts")){
             const auto layoutMap=inputObject.value("namedLayouts");
@@ -3326,31 +3391,27 @@ bool MainWindow::openProject(const QString &path, QString *error) {
         const bool allowed=!deviceFirst_||std::any_of(registry_.views().cbegin(),registry_.views().cend(),[](const ViewProfile &v){return v.kind==ViewKind::Timeline;});
         timelineAction_->setChecked(allowed&&o["timelineVisible"].toBool(!deviceFirst_&&height()>=860));
     }
-    if(deviceFirst_ && !o["tx"].isObject())tx_->applyConfig(QJsonObject());
-    if (o["tx"].isObject()) {
-        auto tc = o["tx"].toObject();
-        auto maps = tc.value("dbcPaths").toObject();
-        const auto base = QFileInfo(path).absoluteDir();
-        for (const auto &key : maps.keys()) {
-            const auto p = maps.value(key).toString();
-            if (!p.isEmpty() && localPathShape(p) && !QDir::isAbsolutePath(p))
-                maps[key] = base.absoluteFilePath(p);
-        }
-        if (!maps.isEmpty()) {
-            tc["dbcPaths"] = maps;
-            tc["dbcPath"] = maps.value("CAN0");
-        }
-        tx_->applyConfig(tc);
-        dbcPath_ = tx_->dbcPath();
-    } else {
-        const QString db = o["dbc"].toString();
-        if (!db.isEmpty()) {
-            QString dbError;
-            if (tx_->loadDbc(db, &dbError))
-                dbcPath_ = db;
-            else
-                statusBar()->showMessage(QStringLiteral("DBC 路径无法恢复：") + dbError, 5500);
-        }
+    // One precedence rule for all supported project versions: a channel's
+    // explicit value (including an empty string) beats the legacy CAN0 aliases.
+    // Resolve relatives against the opened project, not the process directory.
+    auto tc = o.value("tx").toObject();
+    auto maps = tc.value("dbcPaths").toObject();
+    if (!maps.contains("CAN0")) {
+        const auto legacy = tc.contains("dbcPath") ? tc.value("dbcPath") : o.value("dbc");
+        maps["CAN0"] = legacy.isUndefined() ? QJsonValue(QString()) : legacy;
+    }
+    if (!maps.contains("CAN1"))
+        maps["CAN1"] = QString();
+    tc["dbcPaths"] = maps;
+    tx_->applyConfig(tc, QFileInfo(path).absoluteDir().absolutePath());
+    dbcPath_ = tx_->dbcPath();
+    QStringList failedDbc;
+    for (const auto &channel : {QStringLiteral("CAN0"), QStringLiteral("CAN1")}) {
+        const auto problem = tx_->dbcLoadError(channel);
+        if (problem.isEmpty()) continue;
+        failedDbc.append(channel);
+        appendDiagnostic(QStringLiteral("工程 DBC 映射加载失败 · %1：%2 · %3")
+                             .arg(channel, tx_->configuredDbcPath(channel), problem));
     }
     if(deviceFirst_&&!std::any_of(registry_.views().cbegin(),registry_.views().cend(),[](const ViewProfile &p){return p.kind==ViewKind::Tx;}))
         tx_->clearWorkspaceDrafts(); // DBC maps remain project-level; removed TX jobs are not resurrected.
@@ -3444,8 +3505,12 @@ bool MainWindow::openProject(const QString &path, QString *error) {
     refreshState();
     if(deviceFirst_)selectVisibleWorkspaceView(presentation.isEmpty()?o["primaryView"].toString():presentation.value("selected").toString(),true);
     else setPrimaryView(o["primaryView"].toString());
+    const auto restoredMessage = deviceFirst_ && version < 5
+        ? QStringLiteral("旧版工程已迁移；设备为空，控件未绑定。")
+        : QStringLiteral("工程已恢复；不自动打开真实 CAN/串口，不恢复 TX 或自动规则。");
     statusBar()->showMessage(
-        (deviceFirst_ && version < 5 ? QStringLiteral("旧版工程已迁移；设备为空，控件未绑定。") : QStringLiteral("工程已恢复；不自动打开真实 CAN/串口，不恢复 TX 或自动规则。")) +
+        (failedDbc.isEmpty() ? restoredMessage
+                             : QStringLiteral("工程部分恢复；%1 DBC 映射加载失败，所列通道无有效解码，DBC 草稿需复核。不自动连接设备或恢复 TX。").arg(failedDbc.join("、"))) +
             (o["watches"].toArray().size() > 16 ? QStringLiteral(" 仅恢复前16个信号。") : QString()),
         5500);
     return true;
@@ -3963,10 +4028,17 @@ void MainWindow::refreshDbBrowser(const QString &channel) {
             names.insert(quint64(message.id) | (message.extended ? 0x80000000ULL : 0ULL), message.name);
     if (trace_) trace_->setDbcNames(channel, names);
     if (deviceFirst_) for (const auto &v : workspaceViews_) if (v.trace && v.trace != trace_) v.trace->setDbcNames(channel,names);
-    dbcBrowser_->setDatabase(channel, db,
-                             path.isEmpty()
-                                 ? (db ? QStringLiteral("Demo_Radar（合成）") : QStringLiteral("未映射"))
-                                 : QFileInfo(path).fileName());
+    const auto problem = tx_->dbcLoadError(channel);
+    if (!problem.isEmpty() && !db) {
+        const auto configured = tx_->configuredDbcPath(channel);
+        dbcBrowser_->setDatabase(channel, nullptr, configured.isEmpty() ? QString() : QFileInfo(configured).fileName(),
+                                 configured + QStringLiteral("\n") + problem);
+    } else {
+        dbcBrowser_->setDatabase(channel, db,
+                                 path.isEmpty()
+                                     ? (db ? QStringLiteral("Demo_Radar（合成）") : QStringLiteral("未映射"))
+                                     : QFileInfo(path).fileName());
+    }
 }
 void MainWindow::syncScopeSeries() {
     if (!scope_)

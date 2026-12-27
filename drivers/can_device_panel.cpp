@@ -2,6 +2,7 @@
 #include "drivers/can_device_panel.h"
 #include "drivers/can_rx_controller.h"
 #include "core/engine.h"
+#include "core/workspace_device_settings.h"
 #include "ui/theme.h"
 #include <QCheckBox>
 #include <QCoreApplication>
@@ -28,7 +29,6 @@
 #include <QScopedValueRollback>
 #include <QUrl>
 #include <QVBoxLayout>
-#include <cmath>
 namespace rd::drivers {
 namespace {
 QLabel* textLabel(const QString &text,QWidget *parent,const QString &role={}){
@@ -105,8 +105,8 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent)
         cardLayout->addWidget(ch.enabled);
         ch.fields=new QWidget(card);auto *f=new QFormLayout(ch.fields);f->setContentsMargins(0,0,0,0);f->setHorizontalSpacing(7);f->setVerticalSpacing(4);f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);f->setRowWrapPolicy(QFormLayout::WrapLongRows);
         // Supported menus are intentionally constrained to validated vendor timing candidates.
-        ch.arbitration=bitrates(ch.fields,{50000,100000,125000,250000,500000,800000,1000000},500000);
-        ch.data=bitrates(ch.fields,{100000,125000,250000,500000,800000,1000000,2000000,4000000,5000000},2000000);
+        ch.arbitration=bitrates(ch.fields,workspaceArbRates(),500000);
+        ch.data=bitrates(ch.fields,workspaceDataRates(),2000000);
         ch.arbitration->setObjectName(QStringLiteral("canArb%1").arg(n));ch.data->setObjectName(QStringLiteral("canData%1").arg(n));
         ch.iso=new QComboBox(ch.fields);ch.iso->setObjectName(QStringLiteral("canIso%1").arg(n));ch.iso->addItem(QStringLiteral("ISO"),false);ch.iso->addItem(QStringLiteral("Non-ISO"),true);
         ch.termination=new QComboBox(ch.fields);ch.termination->setObjectName(QStringLiteral("canTermination%1").arg(n));
@@ -230,35 +230,8 @@ bool CanDevicePanel::applyWorkspaceConfig(const QJsonObject &json,QString *error
     auto reject=[&](const QString &why){if(error)*error=why;return false;};
     if(isBusy()||armRequested_)
         return reject(QStringLiteral("请先断开真实 CAN 并锁定 TX，再应用工作区参数。"));
-    struct Setting {bool enabled=false;int arbitration=500000,data=2000000;bool nonIso=false;};
-    std::array<Setting,2> values;
-    values[0].enabled=true;
-    const auto exactInt=[](const QJsonValue &v,int low,int high,int *dest){
-        if(!v.isDouble())return false;
-        const double n=v.toDouble();
-        if(!std::isfinite(n)||n<low||n>high||n!=int(n))return false;
-        *dest=int(n);return true;
-    };
-    if(!json.isEmpty()){
-        int version=0;
-        const auto entries=json.value("channels").toArray();
-        if(!exactInt(json.value("schema"),1,1,&version)||!json.value("channels").isArray()||entries.size()!=2)
-            return reject(QStringLiteral("CAN 工作区配置版本或通道数无效。"));
-        bool seen[2]={false,false};
-        for(const auto &value:entries){
-            const auto entry=value.toObject();
-            int n=-1,arb=0,data=0;
-            if(!value.isObject()||!exactInt(entry.value("index"),0,1,&n)||seen[n]||
-               !entry.value("enabled").isBool()||!entry.value("nonIso").isBool()||
-               !exactInt(entry.value("arbitrationBps"),50000,1000000,&arb)||
-               !exactInt(entry.value("dataBps"),100000,5000000,&data)||
-               channels_[n].arbitration->findData(quint32(arb))<0||
-               channels_[n].data->findData(quint32(data))<0)
-                return reject(QStringLiteral("CAN 工作区配置含重复通道或不支持的位速率/协议。"));
-            seen[n]=true;
-            values[n]={entry.value("enabled").toBool(),arb,data,entry.value("nonIso").toBool()};
-        }
-    }
+    std::array<WorkspaceCanFormat,2> values{};
+    if(!parseWorkspaceCanFormat(json,&values,error))return false;
     // All fields were validated above; commit the draft atomically without
     // invoking configuration callbacks or vendor probe/load.
     ++sessionGeneration_;

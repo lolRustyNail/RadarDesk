@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.3 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.4 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -86,6 +86,7 @@ target_sources(RadarDesk PRIVATE app/terminal_density_audit.cpp app/terminal_den
 target_sources(RadarDesk PRIVATE app/data_first_workspace_regression.cpp app/data_first_workspace_regression.h)
 target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_result_regression.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
+target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
 
@@ -247,6 +248,10 @@ if(BUILD_TESTING)
     set_tests_properties(archive_find_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME archive_find_hidpi COMMAND RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(archive_find_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
+    add_test(NAME project_dbc_recovery_gui COMMAND RadarDesk --project-dbc-recovery-audit --window-size 1366x768 --theme light)
+    set_tests_properties(project_dbc_recovery_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 90)
+    add_test(NAME project_dbc_recovery_hidpi COMMAND RadarDesk --project-dbc-recovery-audit --window-size 900x520 --theme dark --font-size 11)
+    set_tests_properties(project_dbc_recovery_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 90)
     add_test(NAME replay_sources_gui COMMAND RadarDesk --replay-sources-audit --window-size 960x640)
     set_tests_properties(replay_sources_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME workspace_lifecycle COMMAND RadarDesk --workspace-lifecycle --window-size 1366x768)

@@ -21,7 +21,8 @@ class DbcBrowser : public QWidget {
   public:
     explicit DbcBrowser(QWidget *parent = nullptr);
     void refreshTheme();
-    void setDatabase(const QString &channel, const DbcDatabase *db, const QString &label = QString());
+    void setDatabase(const QString &channel, const DbcDatabase *db, const QString &label = QString(),
+                     const QString &problem = QString());
     void setChannel(const QString &channel);
     // Read-only recording-start metadata; never loads a path or changes mappings.
     void setReplayProvenance(bool replay, const DbcStartMappings &mappings = {});
@@ -31,7 +32,7 @@ class DbcBrowser : public QWidget {
   private:
     struct Mapping {
         DbcDatabase db;
-        QString label;
+        QString label, problem;
         bool mapped = false;
     };
     Mapping mappings_[2];

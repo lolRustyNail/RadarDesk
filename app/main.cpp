@@ -14,6 +14,7 @@
 #include "app/data_first_workspace_regression.h"
 #include "app/session_result_regression.h"
 #include "app/archive_find_audit.h"
+#include "app/project_dbc_recovery_audit.h"
 #include "drivers/can_device_panel.h"
 #ifdef RADARDESK_HAVE_SERIALPORT
 #include "drivers/serial_panel.h"
@@ -45,6 +46,7 @@
 #include <QLabel>
 #include <QComboBox>
 #include <QPushButton>
+#include <QPointer>
 #include <QLineEdit>
 #include <QTableWidget>
 #include <QListWidget>
@@ -140,6 +142,8 @@ int main(int argc, char **argv) {
     parser.addOption(replaySourcesAudit);
     QCommandLineOption archiveFindAudit("archive-find-audit", "Verify native whole-archive CAN match preview and unchanged workbench state; no hardware.");
     parser.addOption(archiveFindAudit);
+    QCommandLineOption projectDbcRecoveryAudit("project-dbc-recovery-audit", "Verify actual offline project DBC recovery and Save As without activating missing mappings.");
+    parser.addOption(projectDbcRecoveryAudit);
     QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
     parser.addOption(freeWorkspaceRegression);
     QCommandLineOption uiAudit("ui-audit", "Run actual native UI accessibility, compact toolbar and free-canvas viewport audit; no hardware.");
@@ -163,7 +167,7 @@ int main(int argc, char **argv) {
     parser.process(app);
     const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
-                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit);
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -224,6 +228,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
     if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
+    if(parser.isSet(projectDbcRecoveryAudit))return rd::runProjectDbcRecoveryAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
     if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));
@@ -297,9 +302,9 @@ int main(int argc, char **argv) {
             }
             check(viewDialog&&w.workspaceRegistry().view("trace").has_value(),"actual add-widget dialog creates an unbound Trace");
             shot("02b-unbound-trace");
+            const QJsonObject requestedSerial{{"schema",1},{"baud",57600},{"dataBits",7},{"parity","E"},{"stopBits",2}};
 #ifdef RADARDESK_HAVE_SERIALPORT
             auto *serialSettings=w.findChild<rd::drivers::SerialPanel*>();
-            const QJsonObject requestedSerial{{"schema",1},{"baud",57600},{"dataBits",7},{"parity","E"},{"stopBits",2}};
             check(serialSettings&&serialSettings->applyWorkspaceConfig("SERIAL:COM3",requestedSerial,&error),"apply safe UART draft offline");
 #endif
             check(w.addWorkspaceView(rd::ViewKind::Console,"consoleDock",{},nullptr,&error),"add CLI independently");
@@ -348,6 +353,150 @@ int main(int argc, char **argv) {
             check(serialSettings&&serialSettings->workspaceConfig("SERIAL:COM3")==requestedSerial,"UART settings restored to exact source");
 #endif
             check(w.findChild<QDockWidget*>("workspacePrimary_trace2")!=nullptr,"dock presentation restored");
+
+            // Device settings must be preflighted before the real scene-reset
+            // signal and registry/widget replacement, not merely diagnosed
+            // and replaced by plausible default timings after the fact.
+            const auto readBytes=[](const QString &p){QFile input(p);
+                return input.open(QIODevice::ReadOnly)?input.readAll():QByteArray();};
+            const auto writeProject=[](const QString &p,const QJsonObject &o){
+                QFile output(p);const auto bytes=QJsonDocument(o).toJson();
+                return output.open(QIODevice::WriteOnly|QIODevice::Truncate)&&output.write(bytes)==bytes.size();
+            };
+            const auto initialHash=QCryptographicHash::hash(readBytes(path),QCryptographicHash::Sha256);
+            const auto offline=[&]{
+                bool ok=canSettings&&!canSettings->isBusy()&&!canSettings->physicalTxArmed()&&
+                    !w.hub()->mockAllowed()&&!w.hub()->isMockRunning()&&!w.hub()->externalCanActive()&&
+                    !w.hub()->externalSerialEpoch("SERIAL:COM3")&&!w.hub()->txArmed()&&
+                    !w.hub()->recording()&&!w.hub()->replayMode()&&w.hub()->snapshot().isEmpty();
+#ifdef RADARDESK_HAVE_SERIALPORT
+                ok=ok&&serialSettings&&!serialSettings->isOpen()&&!serialSettings->anyTxArmed()&&
+                    !serialSettings->hasPendingSerialTx();
+#endif
+                return ok;
+            };
+            // Both a missing per-profile draft and an explicit empty object
+            // remain accepted (older v5 projects used those safe defaults).
+            auto defaults=saved;
+            defaults["deviceSettings"]=QJsonObject{{can,QJsonObject{}}};
+            const auto defaultsPath=temp.filePath("defaults.rdp");
+            const QJsonObject defaultCan{{"schema",1},{"channels",QJsonArray{
+                QJsonObject{{"index",0},{"enabled",true},{"arbitrationBps",500000},{"dataBps",2000000},{"nonIso",false}},
+                QJsonObject{{"index",1},{"enabled",false},{"arbitrationBps",500000},{"dataBps",2000000},{"nonIso",false}}}}};
+            check(writeProject(defaultsPath,defaults)&&w.openProject(defaultsPath,&error)&&offline()&&
+                  canSettings->workspaceConfig()==defaultCan,
+                  "v5 empty CAN object and omitted UART settings retain safe offline defaults");
+#ifdef RADARDESK_HAVE_SERIALPORT
+            const QJsonObject defaultSerial{{"schema",1},{"baud",115200},{"dataBits",8},{"parity","N"},{"stopBits",1}};
+            check(serialSettings&&serialSettings->workspaceConfig("SERIAL:COM3")==defaultSerial,
+                  "omitted UART profile does not inherit the old serial draft");
+#endif
+            // A legal portable project with a UART format is also testable
+            // without SerialPort: save must retain the exact dormant format,
+            // while runtime-only fields must never become permissions.
+            auto portable=saved;
+            auto savedCan=requestedCan;
+            auto canRows=savedCan.value("channels").toArray();
+            auto firstCan=canRows.at(0).toObject();firstCan["termination"]=1;
+            canRows.replace(0,firstCan);savedCan["channels"]=canRows;
+            savedCan["allowTx"]=true;savedCan["mode"]="ActiveBench";
+            auto savedSerial=requestedSerial;savedSerial["allowTx"]=true;
+            portable["deviceSettings"]=QJsonObject{{can,savedCan},{serial,savedSerial}};
+            portable["physicalCanAutoConnect"]=true;portable["txAuthorizationPersisted"]=true;
+            const auto portablePath=temp.filePath("portable.rdp");
+            check(writeProject(portablePath,portable)&&w.openProject(portablePath,&error)&&offline()&&
+                  canSettings->workspaceConfig()==requestedCan,
+                  "valid non-default CAN/UART project opens without restoring runtime flags");
+            settle();
+            auto *selectedMode=canSettings?canSettings->findChild<QComboBox*>("canBusMode"):nullptr;
+            auto *selectedTermination=canSettings?canSettings->findChild<QComboBox*>("canTermination0"):nullptr;
+            check(selectedMode&&selectedMode->currentIndex()==0&&selectedTermination&&selectedTermination->currentIndex()==0,
+                  "restored CAN remains Listen-only with unchanged physical termination");
+
+            // Non-default control/draft state must remain live while a bad
+            // project is refused. A rejected load must not emit reset, stop
+            // or replace any widget; a subsequent explicit save is evidence.
+            auto traceConfig=w.trace()->config();traceConfig["id"]="0x123";w.trace()->applyConfig(traceConfig);
+            auto txConfig=w.txPanel()->config();
+            txConfig["jobs"]=QJsonArray{QJsonObject{{"name","Offline retained draft"},{"channel","CAN1"},{"id","0x321"},
+                {"fd",true},{"extended",false},{"brs",false},{"data","01 02"},{"periodic",false},{"interval",100},
+                {"sequence",false},{"offset",0},{"dbcDraft",false},{"dbcRevision",""}}};
+            w.txPanel()->applyConfig(txConfig);
+            check(offline()&&w.txPanel()->config().value("jobs").toArray().size()==1,
+                  "retain a non-default Trace filter and an unarmed offline TX draft");
+            const auto statePath=temp.filePath("retained-workspace.rdp");
+            check(w.saveProject(statePath,&error),"save current workspace before invalid project preflight");
+            const auto before=QJsonDocument::fromJson(readBytes(statePath)).object();
+            const auto beforeDevices=before.value("deviceSettings").toObject();
+            check(beforeDevices.value(can).toObject()==requestedCan&&beforeDevices.value(serial).toObject()==requestedSerial&&
+                  !before.value("physicalCanAutoConnect").toBool()&&!before.value("txAuthorizationPersisted").toBool(),
+                  "native/dormant safe device formats round-trip exactly; no runtime keys saved");
+            const auto originalRegistry=w.workspaceRegistry().toJson();
+            const auto originalGeneration=canSettings?canSettings->sessionGeneration():0;
+            const auto portableHash=QCryptographicHash::hash(readBytes(portablePath),QCryptographicHash::Sha256);
+            const auto rootTitle=[&]{
+                auto *explorer=w.findChild<QTreeWidget*>("projectTree");
+                return explorer&&explorer->topLevelItemCount()?explorer->topLevelItem(0)->text(0):QString();
+            };
+            const QString originalTitle=rootTitle();
+            const QPointer<QDockWidget> originalDock=w.findChild<QDockWidget*>("workspacePrimary_trace2");
+            int resets=0,requests=0,stops=0;
+            const auto resetProbe=QObject::connect(w.hub(),&rd::EventHub::reset,&w,[&]{++resets;});
+            const auto txProbe=QObject::connect(w.hub(),&rd::EventHub::physicalCanTxRequested,&w,
+                [&](quint64,const QString &,const rd::CanPacket &){++requests;});
+            const auto stopProbe=QObject::connect(w.hub(),&rd::EventHub::physicalTxStopRequested,&w,[&]{++stops;});
+            const auto rejectFormat=[&](const QString &id,const QJsonObject &value,const QString &file,const QString &kind){
+                auto invalid=portable;auto formats=invalid.value("deviceSettings").toObject();
+                formats[id]=value;invalid["deviceSettings"]=formats;
+                // A different valid incoming device name would make
+                // unintended partial application observable.
+                auto incoming=invalid.value("deviceWorkspace").toObject();
+                auto profiles=incoming.value("devices").toArray();
+                for(int i=0;i<profiles.size();++i){
+                    auto profile=profiles.at(i).toObject();
+                    if(profile.value("id").toString()==id){
+                        profile["label"]=QStringLiteral("Invalid incoming ")+kind;
+                        profiles.replace(i,profile);break;
+                    }
+                }
+                incoming["devices"]=profiles;invalid["deviceWorkspace"]=incoming;
+                const auto invalidPath=temp.filePath(file+".rdp");
+                const bool refused=writeProject(invalidPath,invalid)&&!w.openProject(invalidPath,&error);
+                check(refused&&error.contains(QStringLiteral("Invalid incoming ")+kind)&&
+                      error.contains(QStringLiteral("未改变当前工程"))&&error.contains(kind)&&
+                      w.workspaceRegistry().toJson()==originalRegistry&&resets==0&&requests==0&&stops==0&&
+                      originalDock&&originalDock.data()==w.findChild<QDockWidget*>("workspacePrimary_trace2")&&
+                      rootTitle()==originalTitle&&canSettings&&canSettings->sessionGeneration()==originalGeneration&&
+                      canSettings->workspaceConfig()==requestedCan&&offline(),
+                      QStringLiteral("atomic inner-format rejection: ")+file);
+            };
+            auto wrongCan=requestedCan;auto wrongRows=wrongCan.value("channels").toArray();
+            auto wrongChannel=wrongRows.at(1).toObject();wrongChannel["arbitrationBps"]=123456;
+            wrongRows.replace(1,wrongChannel);wrongCan["channels"]=wrongRows;
+            rejectFormat(can,wrongCan,"unsupported-can-bitrate","CAN");
+            wrongChannel=requestedCan.value("channels").toArray().at(1).toObject();wrongChannel["index"]=0;
+            wrongRows.replace(1,wrongChannel);wrongCan["channels"]=wrongRows;
+            rejectFormat(can,wrongCan,"duplicate-can-index","CAN");
+            wrongCan=requestedCan;wrongCan["channels"]=QJsonObject{};
+            rejectFormat(can,wrongCan,"malformed-can-array","CAN");
+            auto wrongSerial=requestedSerial;wrongSerial["baud"]=4000001;
+            rejectFormat(serial,wrongSerial,"invalid-uart-baud","UART");
+            wrongSerial=requestedSerial;wrongSerial["schema"]=1.5;
+            rejectFormat(serial,wrongSerial,"fractional-uart-schema","UART");
+            wrongSerial=requestedSerial;wrongSerial.remove("parity");
+            rejectFormat(serial,wrongSerial,"missing-uart-parity","UART");
+            QObject::disconnect(resetProbe);QObject::disconnect(txProbe);QObject::disconnect(stopProbe);
+            check(w.saveProject(statePath,&error),"save again after refused project loads");
+            const auto after=QJsonDocument::fromJson(readBytes(statePath)).object();
+            bool unchanged=true;
+            for(const QString &field:{QStringLiteral("deviceWorkspace"),QStringLiteral("deviceSettings"),
+                    QStringLiteral("workspacePresentation"),QStringLiteral("managedViewSettings"),
+                    QStringLiteral("trace"),QStringLiteral("tx"),QStringLiteral("terminals"),QStringLiteral("namedLayouts")})
+                unchanged=unchanged&&before.contains(field)&&before.value(field)==after.value(field);
+            check(unchanged&&resets==0&&requests==0&&stops==0&&offline()&&
+                  QCryptographicHash::hash(readBytes(path),QCryptographicHash::Sha256)==initialHash&&
+                  QCryptographicHash::hash(readBytes(portablePath),QCryptographicHash::Sha256)==portableHash,
+                  "all controls, layout, bindings, draft and safe device formats survive; original project files untouched");
             auto bad=saved;auto reg=bad["deviceWorkspace"].toObject();auto nodes=reg["views"].toArray();
             for(const auto &node:nodes)if(node.toObject()["kind"].toString()=="tx"){
                 auto duplicate=node.toObject();duplicate["id"]="anotherTx";nodes.append(duplicate);break;

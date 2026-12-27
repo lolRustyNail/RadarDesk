@@ -59,13 +59,17 @@ class TxPanel : public QWidget {
             return {};
         return dbcPath(channel);
     }
+    // Configuration identity is not necessarily an effective database. A
+    // previously requested local file may be missing or fail parsing.
+    QString configuredDbcPath(const QString &channel) const;
+    QString dbcLoadError(const QString &channel) const;
     // Prefill a fresh editor draft only; values are physical DBC values.
     // Does not save, overwrite a task, authorize, schedule or send.
     bool prepareDbcDraft(const QString &channel, quint32 id, bool extended, bool fd, bool brs,
                          const QMap<QString, double> &values, const QString &name = QString(),
                          QString *error = nullptr, CanPacket *outPacket = nullptr);
     QJsonObject config() const;
-    void applyConfig(const QJsonObject &);
+    void applyConfig(const QJsonObject &, const QString &projectDirectory = {});
   signals:
     void dbcChanged(const QString &path);
     void dbcMappingChanged(const QString &channel, const QString &path);
@@ -127,7 +131,7 @@ class TxPanel : public QWidget {
     quint64 bindingGeneration_ = 0, bindingRevision_ = 0;
     bool themeReady_ = false, refreshingTheme_ = false;
     DbcDatabase databases_[2];
-    QString labels_[2], paths_[2];
+    QString labels_[2], paths_[2], unresolvedPaths_[2], loadErrors_[2];
     quint64 nextKey_ = 1, editingKey_ = 0;
     QVector<Job> jobs_;
     QComboBox *mode_, *channel_, *frame_, *idFormat_, *message_, *trigger_;

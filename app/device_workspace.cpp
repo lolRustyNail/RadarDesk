@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "core/workspace_device_settings.h"
 #include "ui/device_workspace_widgets.h"
 #include "ui/free_workspace_canvas.h"
 #include "ui/compact_dock_title.h"
@@ -792,13 +793,12 @@ void MainWindow::restoreWorkspaceDeviceSettings(const QJsonObject &settings) {
             }
 #endif
             // Retain only safe serial format fields when built without QtSerialPort.
-            const auto intField=[&](const char *key,int lo,int hi){
-                const auto x=value.value(key);return x.isDouble()&&x.toDouble()>=lo&&x.toDouble()<=hi&&x.toDouble()==x.toInt();
-            };
-            const auto parity=value.value("parity").toString();
-            if(value.value("schema").toInt()==1&&intField("baud",300,4000000)&&intField("dataBits",5,8)&&
-               intField("stopBits",1,2)&&(parity=="N"||parity=="E"||parity=="O"))
-                dormantDeviceSettings_[d.id]=QJsonObject{{"schema",1},{"baud",value["baud"]},{"dataBits",value["dataBits"]},{"parity",parity},{"stopBits",value["stopBits"]}};
+            // Use the same parser as the active form and project preflight; an
+            // empty object still means no persisted dormant draft.
+            WorkspaceSerialFormat v;
+            if(!value.isEmpty()&&parseWorkspaceSerialFormat(value,&v))
+                dormantDeviceSettings_[d.id]=QJsonObject{{"schema",1},{"baud",v.baud},{"dataBits",v.dataBits},
+                    {"parity",QString(v.parity)},{"stopBits",v.stopBits}};
         }
     }
 }
@@ -1395,7 +1395,14 @@ void MainWindow::updateWorkspaceTree() {
     if(serialPanel_) active+=serialPanel_->activeSources().join(",");
 #endif
     QString replayBindings;for(const auto &p:registry_.views())replayBindings+=replayViewBindings_.value(p.id)+"|"+(workspaceViewVisible(p.id,true)?"V":"H")+(workspaceControlCompact(p.id)?"C":"N");
+    QJsonObject failedDbc;
+    for (const auto &channel : {QStringLiteral("CAN0"), QStringLiteral("CAN1")}) {
+        const auto problem = tx_->dbcLoadError(channel);
+        if (!problem.isEmpty())
+            failedDbc[channel] = QJsonObject{{"path", tx_->configuredDbcPath(channel)}, {"error", problem}};
+    }
     const QString signature=QString::fromUtf8(QJsonDocument(registry_.toJson()).toJson(QJsonDocument::Compact))+
+      QString::fromUtf8(QJsonDocument(failedDbc).toJson(QJsonDocument::Compact))+
       active+replayBindings+projectPath_+referencedRecordPath_+recordPath_+QString::number(hub_->recording())+QString::number(hub_->replayMode())+QString::number(bool(hub_->replayArchive()))+QString::number(markerLabels_.size())+namedLayouts_.keys().join("|")+
       projectSearch_->text()+QString::number(int(theme::currentAppearance()));
     if(signature==workspaceTreeSignature_)return;
@@ -1430,6 +1437,22 @@ void MainWindow::updateWorkspaceTree() {
         }
     }
     make(devices,QStringLiteral("+ 添加物理设备"),"add-device","connect",theme::Tone::Primary);
+    // Only an actual unresolved/invalid mapping adds an attention item. Keep
+    // the ordinary device-first tree uncluttered and reuse the DBC dictionary.
+    if (!failedDbc.isEmpty()) {
+        auto *db = make(root, QStringLiteral("DBC 待修复 · %1").arg(failedDbc.size()), "group:dbc", "database");
+        for (auto it = failedDbc.constBegin(); it != failedDbc.constEnd(); ++it) {
+            const auto state = it.value().toObject();
+            const auto configured = state.value("path").toString();
+            const auto problem = state.value("error").toString();
+            const auto label = it.key() + QStringLiteral(" · 映射加载失败") +
+                               (configured.isEmpty() ? QString() : QStringLiteral(" · ") + QFileInfo(configured).fileName());
+            const auto detail = label + QStringLiteral("\n") + configured + QStringLiteral("\n") + problem;
+            auto *node = make(db, label, QStringLiteral("dbc:") + it.key(), "database", theme::Tone::Warning);
+            node->setToolTip(0, QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace('\n', QStringLiteral("<br>"))));
+            node->setData(0, Qt::AccessibleTextRole, detail);
+        }
+    }
     auto *nodes=make(root,QStringLiteral("独立控件  %1").arg(registry_.views().size()),"group:views","layout");
     const auto sources=hub_->replaySources();
     for(const auto &v:registry_.views()){

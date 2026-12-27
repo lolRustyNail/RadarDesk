@@ -1,3 +1,9 @@
+# RadarDesk 0.10.4-preview · Recoverable project DBC references and validated device configuration
+
+- Opening a project distinguishes a missing/invalid configured DBC from an effective loaded dictionary. The affected channel's reference and diagnostic remain discoverable and portable across Save As; an unrelated same-name file is never selected automatically. Existing definitions, other channels, raw records and TX authorization remain independent.
+- Device-first v5 projects validate inner CAN/UART format metadata before replacing the current workspace. Malformed formats are rejected rather than silently replaced with plausible defaults; valid missing/empty settings retain offline defaults and builds without SerialPort preserve valid dormant formats.
+- [DBC recovery and path protection](docs/PROJECT_DBC_RECOVERY.md) · [Portable device settings](docs/PROJECT_DEVICE_SETTINGS.md) · [Verification](TESTING.md). Integrated native and hosted validation is pending; no physical device certification.
+
 # RadarDesk 0.10.3-preview · Whole-archive CAN match preview
 
 While a valid CAN replay is paused, open **Session → Whole-archive CAN search (整档查找 CAN 帧…)** to find previous/next exact frames even outside the rolling on-screen history. Choose an actually observed recorded CAN channel, exact numeric ID and standard/extended format, optionally contiguous byte values (`??` matches one byte). Each match previews its original archive ordinal, sequence, relative PC time, direction, CAN format and complete HEX. The search never wraps or moves playback, changes Trace state/bindings, opens a device or sends anything. Read failures invalidate only the corresponding active archive and keep TX locked.

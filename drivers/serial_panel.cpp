@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "drivers/serial_panel.h"
 #include "core/engine.h"
+#include "core/workspace_device_settings.h"
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -18,7 +19,6 @@
 #include <QTimer>
 #include <QSignalBlocker>
 #include <QRegularExpression>
-#include <cmath>
 namespace rd::drivers {
 SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hub_(h) {
     setObjectName("realSerialReceiver");
@@ -369,24 +369,13 @@ bool SerialPanel::applyWorkspaceConfig(const QString &source,const QJsonObject &
         return reject(QStringLiteral("UART 参数必须隶属于已添加的工作区来源。"));
     if(registry_.activeSources().contains(source))
         return reject(QStringLiteral("请先断开该真实 UART，再恢复工作区参数。"));
+    WorkspaceSerialFormat value;
+    if(!parseWorkspaceSerialFormat(json,&value,error))return false;
     SerialRxConfig draft;
-    const auto exactInt=[](const QJsonValue &v,int low,int high,int *dest){
-        if(!v.isDouble())return false;
-        const double n=v.toDouble();
-        if(!std::isfinite(n)||n<low||n>high||n!=int(n))return false;
-        *dest=int(n);return true;
-    };
-    if(!json.isEmpty()){
-        int version=0;
-        const auto parity=json.value("parity").toString();
-        if(!exactInt(json.value("schema"),1,1,&version)||
-           !exactInt(json.value("baud"),300,4000000,&draft.baud)||
-           !exactInt(json.value("dataBits"),5,8,&draft.dataBits)||
-           !exactInt(json.value("stopBits"),1,2,&draft.stopBits)||
-           !json.value("parity").isString()||(parity!="N"&&parity!="E"&&parity!="O"))
-            return reject(QStringLiteral("UART 工作区参数版本、波特率、数据位、校验或停止位无效。"));
-        draft.parity=parity.at(0);
-    }
+    draft.baud=value.baud;
+    draft.dataBits=value.dataBits;
+    draft.stopBits=value.stopBits;
+    draft.parity=value.parity;
     draft.allowTx=false;
     workspaceDrafts_.insert(source,draft);
     ++workspaceRevision_;
