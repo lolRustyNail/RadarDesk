@@ -32,3 +32,8 @@ Vector 的 [Trace 功能比较官方资料](https://support.vector.com/kb/sys_at
 首个实际原生测试发现普通 device-first 工作台使用另一套会话菜单构建器，漏接了新入口，已改为每个窗口共同复用唯一命令。随后高 DPI 实际截图发现状态文字两行裁切，调整状态最小行高/可访问说明与对话框布局，并增加实际文字所需高度、命中/取消/校验失败全部状态可见和 900×520 窗口内的三项断言后重测；不是忽略旧失败或删减原测试。最终截图均来自实际 Qt Widgets 对话框，未进行图像编辑。
 
 [真实浅色预览](images/archive-find-preview-light.png) · [真实深色 125% 预览](images/archive-find-preview-dark125.png)。这里只验证独立功能的 Linux 软件行为；后续融合整个工作区及真实 Windows CI 仍需重新验收。无真实 CAN/串口设备访问或发送；不宣称 2 GiB 极限速度。
+
+
+## 融合版实际复验 / Integrated 0.10.3-preview verification
+
+在准确 GitHub 0.10.2 候选 `fe229c6` 上重新融合并独立全量构建测试，实际测试源码 `ed34b3e`（tree `e874affcb7d333aeb46a15080338a22b388dd7d7`）。Qt 6.8.2 / GCC 14.2 Linux Release，SerialPort ON、ZLG SDK OFF。专项目标 **3/3 / 13.68 s**（核心 41/41、实际普通/最小高 DPI 界面各 42/42），另实际应用截图验收均 **43/43**。两档重新拍摄的实际合成预览 PNG 与上方图片逐字节相同，且检查了文本、完整预览及可见面积，无需重复存图。全量 CTest **83/83 / 335.15 s**，上一个候选全部 80 项实际生成的测试命令、参数、环境和超时保持一致。原记录 SHA、真实工作区状态和 TX 锁仍保留。详情见 [融合版实际测试](../TESTING.md)。依然需通过 Windows/Linux 托管 CI，无真实 CAN/串口访问/发送或硬件性能承诺。

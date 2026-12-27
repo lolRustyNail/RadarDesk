@@ -2,7 +2,7 @@
 
 While a valid CAN replay is paused, open **Session → Whole-archive CAN search (整档查找 CAN 帧…)** to find previous/next exact frames even outside the rolling on-screen history. Choose an actually observed recorded CAN channel, exact numeric ID and standard/extended format, optionally contiguous byte values (`??` matches one byte). Each match previews its original archive ordinal, sequence, relative PC time, direction, CAN format and complete HEX. The search never wraps or moves playback, changes Trace state/bindings, opens a device or sends anything. Read failures invalidate only the corresponding active archive and keep TX locked.
 
-[Usage, safety boundaries and independent native evidence](docs/ARCHIVE_CAN_FIND.md) · [Verification](TESTING.md). The combined release candidate still requires full integrated and hosted Windows/Linux verification. The screenshot below is from the independently verified native feature, not a claim of a completed integrated-release test.
+[Usage, safety boundaries and actual native evidence](docs/ARCHIVE_CAN_FIND.md) · [Verification](TESTING.md). Integrated Linux software verification passed all 83 tests; the exact synthetic preview below was reproduced byte-for-byte by the integrated app. Hosted Windows/Linux CI still gates release promotion.
 
 ![Actual native whole-archive match preview at 125% DPI on the independent synthetic fixture](docs/images/archive-find-preview-dark125.png)
 
