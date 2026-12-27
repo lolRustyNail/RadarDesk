@@ -35,8 +35,19 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed." }
     & cmake --build $BuildDir --config Release --parallel
     if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+    $TestStartedUtc = [DateTime]::UtcNow
     & ctest --test-dir $BuildDir -C Release --output-on-failure
-    if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
+    if ($LASTEXITCODE -ne 0) {
+        # Preserve the actual synthetic assertion text when Qt's GUI subsystem
+        # wrote no usable message to CTest. Do not dump captures or project files.
+        Get-ChildItem -LiteralPath $BuildDir -Filter "ui-audit-*.log" -File |
+            Where-Object { $_.LastWriteTimeUtc -ge $TestStartedUtc.AddSeconds(-1) } |
+            ForEach-Object {
+                Write-Host "UI audit diagnostics: $($_.Name)"
+                Get-Content -LiteralPath $_.FullName -Encoding UTF8
+            }
+        throw "Tests failed."
+    }
     if ($Deploy) {
         & (Join-Path $QtPrefix "bin/windeployqt.exe") --release "$BuildDir/bin/Release/RadarDesk.exe"
         if ($LASTEXITCODE -ne 0) { throw "windeployqt failed." }

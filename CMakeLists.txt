@@ -92,7 +92,9 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    set(_rd_gui_test_env "QT_QPA_PLATFORM=offscreen")
+    # Windows GUI-subsystem executables normally log to the debugger instead
+    # of CTest's stderr pipe. Force real native assertion output in all CI.
+    set(_rd_gui_test_env "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
     # The Qt offscreen plugin on Windows uses FreeType's directory font
     # database, not the native Windows font database. Official Qt kits no
     # longer bundle fonts. Supply existing system fonts to headless tests,
@@ -149,13 +151,13 @@ if(BUILD_TESTING)
     add_test(NAME desktop_strip_hidpi COMMAND workspace_desktop_strip_tests)
     set_tests_properties(desktop_strip_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
     add_test(NAME ui_audit_gui COMMAND RadarDesk --ui-audit --window-size 1366x768 --theme light)
-    set_tests_properties(ui_audit_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
+    set_tests_properties(ui_audit_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_gui.log" TIMEOUT 180)
     add_test(NAME ui_audit_narrow COMMAND RadarDesk --ui-audit --window-size 960x640 --theme light)
-    set_tests_properties(ui_audit_narrow PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
+    set_tests_properties(ui_audit_narrow PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_narrow.log" TIMEOUT 180)
     add_test(NAME ui_audit_minimum_hidpi COMMAND RadarDesk --ui-audit --window-size 900x520 --theme dark --font-size 11)
-    set_tests_properties(ui_audit_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 180)
+    set_tests_properties(ui_audit_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_minimum_hidpi.log;QT_SCALE_FACTOR=1.25" TIMEOUT 180)
     add_test(NAME ui_audit_small_hidpi COMMAND RadarDesk --ui-audit --window-size 1090x610 --theme dark --font-size 11)
-    set_tests_properties(ui_audit_small_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 180)
+    set_tests_properties(ui_audit_small_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_small_hidpi.log;QT_SCALE_FACTOR=1.25" TIMEOUT 180)
     add_test(NAME terminal_highlight_delegate_hidpi COMMAND terminal_highlight_delegate_tests)
     set_tests_properties(terminal_highlight_delegate_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
     add_test(NAME terminal_highlight_dialog_hidpi COMMAND terminal_highlight_dialog_tests)

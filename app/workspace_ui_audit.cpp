@@ -12,6 +12,8 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QEventLoop>
+#include <QFile>
+#include <QTextStream>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -186,17 +188,34 @@ bool saveDesktopFromUi(QWidget *button,const QString &name){
 }
 int runUiAuditRegression(MainWindow &w,const QString &screens){
     bool all=true;int checks=0;
-    auto check=[&](bool ok,const QString &what){++checks;all&=ok;qInfo().noquote()<<(ok?"PASS":"FAIL")<<what;return ok;};
+    // Fallback for headless Windows builds where the Qt GUI process can lose
+    // the stderr stream even though its exit status is correctly observed.
+    const auto logPath=qEnvironmentVariable("RADARDESK_UI_AUDIT_LOG");
+    QFile auditLog(logPath);
+    if(!logPath.isEmpty()&&!auditLog.open(QIODevice::WriteOnly|QIODevice::Text)){
+        qCritical().noquote()<<"Cannot open UI audit diagnostic log:"<<auditLog.errorString();
+        return 1;
+    }
+    const auto report=[&](const QString &line){
+        qInfo().noquote()<<line;
+        if(auditLog.isOpen()){auditLog.write(line.toUtf8()+"\n");auditLog.flush();}
+    };
+    const auto check=[&](bool ok,const QString &what){
+        ++checks;all&=ok;report(QStringLiteral("%1 %2").arg(ok?"PASS":"FAIL",what));return ok;};
+    const auto rectText=[](const QRect &r){return QStringLiteral("%1,%2 %3×%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());};
     auto shot=[&](const QString &name){if(screens.isEmpty())return;settle(120);w.statusBar()->clearMessage();QApplication::processEvents();QDir().mkpath(screens);check(w.grab().save(QDir(screens).filePath(name+".png")),"capture "+name);};
     settle(50);auto *canvas=w.workspaceFreeCanvas();auto *bar=w.findChild<QToolBar*>("mainToolbar");
     auto *layouts=w.findChild<QToolButton*>("workspaceLayoutMenu");
     if(!check(w.deviceWorkspaceMode()&&w.workspaceFreeLayout()&&canvas&&bar&&layouts&&idle(w)&&w.workspaceRegistry().devices().isEmpty()&&w.workspaceRegistry().views().isEmpty(),"fresh UI audit is empty, offline and free-layout enabled"))return 1;
-    qInfo()<<"actual outer"<<w.size()<<"toolbar"<<bar->geometry()<<"DPR"<<w.devicePixelRatioF();
+    report(QStringLiteral("viewport %1×%2 · toolbar %3 · DPR %4 · font pt %5 · font %6")
+           .arg(w.width()).arg(w.height()).arg(rectText(bar->geometry())).arg(w.devicePixelRatioF())
+           .arg(qApp->font().pointSizeF()).arg(qApp->font().family()));
     QSize expected=w.size();const auto args=QCoreApplication::arguments();const int sizeArg=args.indexOf("--window-size");
     if(sizeArg>=0&&sizeArg+1<args.size()){
         const auto parts=args.at(sizeArg+1).toLower().split('x');
         if(parts.size()==2)expected=QSize(parts[0].toInt(),parts[1].toInt());
     }
+    report(QStringLiteral("requested logical viewport %1×%2").arg(expected.width()).arg(expected.height()));
     check(w.size()==expected,"actual top-level viewport is the requested logical size, not inflated by toolbar or controls");
     auto *desktopStrip=w.findChild<QWidget*>("workspaceDesktopStrip");
     auto *desktop=w.findChild<QTabBar*>("workspaceDesktopTabs");
@@ -205,7 +224,11 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     for(const auto &id:{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle","recordingToggle",
                         "workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction","stopAllTx"}){
         auto *b=actionButton(w,bar,id);
-        visible&=b&&inside(bar,b)&&inside(&w,b)&&named(b)&&b->focusPolicy()!=Qt::NoFocus;
+        const bool hit=b&&inside(bar,b)&&inside(&w,b)&&named(b)&&b->focusPolicy()!=Qt::NoFocus;
+        visible&=hit;
+        report(QStringLiteral("toolbar %1 · rect %2 · visible/reachable %3")
+               .arg(QString::fromLatin1(id),b?rectText(mapped(bar,b)):QStringLiteral("missing"))
+               .arg(hit));
     }
     check(visible&&bar->height()<50&&!w.findChild<QToolBar*>("workspaceRibbonToolbar"),
           "single compact global row keeps all project, measurement and safety actions inside the actual viewport");
@@ -453,6 +476,7 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
         check(idle(w)&&binding(w,"trace")==can+"/can0"&&binding(w,"consoleDock")==can+"/can0"&&binding(w,"logDock")==can+"/can0",
               "exiting explicit synthetic replay clears scene and restores original offline device bindings with zero TX");
     }
-    qInfo()<<"UI AUDIT checks"<<checks<<(all?"ALL PASS":"FAILED");return all?0:1;
+    report(QStringLiteral("UI AUDIT checks %1 %2").arg(checks).arg(all?"ALL PASS":"FAILED"));
+    return all?0:1;
 }
 } // namespace rd
