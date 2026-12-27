@@ -15,6 +15,7 @@ class QTableWidget;
 class QTimer;
 class QPushButton;
 class QShowEvent;
+class QResizeEvent;
 
 namespace rd {
 struct ScopeSample {
@@ -77,6 +78,7 @@ class SignalScope final : public QWidget {
   protected:
     bool eventFilter(QObject *object, QEvent *event) override;
     void showEvent(QShowEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
 
   private:
     struct Series {
@@ -107,6 +109,11 @@ class SignalScope final : public QWidget {
     qsizetype bytes_ = 0;
     int count_ = 0;
     bool rebuildingLegend_ = false;
+    bool compactLegend_ = false, shortPane_ = false, sizingLegend_ = false;
+    QByteArray wideHeaderState_;
+    void updatePaneLayout();
+    void sizeLegend();
+    void activateLegendObservation(int row);
     static QString key(const ScopeSample &);
     static qsizetype sampleCost(const ScopeSample &);
     void dropFront(Series &);
@@ -114,7 +121,6 @@ class SignalScope final : public QWidget {
     void updateUi(bool rebuild = false);
     void buildLegend();
     void updateLegend();
-    void chooseAt(qint64 ns, int seriesIndex = -1);
     void setCursor(const ScopeSample &);
     void revealCursor();
     void updateCursorSummary();

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.0 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.1 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -29,6 +29,7 @@ target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
 add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h ui/can_tx_inspector_state.h
             ui/signal_scope.cpp ui/signal_scope.h ui/dbc_browser.cpp ui/dbc_browser.h
+            ui/replay_transport_strip.cpp ui/replay_transport_strip.h
             ui/session_manager.cpp ui/session_manager.h ui/fault_trigger_panel.cpp ui/fault_trigger_panel.h
             ui/channel_stats.cpp ui/channel_stats.h ui/theme.cpp ui/theme.h ui/demo_story_panel.cpp ui/demo_story_panel.h ui/device_workspace_widgets.cpp ui/device_workspace_widgets.h ui/free_workspace_canvas.cpp ui/free_workspace_canvas.h ui/workspace_desktop_strip.cpp ui/workspace_desktop_strip.h
             ui/terminal_highlight.cpp ui/terminal_highlight.h ui/terminal_highlight_dialog.cpp ui/terminal_highlight_dialog.h
@@ -80,7 +81,9 @@ endif()
 
 add_executable(RadarDesk WIN32 app/main.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/device_workspace.cpp app/workspace_regression.cpp app/workspace_regression.h app/free_workspace_regression.cpp app/free_workspace_regression.h app/workspace_ui_audit.cpp app/workspace_ui_audit.h app/terminal_highlight_regression.cpp app/terminal_highlight_regression.h app/compact_workspace_regression.cpp app/compact_workspace_regression.h app/tx_inspector_regression.cpp app/tx_inspector_regression.h ui/elided_label.h app/mainwindow.h)
 target_sources(RadarDesk PRIVATE app/dbc_provenance_regression.cpp app/dbc_provenance_regression.h
-                               app/replay_source_audit.cpp)
+                               app/replay_source_audit.cpp app/replay_transport_regression.cpp app/replay_transport_regression.h)
+target_sources(RadarDesk PRIVATE app/terminal_density_audit.cpp app/terminal_density_audit.h app/terminal_view_test_helpers.h)
+target_sources(RadarDesk PRIVATE app/data_first_workspace_regression.cpp app/data_first_workspace_regression.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
 
@@ -134,12 +137,28 @@ if(BUILD_TESTING)
 
     set_tests_properties(replay_archive_tests capture_contract_tests PROPERTIES TIMEOUT 180)
 
-    foreach(test IN ITEMS ui_panel tx_panel signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title)
+    foreach(test IN ITEMS ui_panel tx_panel signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_ui)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+
+    add_test(NAME signal_scope_hidpi_tests COMMAND signal_scope_tests)
+    set_tests_properties(signal_scope_hidpi_tests PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+    add_test(NAME replay_transport_strip_hidpi_tests COMMAND replay_transport_strip_tests)
+    set_tests_properties(replay_transport_strip_hidpi_tests PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+
+    add_executable(trace_compact_view_tests tests/trace_compact_view_test.cpp)
+    target_link_libraries(trace_compact_view_tests PRIVATE radardesk_ui)
+    add_test(NAME trace_compact_view_tests COMMAND trace_compact_view_tests)
+    add_test(NAME trace_compact_view_hidpi_tests COMMAND trace_compact_view_tests)
+    set_tests_properties(trace_compact_view_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 40)
+    set_tests_properties(trace_compact_view_hidpi_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 40)
 
     # Re-run the exact acceptance panel workflow at a fractional device scale.
     # Keep the default test at the host's normal DPI too.
@@ -167,6 +186,10 @@ if(BUILD_TESTING)
     set_tests_properties(free_workspace_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 180)
     add_test(NAME desktop_strip_hidpi COMMAND workspace_desktop_strip_tests)
     set_tests_properties(desktop_strip_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
+    add_test(NAME replay_transport_gui COMMAND RadarDesk --replay-transport-audit --window-size 1366x768 --theme light)
+    set_tests_properties(replay_transport_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    add_test(NAME replay_transport_minimum_hidpi COMMAND RadarDesk --replay-transport-audit --window-size 900x520 --theme dark --font-size 11)
+    set_tests_properties(replay_transport_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_COMPACT_REPLAY=1" TIMEOUT 60)
     add_test(NAME ui_audit_gui COMMAND RadarDesk --ui-audit --window-size 1366x768 --theme light)
     set_tests_properties(ui_audit_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_gui.log" TIMEOUT 180)
     add_test(NAME ui_audit_narrow COMMAND RadarDesk --ui-audit --window-size 960x640 --theme light)
@@ -179,6 +202,14 @@ if(BUILD_TESTING)
     set_tests_properties(terminal_highlight_delegate_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
     add_test(NAME terminal_highlight_dialog_hidpi COMMAND terminal_highlight_dialog_tests)
     set_tests_properties(terminal_highlight_dialog_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 60)
+    add_test(NAME data_first_workspace_gui COMMAND RadarDesk --data-first-workspace-audit --window-size 1366x768 --theme light)
+    set_tests_properties(data_first_workspace_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
+    add_test(NAME data_first_workspace_minimum_hidpi COMMAND RadarDesk --data-first-workspace-audit --window-size 900x520 --theme dark --font-size 11)
+    set_tests_properties(data_first_workspace_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_MINIMUM_DATA_FIRST=1" TIMEOUT 120)
+    add_test(NAME terminal_density_gui COMMAND RadarDesk --terminal-density-audit --window-size 1366x768 --theme light)
+    set_tests_properties(terminal_density_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
+    add_test(NAME terminal_density_hidpi COMMAND RadarDesk --terminal-density-audit --window-size 900x520 --theme dark --font-size 11)
+    set_tests_properties(terminal_density_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
     add_test(NAME terminal_highlight_gui COMMAND RadarDesk --terminal-highlight-audit --window-size 1366x768 --theme light)
     set_tests_properties(terminal_highlight_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
     add_test(NAME terminal_highlight_hidpi COMMAND RadarDesk --terminal-highlight-audit --window-size 1090x610 --theme dark --font-size 11)

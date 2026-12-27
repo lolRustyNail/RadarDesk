@@ -307,10 +307,10 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     freeLayoutAction_->setObjectName("workspaceFreeLayoutAction");freeLayoutAction_->setShortcut(QKeySequence("Ctrl+Shift+L"));
     theme::decorate(freeLayoutAction_,"layout",QStringLiteral("切换自由画布 / 停靠布局 · Ctrl+Shift+L"));
     connect(freeLayoutAction_,&QAction::toggled,this,&MainWindow::setWorkspaceFreeLayout);
-    canvasTileAction_=windowMenu->addAction(QStringLiteral("自由画布 · 网格平铺"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeTiled();});
+    canvasTileAction_=windowMenu->addAction(QStringLiteral("自由画布 · 网格平铺"),this,&MainWindow::tileWorkspaceControls);
     canvasTileAction_->setObjectName("workspaceTileAction");
     canvasTileAction_->setShortcut(QKeySequence("Ctrl+Shift+G"));
-    theme::decorate(canvasTileAction_,"grid",QStringLiteral("平铺可见控件 · Ctrl+Shift+G；仅调整布局，不改变数据或绑定"));
+    theme::decorate(canvasTileAction_,"grid",QStringLiteral("平铺可见控件 · Ctrl+Shift+G；四种调试控件优先数据，窄屏纵向滚动；不改变数据或绑定"));
     canvasCascadeAction_=windowMenu->addAction(QStringLiteral("自由画布 · 层叠排列"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeCascaded();});
     canvasCascadeAction_->setObjectName("workspaceCascadeAction");
     canvasCascadeAction_->setShortcut(QKeySequence("Ctrl+Shift+J"));
@@ -801,6 +801,36 @@ void MainWindow::restoreWorkspaceDeviceSettings(const QJsonObject &settings) {
         }
     }
 }
+void MainWindow::tileWorkspaceControls() {
+    if (!deviceFirst_ || !freeWorkspaceMode_ || !freeCanvas_)
+        return;
+    QStringList ordered{QString(), QString(), QString(), QString()};
+    int visible = 0;
+    bool diagnostic = true;
+    for (const auto &view : registry_.views()) {
+        if (!freeCanvas_->controlVisible(view.id))
+            continue;
+        ++visible;
+        int slot = -1;
+        switch (view.kind) {
+        case ViewKind::Trace: slot = 0; break;
+        case ViewKind::Console: slot = 1; break;
+        case ViewKind::Log: slot = 2; break;
+        case ViewKind::Uart: slot = 3; break;
+        default: break;
+        }
+        if (slot < 0 || !ordered.at(slot).isEmpty()) {
+            diagnostic = false;
+            continue;
+        }
+        ordered[slot] = view.id;
+    }
+    if (diagnostic && visible == 4 && freeCanvas_->arrangeDiagnosticTiled(ordered)) {
+        statusBar()->showMessage(QStringLiteral("四窗数据优先平铺 · 窄屏可滚动或聚焦 · 不改变数据、订阅与授权"), 3000);
+        return;
+    }
+    freeCanvas_->arrangeTiled();
+}
 void MainWindow::toggleWorkspaceFocus(){
     if(!deviceFirst_)return;
     if(freeWorkspaceMode_){
@@ -956,13 +986,15 @@ bool MainWindow::createWorkspaceViewUi(const ViewProfile &p) {
             auto *vl=new QVBoxLayout(uart);vl->setContentsMargins(0,0,0,0);vl->setSpacing(3);
             vl->addWidget(m.terminal,1);
 #ifdef RADARDESK_HAVE_SERIALPORT
-            auto *row=new QHBoxLayout;row->setContentsMargins(4,0,4,3);
+            auto *sender=new QWidget(uart);sender->setObjectName("workspaceUartCommandRow");
+            auto *row=new QHBoxLayout(sender);row->setContentsMargins(4,0,4,3);
             m.uartInput=new QLineEdit(uart);m.uartInput->setPlaceholderText(QStringLiteral("真实串口发送（需在设备中授权）"));m.uartInput->setMaxLength(8192);
             m.uartInput->setObjectName("workspaceUartInput");
             m.uartHex=new QCheckBox(QStringLiteral("HEX"),uart);
             m.uartSuffix=new QComboBox(uart);m.uartSuffix->addItems({QStringLiteral("无结尾"),"LF","CRLF"});
             m.uartSend=new QPushButton(QStringLiteral("发送"),uart);m.uartSend->setObjectName("workspaceUartSend");m.uartSend->setEnabled(false);
-            row->addWidget(m.uartInput,1);row->addWidget(m.uartHex);row->addWidget(m.uartSuffix);row->addWidget(m.uartSend);vl->addLayout(row);
+            row->addWidget(m.uartInput,1);row->addWidget(m.uartHex);row->addWidget(m.uartSuffix);row->addWidget(m.uartSend);vl->addWidget(sender);
+            m.terminal->setWorkspaceUartCommandRow(sender,m.uartSend);
             connect(m.uartSend,&QPushButton::clicked,this,[this,id=p.id]{sendWorkspaceUart(id);});
             connect(m.uartInput,&QLineEdit::returnPressed,this,[this,id=p.id]{sendWorkspaceUart(id);});
 #endif
@@ -998,7 +1030,7 @@ bool MainWindow::createWorkspaceViewUi(const ViewProfile &p) {
         dock->setFeatures(QDockWidget::DockWidgetClosable|QDockWidget::DockWidgetMovable|QDockWidget::DockWidgetFloatable);
         dock->hide();
     }
-    if(m.trace)m.trace->resetWorkspaceConfiguration();
+    if(m.trace){m.trace->setOuterBindingHeader(true);m.trace->resetWorkspaceConfiguration();}
     if(m.terminal){m.terminal->setOuterBindingHeader(true);m.terminal->resetWorkspaceConfiguration();}
     resetWorkspaceViewBinding(m);
     workspaceViews_.insert(p.id,m);
@@ -1046,7 +1078,7 @@ bool MainWindow::removeWorkspaceView(const QString &id) {
     for(const auto &v:freeCanvasCache_.value("order").toArray())if(v.toString()!=id)cachedOrder.append(v);
     freeCanvasCache_["order"]=cachedOrder;if(freeCanvasCache_.value("active").toString()==id)freeCanvasCache_["active"]=QString();
     resetWorkspaceViewBinding(m);
-    if(m.trace)m.trace->resetWorkspaceConfiguration();
+    if(m.trace){m.trace->setOuterBindingHeader(false);m.trace->resetWorkspaceConfiguration();}
     if(m.terminal){m.terminal->setOuterBindingHeader(false);m.terminal->resetWorkspaceConfiguration();}
     if(m.tx)m.tx->clearWorkspaceDrafts();
     if(p->kind==ViewKind::Tx||p->kind==ViewKind::Console||p->kind==ViewKind::Uart)stopTx();

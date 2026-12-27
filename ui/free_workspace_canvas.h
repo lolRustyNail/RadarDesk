@@ -45,6 +45,9 @@ public:
                                      bool allowSubset, QString *error = nullptr);
     bool applyPresentation(const QJsonObject &value);
     void arrangeTiled();
+    // Explicit four-reader arrangement, never applied during automatic resize
+    // or restoration of user-saved geometry. Order: Trace, CLI, Log, UART.
+    bool arrangeDiagnosticTiled(const QStringList &ordered);
     void arrangeCascaded();
     void toggleFocused();
 

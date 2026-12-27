@@ -230,6 +230,7 @@ class MainWindow final : public QMainWindow {
     QJsonObject workspaceDeviceSettings() const;
     void restoreWorkspaceDeviceSettings(const QJsonObject &);
     void toggleWorkspaceFocus();
+    void tileWorkspaceControls();
     void refreshWorkspaceBindings();
     void hideUnregisteredDocks();
     void syncWorkspaceCanvas();
@@ -314,7 +315,6 @@ class MainWindow final : public QMainWindow {
     qint64 pendingReplaySeek_ = -1;
     bool replaySeeking_ = false, replayOpening_ = false;
     QComboBox *replaySpeed_ = nullptr;
-    QLabel *replayTime_ = nullptr;
     QElapsedTimer healthClock_;
     quint64 lastHealthAccepted_ = 0;
     qint64 lastHealthMs_ = 0;

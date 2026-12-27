@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app/terminal_highlight_regression.h"
 #include "app/mainwindow.h"
+#include "app/terminal_view_test_helpers.h"
 #include "ui/trace_terminal.h"
 #include "ui/terminal_highlight_dialog.h"
 #include "ui/terminal_highlight_delegate.h"
@@ -73,9 +74,8 @@ QStringList textRows(TerminalPanel *p,bool payloadOnly=true){
 bool testDialog(TerminalPanel *p, bool commit, const QString &screen, bool *invalidBlocked, bool *colorPreview) {
     auto *open=p?p->findChild<QPushButton*>("terminalHighlightRules"):nullptr;
     qInfo()<<"Aa dialog attempt"<<commit<<"button"<<open<<"visible"<<(open&&open->isVisible())<<"enabled"<<(open&&open->isEnabled())<<"panel visible"<<(p&&p->isVisible());
-    if(!open||!open->isVisible()||!open->isEnabled())return false;
-    for(auto *parent=open->parentWidget();parent;parent=parent->parentWidget())
-        if(auto *scroll=qobject_cast<QScrollArea*>(parent))scroll->ensureWidgetVisible(open);
+    if(!open||!open->isEnabled())return false;
+    if(open->isVisible())makeTerminalWidgetReachable(open);
     settle(40);
     bool acted=false,closed=false,clicked=false;QTimer poll,timeout;
     QObject::connect(open,&QPushButton::clicked,&poll,[&]{clicked=true;});poll.setInterval(40);timeout.setSingleShot(true);
@@ -106,9 +106,11 @@ bool testDialog(TerminalPanel *p, bool commit, const QString &screen, bool *inva
         QObject::connect(dialog,commit?&QDialog::accepted:&QDialog::rejected,&poll,[&]{closed=true;});
         click(box->button(commit&&acted?QDialogButtonBox::Ok:QDialogButtonBox::Cancel));
     });
-    timeout.start(4500);poll.start();click(open);settle(80);poll.stop();timeout.stop();
+    timeout.start(4500);poll.start();
+    const bool reached=withTerminalViewControls(p,open,[&]{click(open);return clicked;});
+    settle(80);poll.stop();timeout.stop();
     qInfo()<<"Aa actual button clicked"<<clicked<<"modal edited"<<acted<<"closed signal"<<closed<<"active modal"<<QApplication::activeModalWidget();
-    return clicked&&acted&&closed&&!QApplication::activeModalWidget();
+    return reached&&clicked&&acted&&closed&&!QApplication::activeModalWidget();
 }
 void injectLine(EventHub &hub, bool serial, quint32 id, const QByteArray &line, QVector<QByteArray> *expected=nullptr){
     QByteArray bytes=line+"\r\n";

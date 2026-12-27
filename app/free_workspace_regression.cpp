@@ -7,6 +7,13 @@
 #include <QDebug>
 #include <QDir>
 #include <QDockWidget>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QTableView>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -77,6 +84,19 @@ void drag(QWidget *target,const QPoint &local,const QPoint &delta) {
     // next mouse gesture so it targets the updated frame rather than stale
     // corner hit regions. This is not a geometry fallback.
     settle(260);
+}
+void key(QWidget *target,int code) {
+    QKeyEvent down(QEvent::KeyPress,code,Qt::NoModifier),up(QEvent::KeyRelease,code,Qt::NoModifier);
+    QApplication::sendEvent(target,&down);QApplication::sendEvent(target,&up);settle();
+}
+bool click(QWidget *target) {
+    if(!target||!target->isVisible()||!target->isEnabled())return false;
+    const auto center=target->mapToGlobal(target->rect().center());
+    pointer(target,QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton);
+    pointer(target,QEvent::MouseButtonRelease,center,Qt::LeftButton,Qt::NoButton);settle(70);return true;
+}
+QRect mapped(QWidget *host,QWidget *child) {
+    return host&&child?QRect(child->mapTo(host,QPoint()),child->size()):QRect();
 }
 QPoint titleHandle(QMdiSubWindow *window) {
     QStyleOptionTitleBar opt;opt.initFrom(window);
@@ -186,9 +206,11 @@ int runFreeWorkspaceRegression(MainWindow &w,const QString &screens) {
     check(binding(w,"trace")==can+"/can0"&&binding(w,"trace2")==can+"/can0"&&idle(w),
           "mouse movement and resize preserve bindings and the offline guard");
     shot("03-after-mouse-drag-resize");
-    // Confirm the outer subwindow can become smaller than its large Trace
-    // content, without forcing the whole workspace wider or resizing another
-    // control. The scroll host must make overflow accessible inside this view.
+    // Confirm native shrink still preserves independent geometry and a pinned
+    // source header. Trace now reflows its own low-frequency tools, so an
+    // artificial outer body scrollbar is no longer required at this size.
+    // Verify the real replacement data/tool path and separately exercise a
+    // truly oversized non-adaptive body below.
     const QPoint shrink(qMin(-64,260-grown.width()),qMin(-45,175-grown.height()));
     drag(a,a->rect().bottomRight()-QPoint(1,1),shrink);
     const QRect compact=a->geometry();auto *scroll=a->findChild<QScrollArea*>("freeWorkspaceScroll_trace");
@@ -197,12 +219,59 @@ int runFreeWorkspaceRegression(MainWindow &w,const QString &screens) {
     const QRect headerRect=header?QRect(header->mapTo(a,QPoint()),header->size()):QRect();
     qInfo()<<"native compact resize"<<grown<<"->"<<compact<<"outer scroll"<<(scroll?scroll->horizontalScrollBar()->maximum():-1)
            <<"body scroll"<<(bodyScroll?bodyScroll->horizontalScrollBar()->maximum():-1)<<"header"<<headerRect;
+    auto *table=a->findChild<QTableView*>("traceTable");
+    auto *tools=a->findChild<QPushButton*>("traceCompactTools");
+    const QRect dataRegion=table&&bodyScroll?mapped(bodyScroll->viewport(),table->viewport()).intersected(bodyScroll->viewport()->rect()):QRect();
     check(compact.width()<grown.width()-40&&compact.height()<grown.height()-25&&b->geometry()==b0&&
-          scroll&&scroll->horizontalScrollBar()->maximum()==0&&bodyScroll&&bodyScroll->horizontalScrollBar()->maximum()>0&&
-          header&&header->isVisible()&&a->rect().contains(headerRect),
-          "independent control shrinks below content width, accessible body scrolls while entire source header stays pinned");
+          scroll&&scroll->horizontalScrollBar()->maximum()==0&&bodyScroll&&header&&header->isVisible()&&a->rect().contains(headerRect)&&
+          table&&table->isVisible()&&dataRegion.height()>=table->verticalHeader()->defaultSectionSize()&&
+          tools&&tools->isVisible()&&bodyScroll->viewport()->rect().contains(mapped(bodyScroll->viewport(),tools)),
+          "native independent Trace shrink preserves pinned source, real data row capacity and physically reachable compact tools");
+    auto *traceColumns=table?table->horizontalScrollBar():nullptr;
+    bool columnScroll=false;
+    if(traceColumns&&traceColumns->isVisible()&&traceColumns->maximum()>traceColumns->minimum()){
+        key(traceColumns,Qt::Key_Home);const bool start=traceColumns->value()==traceColumns->minimum();
+        key(traceColumns,Qt::Key_End);const bool end=traceColumns->value()==traceColumns->maximum()&&mapped(a,header)==headerRect;
+        key(traceColumns,Qt::Key_Home);columnScroll=start&&end&&traceColumns->value()==traceColumns->minimum();
+    }
+    check(columnScroll&&mapped(a,header)==headerRect&&a->geometry()==compact&&b->geometry()==b0&&idle(w),
+          "actual Trace data column scrollbar reaches hidden columns and returns, leaving source and independent layout pinned");
+    auto *dialog=a->findChild<QDialog*>("traceCompactToolsDialog");
+    auto *search=a->findChild<QLineEdit*>("traceSearch");
+    const bool opened=click(tools)&&dialog&&dialog->isVisible()&&search&&search->isVisible()&&dialog->isAncestorOf(search);
+    auto *buttons=dialog?dialog->findChild<QDialogButtonBox*>():nullptr;
+    const bool toolsClosed=buttons&&click(buttons->button(QDialogButtonBox::Close))&&!dialog->isVisible();
+    check(opened&&toolsClosed&&mapped(a,header)==headerRect&&a->geometry()==compact&&b->geometry()==b0&&idle(w),
+          "real compact tools open the original Trace editor and close without moving the source, windows or authorization");
     drag(a,a->rect().bottomRight()-QPoint(1,1),QPoint(grown.width()-compact.width(),grown.height()-compact.height()));
     check(a->geometry().size()==grown.size()&&b->geometry()==b0,"mouse expands compact control back to prior size independently");
+
+    // Preserve the original outer/body overflow gate with a genuinely large
+    // non-adaptive bound panel. Only scroll the offline TX plan; do not edit
+    // drafts, authorize, or invoke any transmit action.
+    w.showWorkspaceView("tx");settle(70);auto *large=canvas->window("tx");
+    const QRect traceBeforeLarge=a->geometry();
+    if(large){large->setGeometry(QRect(22,20,qMax(400,initial.width()),qMax(265,initial.height())));canvas->activateControl("tx");settle(260);}
+    const QRect largeBefore=large?large->geometry():QRect();
+    if(large)drag(large,large->rect().bottomRight()-QPoint(1,1),QPoint(260-largeBefore.width(),175-largeBefore.height()));
+    auto *largeOuter=large?large->findChild<QScrollArea*>("freeWorkspaceScroll_tx"):nullptr;
+    auto *largeBody=large?large->findChild<QScrollArea*>("sourceBodyScroll"):nullptr;
+    auto *largeHeader=large?large->findChild<QWidget*>("sourcePaneHeader"):nullptr;
+    auto *largeBar=largeBody?largeBody->horizontalScrollBar():nullptr;
+    const QRect largeCompact=large?large->geometry():QRect(),largeHeaderRect=mapped(large,largeHeader);
+    qInfo()<<"native oversized TX panel shrink"<<largeBefore<<largeCompact<<"outer/body horizontal"<<(largeOuter?largeOuter->horizontalScrollBar()->maximum():-1)<<(largeBar?largeBar->maximum():-1);
+    bool bodyJourney=false;
+    if(largeBar&&largeBar->isVisible()&&largeBar->maximum()>largeBar->minimum()){
+        key(largeBar,Qt::Key_Home);const bool start=largeBar->value()==largeBar->minimum();
+        key(largeBar,Qt::Key_End);const bool end=largeBar->value()==largeBar->maximum()&&mapped(large,largeHeader)==largeHeaderRect;
+        key(largeBar,Qt::Key_Home);bodyJourney=start&&end&&largeBar->value()==largeBar->minimum();
+    }
+    check(large&&largeCompact.width()<largeBefore.width()-40&&largeCompact.height()<largeBefore.height()-25&&
+          largeOuter&&largeOuter->horizontalScrollBar()->maximum()==0&&bodyJourney&&largeHeader&&largeHeader->isVisible()&&
+          large->rect().contains(largeHeaderRect)&&mapped(large,largeHeader)==largeHeaderRect&&a->geometry()==traceBeforeLarge&&
+          b->geometry()==b0&&binding(w,"tx")==can+"/can1"&&idle(w),
+          "genuinely oversized independent offline panel retains accessible body overflow, pinned source and no TX");
+    w.hideWorkspaceView("tx");canvas->activateControl("trace");settle(50);
     const QRect normal=a->geometry();a->showMaximized();settle(40);
     check(a->isMaximized(),"native internal maximize works");
     a->showNormal();settle(40);

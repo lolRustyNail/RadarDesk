@@ -41,6 +41,11 @@ int main(int argc, char **argv) {
     app.setApplicationName("RadarDeskBurnIn");
     rd::theme::apply(app);
     const QStringList args = app.arguments();
+    // Accounting and display-quality are intentionally separate: the
+    // recorder must not be confused with the bounded display stream.
+    const bool requireZeroLoss = args.contains("--require-zero-loss");
+    const bool traceOnly = args.contains("--trace-only");
+    const bool noFollow = args.contains("--no-follow"); // diagnostic only
     int seconds = 55;
     if (const int i = args.indexOf("--seconds"); i >= 0 && i + 1 < args.size()) {
         bool ok = false;
@@ -79,7 +84,7 @@ int main(int argc, char **argv) {
         }
         auto *follow = w.findChild<QCheckBox *>("traceFollow");
         if (follow)
-            follow->setChecked(true);
+            follow->setChecked(!noFollow);
         QElapsedTimer elapsed, probeClock;
         elapsed.start();
         probeClock.start();
@@ -113,10 +118,22 @@ int main(int argc, char **argv) {
         hub->startMock();
         qInfo()
             << "START" << durationMs << "ms actual native Qt Widgets burn-in, synthetic target 2400/s, baseline RSS KiB"
-            << statusKiB("VmRSS");
-        QTimer::singleShot(durationMs * 44 / 100, &w, [&] { w.showScope(); });
-        QTimer::singleShot(durationMs * 66 / 100, &w, [&] { w.showStats(); });
-        QTimer::singleShot(durationMs * 84 / 100, &w, [&] { w.showTrace(); });
+            << statusKiB("VmRSS") << "profile" << (traceOnly ? "trace-only" : "mixed")
+            << "follow" << !noFollow << "requireZeroLoss" << requireZeroLoss;
+        auto stage = [&](const char *name) {
+            const auto h = hub->health();
+            qInfo().noquote() << "STAGE" << name << "ms" << elapsed.elapsed()
+                              << "accepted" << h.accepted - base.accepted << "observed" << observed
+                              << "recorded" << h.recorded - base.recorded
+                              << "drop ingress/display/record" << h.ingressDropped - base.ingressDropped
+                              << h.displayDropped - base.displayDropped << h.recordDropped - base.recordDropped;
+        };
+        stage("trace-start");
+        if (!traceOnly) {
+            QTimer::singleShot(durationMs * 44 / 100, &w, [&] { stage("scope-start"); w.showScope(); });
+            QTimer::singleShot(durationMs * 66 / 100, &w, [&] { stage("stats-start"); w.showStats(); });
+            QTimer::singleShot(durationMs * 84 / 100, &w, [&] { stage("trace-return"); w.showTrace(); });
+        }
         waitFor(durationMs);
         const auto runMs = elapsed.elapsed();
         probe.stop();
@@ -149,6 +166,12 @@ int main(int argc, char **argv) {
         bool okay = accepted > 80000 && recorded + record == accepted && observed + display == accepted &&
                     h.historyBytes <= 24 * 1024 * 1024 && h.historyEvicted > 0 &&
                     hub->snapshot().size() <= 25000 && intervals.size() > 300;
+        const bool noLoss = ingress == 0 && display == 0 && record == 0 &&
+                            recorded == accepted && observed == accepted;
+        qInfo() << "ZERO-LOSS QUALITY" << (noLoss ? "PASS" : "FAIL")
+                << (requireZeroLoss ? "(required)" : "(reported only)");
+        if (requireZeroLoss)
+            okay = okay && noLoss;
         qInfo() << "SCOPE series" << (scope ? scope->seriesCount() : -1) << "samples"
                 << (scope ? scope->retainedSampleCount() : -1) << "retained bytes"
                 << (scope ? scope->retainedBytes() : -1) << "evictions"

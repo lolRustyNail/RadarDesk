@@ -1,3 +1,11 @@
+# RadarDesk 0.10.1-preview · Data-first diagnostic readers and offline replay
+
+The four common independent readers put data first and move low-frequency commands into native tools. Use **View → Free canvas grid Tile (Ctrl+Shift+G)** or the bottom layout menu: a wide workspace gives Trace the full top row and three terminals below; a narrow workspace uses two rows with vertical scrolling when needed. Existing Focus, filters, source bindings, independent selections, raw evidence, and TX locks are retained. No saved project is tiled automatically. The replay strip adapts to its allocated width, and Signal Scope distinguishes the latest displayed RX observation from the selected historical event.
+
+[Four-reader workflow and native evidence](docs/DATA_FIRST_WORKSPACE_V0101.md) · [Trace tools](docs/TRACE_DATA_FIRST_COMPACT.md) · [Terminal controls](docs/TERMINAL_DATA_DENSITY.md) · [Replay controls](docs/REPLAY_TRANSPORT.md) · [Signal Scope](ui/SIGNAL_SCOPE.md) · [Verification](TESTING.md)
+
+![Actual native 900×520 dark 125% data-first layout showing four complete first data rows](docs/images/data-first-v0101-minimum.png)
+
 # RadarDesk 0.10.0-preview · Recorded-source index, DBC provenance and local Windows launch
 
 Replay lists **actually observed** CAN/UART aliases from the complete validated recording, including sources outside the bounded display history; a file-only alias is not saved as a physical binding. DBC comparisons identify the parsing definition at recording start versus the current mapping, without copying or automatically loading a DBC file. A checked local Windows launcher accompanies the EXE-only CI artifact, using the explicitly selected matching Qt kit and no bundled runtime or installer.

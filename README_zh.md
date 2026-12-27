@@ -1,3 +1,11 @@
+# RadarDesk 0.10.1-preview — 数据优先调试控件与离线回放
+
+四种常用独立控件（Trace、CAN CLI、CAN Log、UART）优先显示真实数据。使用底部布局菜单的网格平铺，或 **Ctrl+Shift+G**：宽工作区上方由 Trace 通栏、下方并列三个终端；窄工作区改为两行，必要时可纵向滚动，不把 UART 挤进不可见第三列。低频设置移入原生工具入口，原有筛选、绑定、独立选区、聚焦、安全门禁不变。不自动改动已保存工程布局。回放栏按自身空间自适应，趋势观察区明确区分最新 RX 和历史选中帧。
+
+[四窗工作流与真实界面](docs/DATA_FIRST_WORKSPACE_V0101.md) · [Trace 工具](docs/TRACE_DATA_FIRST_COMPACT.md) · [终端设置](docs/TERMINAL_DATA_DENSITY.md) · [回放栏](docs/REPLAY_TRANSPORT.md) · [趋势观察](ui/SIGNAL_SCOPE.md) · [测试](TESTING.md)
+
+![实际900×520 dark 125%，四种控件完整真实首行](docs/images/data-first-v0101-minimum.png)
+
 # RadarDesk 0.10.0-preview — 真实回放来源、DBC 定义依据与 Windows 启动
 
 离线回放先严格校验全文件并生成实际观察到的 CAN / UART 来源列表，不再局限于当前显示缓存；仅配置未观察到数据的名称不冒充实测来源，记录临时别名不保存成物理绑定。新记录标注录制开始时的解析 DBC 指纹，与当前显式映射比较，不复制、不自动查找或加载 DBC。Windows EXE-only 测试产物增加本地 Qt 环境检查与启动工具，不打包 Qt / VC++ 运行库，不联网安装、不自动连接设备。

@@ -3,6 +3,7 @@
 #include "ui/theme.h"
 #include "ui/terminal_highlight_delegate.h"
 #include "ui/terminal_highlight_dialog.h"
+#include "ui/device_workspace_widgets.h"
 #include <QAbstractTableModel>
 #include <QSortFilterProxyModel>
 #include <QStyledItemDelegate>
@@ -16,6 +17,11 @@
 #include <QHeaderView>
 #include <QVBoxLayout>
 #include <QFrame>
+#include <QAbstractScrollArea>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QGridLayout>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QComboBox>
@@ -35,6 +41,10 @@
 #include <QVariant>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QScrollArea>
+#include <QResizeEvent>
+#include <QPersistentModelIndex>
+#include <QEvent>
 #include <QItemSelectionModel>
 #include <QTimer>
 #include <QSpinBox>
@@ -1065,7 +1075,10 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(5, 5, 5, 5);
     layout->setSpacing(4);
-    auto *bar = new QHBoxLayout;
+    wideFilterHost_ = new QWidget(this);
+    wideFilterHost_->setObjectName(QStringLiteral("traceWideFilterRow"));
+    auto *bar = wideFilterRow_ = new QHBoxLayout(wideFilterHost_);
+    bar->setContentsMargins(0, 0, 0, 0);
     bar->setSpacing(5);
     channel_ = choices(this, {QStringLiteral("全部"), QStringLiteral("CAN0"), QStringLiteral("CAN1")});
     channel_->setObjectName("traceChannel");
@@ -1101,19 +1114,21 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     changedOnly_->setToolTip(
         QStringLiteral("只显示已知连续前序帧的 payload "
                        "字节或长度发生变化的事件；未知来源/断点不冒充变化。汇总按最新帧。仅影响显示。"));
-    auto *clear = new QPushButton(QStringLiteral("重置"), this);
+    auto *clear = clearButton_ = new QPushButton(QStringLiteral("重置"), this);
     clear->setToolTip(QStringLiteral("清除所有显示筛选"));
     secondaryButton(clear, QStringLiteral("reset"));
     clear->setObjectName("traceClearFilters");
-    bar->addWidget(label(QStringLiteral("通道"), this));
+    channelCaption_ = label(QStringLiteral("通道"), this);
+    directionCaption_ = label(QStringLiteral("方向"), this);
+    bar->addWidget(channelCaption_);
     bar->addWidget(channel_);
-    bar->addWidget(label(QStringLiteral("方向"), this));
+    bar->addWidget(directionCaption_);
     bar->addWidget(direction_);
     bar->addWidget(id_);
     bar->addWidget(hex_);
     bar->addWidget(clear);
-    layout->addLayout(bar);
-    auto *advancedButton = new QPushButton(QStringLiteral("高级筛选"), this);
+    layout->addWidget(wideFilterHost_);
+    auto *advancedButton = advancedButton_ = new QPushButton(QStringLiteral("高级筛选"), this);
     secondaryButton(advancedButton, QStringLiteral("filter"));
     advancedButton->setObjectName("traceAdvancedFilters");
     auto *advancedMenu = new QMenu(advancedButton);
@@ -1154,7 +1169,10 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     filterStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     bar->addWidget(filterStatus_, 1);
 
-    auto *actions = new QHBoxLayout;
+    wideActionHost_ = new QWidget(this);
+    wideActionHost_->setObjectName(QStringLiteral("traceWideActionRow"));
+    auto *actions = wideActionRow_ = new QHBoxLayout(wideActionHost_);
+    actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(5);
     follow_ = new QCheckBox(QStringLiteral("跟随最新"), this);
     follow_->setObjectName("traceFollow");
@@ -1165,7 +1183,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     search_->setMinimumWidth(90);
     search_->setMaximumWidth(220);
     search_->setClearButtonEnabled(true);
-    auto *next = new QPushButton(QStringLiteral("下一项"), this);
+    auto *next = nextButton_ = new QPushButton(QStringLiteral("下一项"), this);
     next->setObjectName("traceNext");
     secondaryButton(next, QStringLiteral("next"));
     auto *copy = new QPushButton(QStringLiteral("复制选中行"), this);
@@ -1181,13 +1199,13 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     exportCsv->setObjectName("traceExportCsv");
     secondaryButton(exportCsv, QStringLiteral("export"));
 
-    auto *columnButton = new QPushButton(QStringLiteral("列设置"), this);
+    auto *columnButton = columnButton_ = new QPushButton(QStringLiteral("列设置"), this);
     columnButton->setObjectName("traceColumns");
     secondaryButton(columnButton, QStringLiteral("layout"));
     columns_ = new QMenu(columnButton);
     columnButton->setMenu(columns_);
     actions->addWidget(columnButton);
-    auto *more = new QPushButton(QStringLiteral("更多"), this);
+    auto *more = moreButton_ = new QPushButton(QStringLiteral("更多"), this);
     more->setObjectName("traceMoreActions");
     secondaryButton(more);
     more->setToolTip(QStringLiteral("复制选中行和导出当前原始帧 CSV"));
@@ -1202,7 +1220,73 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     moreAction->setDefaultWidget(morePanel);
     moreMenu->addAction(moreAction);
     actions->addWidget(more);
-    layout->addLayout(actions);
+    layout->addWidget(wideActionHost_);
+    compactHost_ = new QWidget(this);
+    compactHost_->setObjectName(QStringLiteral("traceCompactRow"));
+    compactRow_ = new QHBoxLayout(compactHost_);
+    compactRow_->setContentsMargins(0, 0, 0, 0);
+    compactRow_->setSpacing(4);
+    toolsButton_ = new QPushButton(QStringLiteral("筛选/显示…"), compactHost_);
+    toolsButton_->setObjectName(QStringLiteral("traceCompactTools"));
+    toolsButton_->setAccessibleName(QStringLiteral("Trace 筛选与显示工具"));
+    secondaryButton(toolsButton_);
+    compactSummary_ = elidingStatusLabel(QString(), compactHost_);
+    compactSummary_->setObjectName(QStringLiteral("traceCompactStatus"));
+    compactRow_->addWidget(toolsButton_);
+    compactRow_->addWidget(compactSummary_, 1);
+    compactHost_->hide();
+    layout->addWidget(compactHost_);
+
+    // A native modal dialog hosts the real, existing widgets only when the
+    // workspace is too short or narrow for both full rows. No second filters.
+    compactTools_ = new QDialog(this);
+    compactTools_->setObjectName(QStringLiteral("traceCompactToolsDialog"));
+    compactTools_->setWindowTitle(QStringLiteral("Trace · 筛选与显示"));
+    compactTools_->setWindowModality(Qt::WindowModal);
+    auto *toolsLayout = new QVBoxLayout(compactTools_);
+    toolsLayout->setContentsMargins(12, 12, 12, 12);
+    toolsLayout->setSpacing(8);
+    toolsGrid_ = new QGridLayout;
+    toolsGrid_->setHorizontalSpacing(8);
+    toolsGrid_->setVerticalSpacing(7);
+    toolsGrid_->setColumnStretch(1, 1);
+    toolsLayout->addLayout(toolsGrid_);
+    toolsStatus_ = new QLabel(compactTools_);
+    toolsStatus_->setObjectName(QStringLiteral("traceCompactFullStatus"));
+    toolsStatus_->setTextFormat(Qt::PlainText);
+    toolsStatus_->setWordWrap(true);
+    toolsStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    theme::setRole(toolsStatus_, "muted");
+    toolsLayout->addWidget(toolsStatus_);
+    auto *closeTools = new QDialogButtonBox(QDialogButtonBox::Close, compactTools_);
+    toolsLayout->addWidget(closeTools);
+    connect(closeTools, &QDialogButtonBox::rejected, compactTools_, &QDialog::reject);
+    connect(toolsButton_, &QPushButton::clicked, this, [this] {
+        if (!compactLayout_) return;
+        toolsStatus_->setText(status_->text());
+        compactTools_->adjustSize();
+        compactTools_->open();
+    });
+    connect(compactTools_, &QDialog::finished, this, [this] {
+        if (toolsButton_->isVisible()) toolsButton_->setFocus(Qt::OtherFocusReason);
+        scheduleAdaptiveLayout();
+        // QDialog finishes before some native platforms restore the parent's
+        // focus. Resolve the visible target once the deferred reflow settles;
+        // never take focus from a different visible control or window.
+        QTimer::singleShot(0, this, [this] {
+            if (!isVisible() || compactTools_->isVisible()) return;
+            auto *focus = QApplication::focusWidget();
+            if (focus && focus->isVisible() && focus != toolsButton_ && focus != compactTools_ &&
+                !compactTools_->isAncestorOf(focus)) return;
+            QWidget *target = compactLayout_ ? static_cast<QWidget *>(toolsButton_) : static_cast<QWidget *>(id_);
+            if (target->isVisible() && target->isEnabled()) target->setFocus(Qt::OtherFocusReason);
+        });
+    });
+    for (auto *menu : {advancedMenu, moreMenu, columns_})
+        connect(menu, &QMenu::aboutToHide, this, &TracePanel::scheduleAdaptiveLayout);
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *old, QWidget *) {
+        if (old == id_ || old == hex_ || old == search_) scheduleAdaptiveLayout();
+    });
     connect(copy, &QPushButton::clicked, this, &TracePanel::copySelection);
     connect(exportCsv, &QPushButton::clicked, this, [this] {
         if (view_->currentIndex() == 1) {
@@ -1221,6 +1305,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         else {
             setElidingStatus(status_, QStringLiteral("已导出当前可见原始帧 CSV"));
             status_->setToolTip(status_->text());
+            refreshCompactSummary();
         }
     });
     connect(savePreset, &QPushButton::clicked, this, [this] {
@@ -1332,6 +1417,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
                 table_->sortByColumn(0, Qt::AscendingOrder);
             followLatest();
         }
+        refreshCompactSummary();
         emit configChanged();
     });
     connect(table_->verticalScrollBar(), &QScrollBar::sliderPressed, this,
@@ -1407,6 +1493,14 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     connect(hub_, &EventHub::stateChanged, this, &TracePanel::refreshStatus);
     model_->replace(workspaceSnapshot());
     filtersChanged();
+    adaptiveReady_ = true;
+    scheduleAdaptiveLayout();
+}
+TracePanel::~TracePanel() {
+    adaptiveReady_ = false;
+    for (const auto &p : adaptiveAncestors_) if (p) p->removeEventFilter(this);
+    if (compactTools_) disconnect(compactTools_, nullptr, this, nullptr);
+    if (qApp) disconnect(qApp, nullptr, this, nullptr);
 }
 void TracePanel::filtersChanged() {
     enforceWorkspaceChannel();
@@ -1470,6 +1564,7 @@ void TracePanel::refreshStatus() {
                  (changedOnly_->isChecked() ? QStringLiteral(" · 仅已知变化") : QString()) +
                  QStringLiteral(" · 高亮=变化 · PC 到达周期")));
     status_->setToolTip(status_->text());
+    refreshCompactSummary(cursor);
 }
 void TracePanel::refreshTheme() {
     refreshToolIcons(this);
@@ -1477,6 +1572,7 @@ void TracePanel::refreshTheme() {
     statusTone(status_, !proxy_->error().isEmpty());
     table_->viewport()->update();
     table_->horizontalHeader()->viewport()->update();
+    scheduleAdaptiveLayout();
 }
 bool TracePanel::acceptsWorkspaceEvent(const RawEvent &e) const {
     if (!workspaceManaged_)
@@ -1544,6 +1640,12 @@ void TracePanel::setWorkspaceBinding(const QString &channel, bool online, quint6
             model_->replace(workspaceSnapshot());
     }
     filtersChanged();
+    scheduleAdaptiveLayout();
+}
+void TracePanel::setOuterBindingHeader(bool provided) {
+    if (outerBindingHeader_ == provided) return;
+    outerBindingHeader_ = provided;
+    scheduleAdaptiveLayout();
 }
 void TracePanel::resetWorkspaceConfiguration() {
     {
@@ -1750,9 +1852,243 @@ void TracePanel::contextMenu(const QPoint &point) {
         focusFilter(e.channel, e.can.id, e.can.extended, e.can.fd, e.tx);
 }
 
+bool TracePanel::hideDuplicateChannel() const {
+    return outerBindingHeader_ && workspaceManaged_ && !workspaceChannel_.isEmpty();
+}
+QSize TracePanel::availableViewport() const {
+    // FreeWorkspaceCanvas and SourcePane can enlarge their child to its
+    // previous minimum hint. The actual enclosing scroll viewport, not the
+    // inflated child's width, determines whether the data row fits.
+    QSize room = size();
+    for (auto *p = parentWidget(); p; p = p->parentWidget())
+        if (auto *scroll = qobject_cast<QAbstractScrollArea *>(p))
+            if (scroll->viewport() && scroll->viewport()->isAncestorOf(this))
+                room = room.boundedTo(scroll->viewport()->size());
+    return room;
+}
+void TracePanel::watchAdaptiveAncestors() {
+    QList<QPointer<QWidget>> now;
+    for (auto *p = parentWidget(); p; p = p->parentWidget()) now.append(p);
+    if (now == adaptiveAncestors_) return;
+    for (const auto &p : adaptiveAncestors_) if (p) p->removeEventFilter(this);
+    adaptiveAncestors_ = now;
+    for (const auto &p : adaptiveAncestors_) if (p) p->installEventFilter(this);
+}
+bool TracePanel::event(QEvent *event) {
+    const auto type = event->type();
+    const bool handled = QWidget::event(event);
+    if (type == QEvent::Resize || type == QEvent::ParentChange || type == QEvent::FontChange ||
+        type == QEvent::StyleChange || type == QEvent::ShowToParent)
+        scheduleAdaptiveLayout();
+    return handled;
+}
+bool TracePanel::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::Resize || event->type() == QEvent::ParentChange ||
+        event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest)
+        scheduleAdaptiveLayout();
+    return QWidget::eventFilter(watched, event);
+}
+void TracePanel::scheduleAdaptiveLayout() {
+    if (!adaptiveReady_ || adaptivePending_) return;
+    adaptivePending_ = true;
+    QTimer::singleShot(0, this, [this] {
+        adaptivePending_ = false;
+        watchAdaptiveAncestors();
+        applyAdaptiveLayout();
+    });
+}
+int TracePanel::minimumDataTableHeight() const {
+    const auto *header = table_->horizontalHeader();
+    const auto *scrollbar = table_->horizontalScrollBar();
+    return qMax(header->sizeHint().height(), header->isVisible() ? header->height() : 0) +
+        qMax(table_->verticalHeader()->defaultSectionSize(), fontMetrics().height()) +
+        qMax(scrollbar->sizeHint().height(), scrollbar->isVisible() ? scrollbar->height() : 0) +
+        table_->frameWidth() * 2 + 2; // native frame/grid border rounding
+}
+QSize TracePanel::minimumSizeHint() const {
+    if (!adaptiveReady_) return QWidget::minimumSizeHint();
+    // Report the genuine compact lower bound regardless of the row layout
+    // currently installed. If a wide Trace reports its wide native minima,
+    // a QMainWindow restoring a narrow dock split cannot shrink the Trace
+    // enough for the responsive compact mode to ever be reached.
+    const int idWidth = qMax(id_->minimumWidth(), id_->minimumSizeHint().width());
+    const int toolsWidth = qMax(toolsButton_->minimumWidth(), toolsButton_->minimumSizeHint().width());
+    const int controlsHeight = qMax(qMax(id_->minimumHeight(), id_->sizeHint().height()),
+                                   qMax(toolsButton_->minimumHeight(), toolsButton_->sizeHint().height()));
+    return QSize(qMax(table_->minimumSizeHint().width(), idWidth + toolsWidth + 8) + 6,
+                 minimumDataTableHeight() + controlsHeight + 6);
+}
+void TracePanel::applyAdaptiveLayout() {
+    if (!adaptiveReady_ || !isVisible()) return;
+    // Never pull an active drop-down or input field out from under a user.
+    if (compactTools_->isVisible()) return;
+    for (auto *p = QApplication::activePopupWidget(); p; p = p->parentWidget())
+        if (p == this) return;
+    const auto room = availableViewport();
+    if (room.isEmpty()) return;
+    const bool hideChannel = hideDuplicateChannel();
+    auto widthOf = [](QWidget *w) { return qMax(w->minimumWidth(), w->minimumSizeHint().width()); };
+    auto heightOf = [](QWidget *w) { return qMax(w->minimumHeight(), w->sizeHint().height()); };
+    auto widthRow = [&](const QList<QWidget *> &widgets, int spacing) {
+        int width = qMax(0, int(widgets.size()) - 1) * spacing;
+        for (auto *w : widgets) width += widthOf(w);
+        return width;
+    };
+    auto heightRow = [&](const QList<QWidget *> &widgets) {
+        int height = 0;
+        for (auto *w : widgets) height = qMax(height, heightOf(w));
+        return height;
+    };
+    // Wide retains the original chrome spacing. Compact reclaims only
+    // margins/row gaps (not the user's font or minimum native data-row size).
+    const QMargins wideMargins(5, 5, 5, 5), compactMargins(3, 2, 3, 2);
+    const int wideSpacing = 4, compactSpacing = 2;
+    QList<QWidget *> filterRow{directionCaption_, direction_, id_, hex_, clearButton_, advancedButton_};
+    if (!hideChannel) { filterRow.prepend(channel_); filterRow.prepend(channelCaption_); }
+    const QList<QWidget *> actions{view_, changedOnly_, follow_, frozenCheck_, search_, nextButton_, columnButton_, moreButton_};
+    const int wideWidth = wideMargins.left() + wideMargins.right() +
+        qMax(widthRow(filterRow, wideFilterRow_->spacing()) + qMax(28, fontMetrics().averageCharWidth()*5),
+             widthRow(actions, wideActionRow_->spacing()));
+    const int fullTableRow = minimumDataTableHeight();
+    const int wideHeight = wideMargins.top() + wideMargins.bottom() + fullTableRow +
+        heightRow(filterRow) + heightRow(actions) + heightOf(status_) + 3*wideSpacing;
+    // Hysteresis covers scrollbars appearing/disappearing as old wide minima
+    // shrink. The transition is a layout choice, not a smaller typeface.
+    const bool compact = room.width() < wideWidth + (compactLayout_ ? 20 : 0) ||
+                         room.height() < wideHeight + (compactLayout_ ? 16 : 0);
+    const int directWidth = compactMargins.left() + compactMargins.right() +
+        widthRow({id_, toolsButton_, follow_, frozenCheck_}, compactRow_->spacing()) +
+        qMax(44, fontMetrics().averageCharWidth()*9) + compactRow_->spacing();
+    const bool direct = compact && room.width() >= directWidth + (compactDirect_ ? 0 : 12);
+    const auto *focus = QApplication::focusWidget();
+    if (compact != compactLayout_ && compact && (focus == hex_ || focus == search_)) return;
+    const bool changedLayout = compact != compactLayout_ || direct != compactDirect_;
+    if (changedLayout) placeAdaptiveControls(compact, direct);
+    channelCaption_->setVisible(!hideChannel);
+    channel_->setVisible(!hideChannel);
+    const int controlsHeight = heightRow(direct ? QList<QWidget *>{id_, toolsButton_, follow_, frozenCheck_}
+                                                : QList<QWidget *>{id_, toolsButton_});
+    const int regularCompactHeight = compactMargins.top() + compactMargins.bottom() + fullTableRow + controlsHeight + compactSpacing;
+    // At the native minimum, keep the row itself ahead of decorative outer
+    // padding. QTableView's generic minimumSizeHint may reserve LESS than its
+    // actual header + font-sized first data row + horizontal scrollbar at
+    // fractional DPI. Reserve that measured real table geometry, letting the
+    // enclosing SourcePane scroll if needed instead of cutting the first row.
+    const bool tight = compact && room.height() < regularCompactHeight + (compactTight_ ? 8 : 0);
+    const bool changedChrome = compactTight_ != tight;
+    compactTight_ = tight;
+    const QMargins chosenMargins = !compact ? wideMargins : tight ? QMargins(3, 0, 3, 0) : compactMargins;
+    const int chosenSpacing = !compact ? wideSpacing : tight ? 0 : compactSpacing;
+    if (layout()->contentsMargins() != chosenMargins) layout()->setContentsMargins(chosenMargins);
+    if (layout()->spacing() != chosenSpacing) layout()->setSpacing(chosenSpacing);
+    const int tableMinimum = compact ? fullTableRow : 0;
+    const bool changedTableMinimum = table_->minimumHeight() != tableMinimum;
+    if (changedTableMinimum) table_->setMinimumHeight(tableMinimum);
+    const int compactHeight = chosenMargins.top() + chosenMargins.bottom() + fullTableRow + controlsHeight + chosenSpacing;
+    const int footerHeight = compactHeight + heightOf(status_) + chosenSpacing;
+    const bool showFooter = !compact || room.height() >= footerHeight + (status_->isHidden() ? 12 : 0);
+    const bool changedFooter = showFooter == status_->isHidden();
+    status_->setVisible(showFooter);
+    refreshCompactSummary();
+    // Reflowing a followed view should retain the latest visible edge, even
+    // while a paused replay produces no subsequent eventBatch. Do not touch
+    // manual scrolling/freeze or any selection; followLatest rechecks them.
+    if (changedLayout || changedFooter || changedChrome || changedTableMinimum)
+        QTimer::singleShot(0, this, [this] { followLatest(); });
+}
+void TracePanel::placeAdaptiveControls(bool compact, bool direct) {
+    QPointer<QWidget> focus = QApplication::focusWidget();
+    if (focus && !isAncestorOf(focus)) focus.clear();
+    QPointer<QLineEdit> edit = focus ? qobject_cast<QLineEdit *>(focus.data()) : nullptr;
+    const int cursor = edit ? edit->cursorPosition() : 0;
+    const int start = edit ? edit->selectionStart() : -1;
+    const int length = edit ? edit->selectedText().size() : 0;
+    for (auto *row : {static_cast<QLayout *>(wideFilterRow_), static_cast<QLayout *>(wideActionRow_),
+                      static_cast<QLayout *>(compactRow_), static_cast<QLayout *>(toolsGrid_)})
+        while (auto *item = row->takeAt(0)) delete item;
+    const auto add = [](QHBoxLayout *row, QWidget *widget, int stretch = 0) {
+        row->addWidget(widget, stretch); widget->show();
+    };
+    const auto grid = [this](QWidget *widget, int r, int c, int span = 1) {
+        toolsGrid_->addWidget(widget, r, c, 1, span); widget->show();
+    };
+    compactLayout_ = compact;
+    compactDirect_ = direct;
+    if (compact) {
+        add(compactRow_, id_, 1);
+        add(compactRow_, toolsButton_);
+        if (direct) { add(compactRow_, follow_); add(compactRow_, frozenCheck_); }
+        add(compactRow_, compactSummary_, 1);
+        grid(channelCaption_, 0, 0); grid(channel_, 0, 1, 2);
+        grid(directionCaption_, 1, 0); grid(direction_, 1, 1, 2);
+        grid(hex_, 2, 0, 2); grid(clearButton_, 2, 2);
+        grid(advancedButton_, 3, 0); grid(filterStatus_, 3, 1, 2);
+        grid(view_, 4, 0, 2); grid(changedOnly_, 4, 2);
+        if (!direct) { grid(follow_, 5, 0, 2); grid(frozenCheck_, 5, 2); }
+        grid(search_, 6, 0, 2); grid(nextButton_, 6, 2);
+        grid(columnButton_, 7, 0, 2); grid(moreButton_, 7, 2);
+    } else {
+        add(wideFilterRow_, channelCaption_); add(wideFilterRow_, channel_);
+        add(wideFilterRow_, directionCaption_); add(wideFilterRow_, direction_);
+        add(wideFilterRow_, id_); add(wideFilterRow_, hex_); add(wideFilterRow_, clearButton_);
+        add(wideFilterRow_, advancedButton_); add(wideFilterRow_, filterStatus_, 1);
+        add(wideActionRow_, view_); add(wideActionRow_, changedOnly_); add(wideActionRow_, follow_);
+        add(wideActionRow_, frozenCheck_); add(wideActionRow_, search_, 1); add(wideActionRow_, nextButton_);
+        add(wideActionRow_, columnButton_); add(wideActionRow_, moreButton_);
+    }
+    wideFilterHost_->setVisible(!compact);
+    wideActionHost_->setVisible(!compact);
+    compactHost_->setVisible(compact);
+    channelCaption_->setVisible(!hideDuplicateChannel());
+    channel_->setVisible(!hideDuplicateChannel());
+    // Avoid losing keyboard focus/selection when the persistent ID editor
+    // changes layout parent. The original model/selection are untouched.
+    if (focus == toolsButton_ && !compact) focus = id_;
+    if (focus && focus->isVisible() && focus->isEnabled()) {
+        focus->setFocus(Qt::OtherFocusReason);
+        if (edit) {
+            if (start >= 0 && length > 0) {
+                if (cursor == start) edit->setSelection(start + length, -length);
+                else edit->setSelection(start, length);
+            } else edit->setCursorPosition(cursor);
+        }
+    }
+    updateGeometry();
+}
+void TracePanel::refreshCompactSummary(const QString &cursor) {
+    if (!compactLayout_ || !compactSummary_ || !status_ || !proxy_) return;
+    const bool filtered = !id_->text().trimmed().isEmpty() || !hex_->text().trimmed().isEmpty() ||
+        direction_->currentText() != QStringLiteral("全部") || (!workspaceManaged_ && channel_->currentText() != QStringLiteral("全部")) ||
+        frameType_->currentIndex() || idFormat_->currentIndex() || changedOnly_->isChecked();
+    const auto followText = follow_->isChecked() ? QStringLiteral("跟随") : QStringLiteral("暂停跟随");
+    const auto freezeText = frozen_ ? QStringLiteral("冻结") : QStringLiteral("更新");
+    QString summary = proxy_->error().isEmpty() ? (filtered ? QStringLiteral("筛选") : QStringLiteral("全量"))
+                                               : QStringLiteral("筛选错误");
+    if (view_->currentIndex() == 1) summary += QStringLiteral(" · 汇总");
+    summary += QStringLiteral(" · ") + followText + QStringLiteral(" · ") + freezeText;
+    // Keep exact same-frame status discoverable even when the footer is too
+    // short. Only semantic changes update accessible names, not every count.
+    QString link = cursor;
+    if (sharedCursorSeq_ && link.isEmpty()) {
+        const int row = model_->indexFor(sharedCursorSeq_);
+        const auto idx = row < 0 ? QModelIndex() : proxy_->mapFromSource(model_->index(row, 0));
+        const bool exact = idx.isValid() && idx.data(TraceModel::SeqRole).toULongLong() == sharedCursorSeq_;
+        link = (exact ? QStringLiteral("联动 #%1 · 准确同帧（时间列青线）")
+                      : QStringLiteral("联动 #%1 · 当前视图无准确同帧")).arg(sharedCursorSeq_);
+    }
+    const auto detail = summary + (link.isEmpty() ? QString() : QStringLiteral(" | ") + link) +
+        (linkMessage_.isEmpty() ? QString() : QStringLiteral(" | ") + linkMessage_) +
+        (proxy_->error().isEmpty() ? QString() : QStringLiteral(" | ") + proxy_->error());
+    if (compactSummary_->text() != detail) setElidingStatus(compactSummary_, detail, summary);
+    if (compactSummary_->toolTip() != detail) compactSummary_->setToolTip(detail);
+    const auto toolTip = QStringLiteral("显示完整筛选、跟随/冻结、汇总、查找、列、复制与导出；仅改变显示。\n") + detail;
+    if (toolsButton_->toolTip() != toolTip) toolsButton_->setToolTip(toolTip);
+    if (compactTools_->isVisible() && toolsStatus_->text() != status_->text()) toolsStatus_->setText(status_->text());
+}
 void TracePanel::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
     followLatest();
+    scheduleAdaptiveLayout();
 }
 void TracePanel::followLatest() {
     if (!isVisible() || !follow_->isChecked() || frozen_ ||
@@ -2058,7 +2394,7 @@ bool TracePanel::exportVisibleCsv(const QString &path, QString *error) const {
 TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     : QWidget(parent), hub_(hub), kind_(kind) {
     setObjectName(kind == Kind::Console ? "consolePanel" : kind == Kind::Log ? "logPanel" : "uartPanel");
-    auto *l = new QVBoxLayout(this);
+    auto *l = bodyLayout_ = new QVBoxLayout(this);
     l->setContentsMargins(5, 5, 5, 5);
     l->setSpacing(4);
     bindingBar_ = new QWidget(this);
@@ -2110,19 +2446,20 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     framing_->setMinimumContentsLength(4);
     hex_ = new QCheckBox(QStringLiteral("HEX"), this);
     hex_->setObjectName("terminalHex");
-    auto *settings = new QPushButton(QStringLiteral("视图"), this);
+    auto *settings = settingsButton_ = new QPushButton(QStringLiteral("视图"), this);
     settings->setObjectName("terminalViewSettings");
     secondaryButton(settings, QStringLiteral("settings"));
     settings->setText({});
     settings->setAccessibleName(QStringLiteral("终端视图设置"));
     settings->setFixedWidth(38);
     settings->setToolTip(QStringLiteral("视图设置：解码、分帧、超时、RX 格式、复制和保存视图"));
-    auto *menu = new QMenu(settings);
+    auto *menu = settingsMenu_ = new QMenu(settings);
     settings->setMenu(menu);
     // Secondary controls stay accessible via a compact settings popup, avoiding a
     // wide multi-button row and preserving data height on 1366×768 screens.
-    auto *settingsWidget = new QWidget(menu);
-    auto *settingsLayout = new QVBoxLayout(settingsWidget);
+    auto *settingsWidget = settingsBody_ = new QWidget(menu);
+    settingsWidget->setObjectName("terminalSettingsBody");
+    auto *settingsLayout = settingsLayout_ = new QVBoxLayout(settingsWidget);
     settingsLayout->setContentsMargins(6, 6, 6, 6);
     auto *decodeRow = new QHBoxLayout;
     decodeRow->addWidget(label(QStringLiteral("解码 / 分帧"), settingsWidget));
@@ -2182,7 +2519,14 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     filter_->setObjectName("terminalFilter");
     filter_->setPlaceholderText(QStringLiteral("筛选 / 查找"));
     filter_->setClearButtonEnabled(true);
-    auto *filterBar = new QHBoxLayout;
+    filterRow_ = new QWidget(this);
+    filterRow_->setObjectName("terminalFilterRow");
+    filterRowLayout_ = new QHBoxLayout(filterRow_);
+    filterRowLayout_->setContentsMargins(0,0,0,0);
+    filterRowLayout_->setSpacing(3);
+    filterBar_ = new QWidget(filterRow_);
+    filterBar_->setObjectName("terminalFilterControls");
+    auto *filterBar = new QHBoxLayout(filterBar_);
     filterBar->setContentsMargins(0, 0, 0, 0);
     filterBar->setSpacing(3);
     filter_->setMinimumWidth(60);
@@ -2204,14 +2548,20 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     highlightButton_->setFixedWidth(30);
     highlightButton_->setAccessibleName(QStringLiteral("关键词高亮规则"));
     filterBar->addWidget(highlightButton_);
-    connect(highlightButton_, &QPushButton::clicked, this, &TerminalPanel::showHighlightRules);
-    filterBar->addWidget(settings);
-    l->addLayout(filterBar);
+    connect(highlightButton_, &QPushButton::clicked, this, [this] {
+        if(settingsMenu_->isVisible())settingsMenu_->close();
+        showHighlightRules();
+    });
+    filterRowLayout_->addWidget(filterBar_,1);
+    filterRowLayout_->addWidget(settings);
+    l->addWidget(filterRow_);
+    connect(settingsMenu_, &QMenu::aboutToHide, this, &TerminalPanel::queueCompactPresentation);
     connect(next, &QPushButton::clicked, this, &TerminalPanel::nextMatch);
     connect(filter_, &QLineEdit::returnPressed, this, &TerminalPanel::nextMatch);
     filterTimer_ = new QTimer(this);
     filterTimer_->setSingleShot(true);
     filterTimer_->setInterval(120);
+    connect(filter_, &QLineEdit::textChanged, this, [this]{ updateCompactIndicator(); });
     connect(filterTimer_, &QTimer::timeout, this, [this] {
         applyViewFilter();
         emit configChanged();
@@ -2238,7 +2588,13 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     connect(lines_, &QWidget::customContextMenuRequested, this, &TerminalPanel::terminalContextMenu);
     lines_->setMinimumHeight(38);
     lines_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    l->addWidget(lines_, 1);
+    dataHost_ = new QWidget(this);
+    dataHost_->setObjectName("terminalDataHost");
+    dataLayout_ = new QHBoxLayout(dataHost_);
+    dataLayout_->setContentsMargins(0,0,0,0);
+    dataLayout_->setSpacing(3);
+    dataLayout_->addWidget(lines_,1);
+    l->addWidget(dataHost_, 1);
     pending_ = elidingStatusLabel(QStringLiteral("等待数据"), this);
     pending_->setObjectName("terminalPending");
     pending_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
@@ -2258,7 +2614,11 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
         flags->addWidget(label(QStringLiteral("每帧 ≤8B / CRLF"), settingsWidget));
         flags->addStretch();
         settingsLayout->addLayout(flags);
-        auto *cmd = new QHBoxLayout;
+        commandRow_ = new QWidget(this);
+        commandRow_->setObjectName("terminalCommandRow");
+        auto *cmd = new QHBoxLayout(commandRow_);
+        cmd->setContentsMargins(0,0,0,0);
+        cmd->setSpacing(3);
         input_ = new QLineEdit(this);
         input_->setObjectName("consoleCommand");
         input_->setPlaceholderText(QStringLiteral("输入文本命令"));
@@ -2267,7 +2627,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
         send_->setObjectName("consoleSend");
         cmd->addWidget(input_, 1);
         cmd->addWidget(send_);
-        l->addLayout(cmd);
+        l->addWidget(commandRow_);
         connect(send_, &QPushButton::clicked, this, &TerminalPanel::sendCommand);
         connect(input_, &QLineEdit::returnPressed, this, &TerminalPanel::sendCommand);
         connect(fd_, &QCheckBox::toggled, this, [this](bool on) {
@@ -2349,6 +2709,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     connect(timeoutTimer_, &QTimer::timeout, this, &TerminalPanel::flushTimeouts);
     timeoutTimer_->start();
     connect(follow_, &QCheckBox::toggled, this, [this](bool on) {
+        updateCompactIndicator();
         if (on)
             followLatest();
         emit configChanged();
@@ -2382,8 +2743,18 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     enterAction->setShortcutContext(Qt::WidgetShortcut);
     lines_->addAction(enterAction);
     connect(enterAction, &QAction::triggered, revealAction, &QAction::trigger);
+    for(auto *field:{rx_,tx_,filter_})if(field)field->installEventFilter(this);
     rebuild();
     updateState();
+}
+TerminalPanel::~TerminalPanel() {
+    // Closing a popup during QWidget's base destructor must not run a
+    // derived callback that accesses already-destroyed adaptive state.
+    if(settingsMenu_)disconnect(settingsMenu_,nullptr,this,nullptr);
+    if(observedSourcePane_)observedSourcePane_->removeEventFilter(this);
+    if(observedViewport_)observedViewport_->removeEventFilter(this);
+    if(uartCommandButton_)uartCommandButton_->removeEventFilter(this);
+    for(auto *field:{rx_,tx_,filter_})if(field)field->removeEventFilter(this);
 }
 bool TerminalPanel::acceptsWorkspaceEvent(const RawEvent &e) const {
     if (!workspaceManaged_)
@@ -2421,6 +2792,172 @@ void TerminalPanel::updateBindingPresentation() {
     show(channel_, !outerOwnsSource);
     show(state_, !outerOwnsSource);
     show(bindingBar_, !outerOwnsSource || kind_ != Kind::Uart);
+    queueCompactPresentation();
+}
+void TerminalPanel::setWorkspaceUartCommandRow(QWidget *row,QPushButton *send) {
+    if(kind_!=Kind::Uart)return;
+    if(uartCommandButton_)uartCommandButton_->removeEventFilter(this);
+    uartCommandRow_=row;uartCommandButton_=send;
+    if(send)send->installEventFilter(this);
+    queueCompactPresentation();
+}
+void TerminalPanel::queueCompactPresentation() {
+    if(compactUpdateQueued_)return;
+    compactUpdateQueued_=true;
+    QTimer::singleShot(0,this,[this]{
+        compactUpdateQueued_=false;
+        updateCompactPresentation();
+    });
+}
+bool TerminalPanel::eventFilter(QObject *watched,QEvent *event) {
+    if(watched==observedSourcePane_.data()||watched==observedViewport_.data()||watched==uartCommandButton_.data())
+        if(event->type()==QEvent::Resize||event->type()==QEvent::LayoutRequest||
+           event->type()==QEvent::Show||event->type()==QEvent::EnabledChange)
+            queueCompactPresentation();
+    if((watched==rx_||watched==tx_||watched==filter_)&&event->type()==QEvent::FocusOut)queueCompactPresentation();
+    return QWidget::eventFilter(watched,event);
+}
+void TerminalPanel::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    queueCompactPresentation();
+}
+void TerminalPanel::changeEvent(QEvent *event) {
+    QWidget::changeEvent(event);
+    if(event->type()==QEvent::FontChange||event->type()==QEvent::StyleChange||event->type()==QEvent::ParentChange)
+        queueCompactPresentation();
+}
+void TerminalPanel::updateCompactCommandPresentation() {
+    // The outer SourcePane still shows the real safety state. Never cache a
+    // draft or alter a send button's enabled state. Once authorized the real
+    // original editor is always shown, even at the smallest viewport.
+    const auto apply=[this](QWidget *row,QPushButton *button,bool authorized){
+        if(!row||!button)return;
+        const bool visible=!compactData_||authorized||button->isEnabled();
+        if(row->isHidden()==visible){
+            if(!visible&&row->isAncestorOf(QApplication::focusWidget()))settingsButton_->setFocus(Qt::OtherFocusReason);
+            row->setVisible(visible);
+        }
+    };
+    apply(commandRow_,send_,managedCanSend());
+    apply(uartCommandRow_,uartCommandButton_,false);
+}
+void TerminalPanel::updateCompactIndicator() {
+    if(!settingsButton_)return;
+    const bool active=filter_&&!filter_->text().isEmpty();
+    const QString iconName=compactData_&&active?QStringLiteral("filter"):QStringLiteral("settings");
+    if(settingsButton_->property("rdTraceIcon").toString()!=iconName){
+        settingsButton_->setProperty("rdTraceIcon",iconName);
+        settingsButton_->setIcon(theme::icon(iconName));
+    }
+    QString detail=QStringLiteral("终端视图设置：RX/TX ID、筛选、HEX、跟随、查找下一项、关键词高亮、解码和状态计数");
+    if(active)detail+=QStringLiteral("\n筛选已启用：%1").arg(filter_->text().left(120));
+    if(follow_&&!follow_->isChecked())detail+=QStringLiteral("\n跟随已暂停");
+    if(compactData_)detail+=QStringLiteral("\n紧凑显示：完整设置在此；发送权限未改变");
+    settingsButton_->setToolTip(QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace(QLatin1Char('\n'),QStringLiteral("<br>"))));
+    settingsButton_->setAccessibleName(active?QStringLiteral("终端视图设置（筛选已启用）"):QStringLiteral("终端视图设置"));
+    settingsButton_->setAccessibleDescription(detail);
+}
+void TerminalPanel::updateCompactPresentation() {
+    if(!bodyLayout_||!settingsMenu_||!filterBar_||!pending_)return;
+    // Free-canvas body widgets can be larger than their scroll viewport. Use
+    // the actual pinned SourcePane/viewport allocation, rather than content's minimum size.
+    QWidget *pane=nullptr,*viewport=nullptr;
+    for(auto *p=parentWidget();p;p=p->parentWidget()){
+        if(auto *scroll=qobject_cast<QScrollArea*>(p);scroll&&scroll->objectName()=="sourceBodyScroll")
+            viewport=scroll->viewport();
+        if(qobject_cast<SourcePane*>(p)){pane=p;break;}
+    }
+    auto observe=[&](QPointer<QWidget> &old,QWidget *current){
+        if(old==current)return;
+        if(old)old->removeEventFilter(this);
+        old=current;if(old)old->installEventFilter(this);
+    };
+    observe(observedSourcePane_,pane);observe(observedViewport_,viewport);
+    QSize available=size();
+    if(pane&&viewport)available=viewport->size();
+    else if(pane){
+        const auto *header=pane->findChild<QWidget*>("sourcePaneHeader",Qt::FindDirectChildrenOnly);
+        const int headerHeight=header&&!header->isHidden()?header->height():0;
+        available=QSize(pane->width()-6,pane->height()-headerHeight-8);
+    }
+    // Size against actual ordinary rows, leaving room for two short data rows.
+    const auto hint=[](QWidget *widget){
+        if(!widget)return QSize(0,0);
+        const auto minimum=widget->minimumSizeHint();
+        return QSize(qMax(0,minimum.width()),qMax(minimum.height(),widget->sizeHint().height()));
+    };
+    int chrome=10,normalRows=1,normalWidth=0;
+    auto add=[&](const QSize &row){chrome+=qMax(0,row.height());normalWidth=qMax(normalWidth,row.width());++normalRows;};
+    if(kind_!=Kind::Uart)add(hint(bindingBar_));
+    const auto filterHint=hint(filterBar_),settingsHint=hint(settingsButton_);
+    add(QSize(filterHint.width()+settingsHint.width()+3,qMax(filterHint.height(),settingsHint.height())));
+    add(QSize(0,hint(pending_).height())); // this label deliberately elides at ordinary widths
+    if(commandRow_)add(hint(commandRow_));
+    if(uartCommandRow_)add(hint(uartCommandRow_));
+    chrome+=4*(normalRows-1);
+    const int h=qMax(175,chrome+qMax(40,lines_->fontMetrics().height()*2+6));
+    const int w=qMax(330,normalWidth+10);
+    if(!compactData_){ordinaryHeight_=h;ordinaryWidth_=w;}
+    const int enterHeight=compactData_?qMax(h,ordinaryHeight_)+12:h;
+    const int enterWidth=compactData_?qMax(w,ordinaryWidth_)+12:w;
+    const bool desired=workspaceManaged_&&outerBindingHeader_&&pane&&
+        (available.height()<enterHeight||available.width()<enterWidth);
+    // Never reparent controls out from under an open popup/editor.
+    auto *editing=QApplication::focusWidget();
+    const bool activeEditor=desired&&!compactData_&&(editing==rx_||editing==tx_||editing==filter_)&&editing;
+    if(desired==compactData_||settingsMenu_->isVisible()||activeEditor){
+        updateCompactCommandPresentation();return;
+    }
+    QPointer<QWidget> focused=QApplication::focusWidget();
+    const QPersistentModelIndex anchor(lines_->indexAt(QPoint(2,2)));
+    const int offset=anchor.isValid()?lines_->visualRect(anchor).top():0;
+    const int scroll=lines_->verticalScrollBar()->value();
+    const auto scene=lineGeneration_;
+    compactData_=desired;
+    setProperty("terminalDataCompact",compactData_);
+    if(auto *duplicate=settingsMenu_->findChild<QAction*>("terminalHighlightMenuAction"))
+        duplicate->setVisible(!compactData_);
+    if(compactData_){
+        if(kind_!=Kind::Uart){bodyLayout_->removeWidget(bindingBar_);settingsLayout_->insertWidget(0,bindingBar_);bindingBar_->show();}
+        filterRowLayout_->removeWidget(filterBar_);settingsLayout_->insertWidget(kind_==Kind::Uart?0:1,filterBar_);filterBar_->show();
+        bodyLayout_->removeWidget(pending_);settingsLayout_->insertWidget(kind_==Kind::Uart?1:2,pending_);pending_->show();
+        filterRowLayout_->removeWidget(settingsButton_);dataLayout_->addWidget(settingsButton_,0,Qt::AlignTop);settingsButton_->show();
+        filterRow_->hide();
+        bodyLayout_->setContentsMargins(3,2,3,2);bodyLayout_->setSpacing(2);
+    }else{
+        if(kind_!=Kind::Uart){settingsLayout_->removeWidget(bindingBar_);bodyLayout_->insertWidget(0,bindingBar_);bindingBar_->show();}
+        settingsLayout_->removeWidget(filterBar_);filterRowLayout_->insertWidget(0,filterBar_,1);filterBar_->show();
+        settingsLayout_->removeWidget(pending_);bodyLayout_->insertWidget(bodyLayout_->indexOf(dataHost_)+1,pending_);pending_->show();
+        dataLayout_->removeWidget(settingsButton_);filterRowLayout_->addWidget(settingsButton_);settingsButton_->show();filterRow_->show();
+        bodyLayout_->setContentsMargins(5,5,5,5);bodyLayout_->setSpacing(4);
+    }
+    // No model rebuild, new subscription, or configChanged emission on resize.
+    updateBindingPresentation();
+    updateCompactCommandPresentation();
+    updateCompactIndicator();
+    // QWidgetAction/QMenu cache popup geometry. Moving rows while closed
+    // must invalidate that cache before the first next open.
+    settingsLayout_->invalidate();
+    settingsBody_->adjustSize();
+    if(auto *action=settingsMenu_->findChild<QWidgetAction*>();action&&action->isVisible()){
+        action->setVisible(false);action->setVisible(true);
+    }
+    settingsMenu_->updateGeometry();
+    settingsBody_->updateGeometry();bodyLayout_->invalidate();updateGeometry();
+    if(focused&&isAncestorOf(focused)){
+        if(focused->isVisible()&&focused->isEnabled())focused->setFocus(Qt::OtherFocusReason);
+        else settingsButton_->setFocus(Qt::OtherFocusReason);
+    }
+    QTimer::singleShot(0,this,[this,anchor,offset,scroll,scene]{
+        if(scene!=lineGeneration_)return;
+        if(follow_->isChecked()){followLatest();return;}
+        QScopedValueRollback<bool> guard(autoScrolling_,true);
+        if(anchor.isValid()){
+            lines_->scrollToItem(lines_->item(anchor.row()),QAbstractItemView::PositionAtTop);
+            if(lines_->verticalScrollMode()==QAbstractItemView::ScrollPerPixel)
+                lines_->verticalScrollBar()->setValue(lines_->verticalScrollBar()->value()-offset);
+        }else lines_->verticalScrollBar()->setValue(scroll);
+    });
 }
 void TerminalPanel::enforceWorkspaceChannel() {
     if (!workspaceManaged_)
@@ -3164,6 +3701,7 @@ bool TerminalPanel::revealLine(quint64 seq) {
 
 void TerminalPanel::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
+    queueCompactPresentation();
     followLatest();
 }
 void TerminalPanel::followLatest() {

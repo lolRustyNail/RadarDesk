@@ -7,8 +7,11 @@
 #include "app/workspace_ui_audit.h"
 #include "app/terminal_highlight_regression.h"
 #include "app/compact_workspace_regression.h"
+#include "app/terminal_density_audit.h"
 #include "app/tx_inspector_regression.h"
 #include "app/dbc_provenance_regression.h"
+#include "app/replay_transport_regression.h"
+#include "app/data_first_workspace_regression.h"
 #include "drivers/can_device_panel.h"
 #ifdef RADARDESK_HAVE_SERIALPORT
 #include "drivers/serial_panel.h"
@@ -141,12 +144,19 @@ int main(int argc, char **argv) {
     parser.addOption(highlightAudit);
     QCommandLineOption compactAudit("compact-workspace-audit", "Run actual per-control compact title, movement, docking, persistence and lifecycle checks; no hardware.");
     parser.addOption(compactAudit);
+    QCommandLineOption terminalDensityAudit("terminal-density-audit","Run compact, data-first terminal viewport and real popup tests; no hardware.");
+    parser.addOption(terminalDensityAudit);
     QCommandLineOption txInspectorAudit("tx-inspector-audit", "Test native Inspector text and offline state, including independent Mock. No hardware.");
     parser.addOption(txInspectorAudit);
     QCommandLineOption dbcProvenanceAudit("dbc-provenance-audit", "Verify native recording-start DBC fingerprints and read-only comparison with synthetic data.");
     parser.addOption(dbcProvenanceAudit);
+    QCommandLineOption replayTransportAudit("replay-transport-audit", "Test native read-only replay transport and independent latest signal observations; no hardware.");
+    parser.addOption(replayTransportAudit);
+    QCommandLineOption dataFirstWorkspaceAudit("data-first-workspace-audit", "Test actual four-reader first rows and layout/focus restoration; no hardware.");
+    parser.addOption(dataFirstWorkspaceAudit);
     parser.process(app);
-    const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit);
+    const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
+                                parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) || parser.isSet(dataFirstWorkspaceAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -203,8 +213,11 @@ int main(int argc, char **argv) {
     if(parser.isSet(txInspectorAudit))return rd::runTxInspectorRegression(w,parser.value(captures));
     if(parser.isSet(dbcProvenanceAudit))return rd::runDbcProvenanceRegression(w,parser.value(captures));
     if(parser.isSet(replaySourcesAudit))return rd::runReplaySourcesAudit(w,parser.value(captures));
+    if(parser.isSet(replayTransportAudit))return rd::runReplayTransportRegression(w,parser.value(captures));
+    if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
+    if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));
     if(parser.isSet(compactAudit))return rd::runCompactWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(freeWorkspaceRegression))return rd::runFreeWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(workspaceLifecycle)){

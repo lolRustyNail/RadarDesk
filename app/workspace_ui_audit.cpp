@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app/workspace_ui_audit.h"
 #include "app/mainwindow.h"
+#include "app/terminal_view_test_helpers.h"
 #include "ui/free_workspace_canvas.h"
 #include "ui/device_workspace_widgets.h"
 #include <QAction>
@@ -370,11 +371,16 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     qInfo()<<"compact selector actually paints"<<logPane->displayedSourceText();
     check(logPane->displayedSourceText().contains("CAN0")&&logCombo->toolTip().contains(longCan),
           "narrow selector preserves complete visible channel CAN0 while full device identity remains in tooltip");
-    check(bodyScroll->horizontalScrollBar()->maximum()>0||bodyScroll->verticalScrollBar()->maximum()>0,"narrow terminal body has real overflow scrollbar independent of pinned header");
-    bodyScroll->ensureWidgetVisible(filter,0,0);settle(50);
-    check(inside(bodyScroll->viewport(),filter)&&mapped(logWin,header)==beforeHeader,"scrolling to actual terminal filter keeps header pinned and input physically accessible");
-    filter->setFocus();key(filter,Qt::Key_A,"a");key(filter,Qt::Key_U,"u");key(filter,Qt::Key_D,"d");settle(150);
-    check(filter->text()=="aud"&&idle(w),"keyboard edits actual terminal filter in compact window without acquiring TX permission");
+    auto *data=logPane->findChild<QListWidget*>("terminalLines");
+    auto *settings=logPane->findChild<QPushButton*>("terminalViewSettings");
+    check(data&&settings&&inside(bodyScroll->viewport(),settings)&&
+          mapped(bodyScroll->viewport(),data->viewport()).intersected(bodyScroll->viewport()->rect()).height()>=data->fontMetrics().height(),
+          "narrow terminal prioritizes an actual data row and keeps its settings reachable within the body viewport");
+    const bool edited=withTerminalViewControls(logPane,filter,[&]{
+        filter->setFocus();key(filter,Qt::Key_A,"a");key(filter,Qt::Key_U,"u");key(filter,Qt::Key_D,"d");settle(150);
+        return filter->isVisible()&&filter->text()=="aud"&&mapped(logWin,header)==beforeHeader;
+    });
+    check(edited&&mapped(logWin,header)==beforeHeader&&idle(w),"actual compact filter popup edits the original control while pinned source/header and TX lock stay unchanged");
     shot("03-compact-pinned-source");
     // A stored custom arrangement looks like a practical workbench, not a
     // mockup. At smaller viewport sizes allow the canvas to scroll while the

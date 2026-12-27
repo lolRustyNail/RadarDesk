@@ -16,6 +16,8 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QResizeEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
@@ -385,41 +387,69 @@ class ScopeCanvas final : public QWidget {
         }
     }
     void mousePressEvent(QMouseEvent *event) override {
-        const auto b = plotRect();
+        const auto box = plotRect();
         const QPointF pt = event->position();
-        if (!b.contains(pt))
+        if (event->button() != Qt::LeftButton || !box.contains(pt))
             return;
-        const qint64 start = scope_->startNs(), end = scope_->endNs(),
-                     t = start + qint64((pt.x() - b.left()) / b.width() * (end - start));
+        const qint64 start = scope_->startNs(), end = scope_->endNs();
+        const qint64 t = start + qint64((pt.x() - box.left()) / box.width() * (end - start));
+        const bool physical = scope_->scaleMode_ == 1;
         const auto visible = scope_->visibleIndices();
-        if (scope_->scaleMode_ == 1) {
-            for (int i = 0; i < visible.size(); ++i)
-                if (laneRect(b, i, visible.size()).contains(pt)) {
-                    scope_->chooseAt(t, visible[i]);
-                    return;
+        const ScopeSample *chosen = nullptr, *invalidMarker = nullptr;
+        quint64 invalidTime = std::numeric_limits<quint64>::max();
+        double chosenDistance = std::numeric_limits<double>::infinity();
+        for (int i = 0; i < visible.size(); ++i) {
+            const auto &s = scope_->series_[visible[i]];
+            const auto lane = physical ? laneRect(box, i, visible.size()) : box;
+            if (physical && !lane.contains(pt))
+                continue;
+            const auto range = rangeOf(s.samples, start, end);
+            const ScopeSample *candidate = nullptr;
+            quint64 bestTime = std::numeric_limits<quint64>::max();
+            double bestY = std::numeric_limits<double>::infinity();
+            for (const auto &q : s.samples) {
+                if (q.monoNs < start || q.monoNs > end)
+                    continue;
+                const quint64 dt = q.monoNs >= t ? quint64(q.monoNs - t) : quint64(t - q.monoNs);
+                if (dt > bestTime)
+                    continue;
+                // Coincident host timestamps can represent distinct raw frames.
+                // Use the clicked height to distinguish the actual drawn points;
+                // never construct an interpolated cursor sample.
+                const double dy = q.valid ? std::abs(pt.y() - (lane.bottom() - lane.height() *
+                                                               normalized(q.value, range)))
+                                          : std::numeric_limits<double>::infinity();
+                if (dt < bestTime || dy < bestY) {
+                    candidate = &q;
+                    bestTime = dt;
+                    bestY = dy;
                 }
-            return;
-        }
-        double best = std::numeric_limits<double>::infinity();
-        int idx = -1;
-        for (int i : visible) {
-            const auto &s = scope_->series_[i];
-            const auto *q = scope_->nearest(s, t, true);
-            if (!q || !q->valid)
+            }
+            if (!candidate)
                 continue;
-            const auto r = rangeOf(s.samples, start, end);
-            if (!r.any)
-                continue;
-            const double sx =
-                b.left() + b.width() * double(q->monoNs - start) / std::max<qint64>(1, end - start);
-            const double sy = b.bottom() - b.height() * normalized(q->value, r),
-                         d = std::hypot(sx - pt.x(), sy - pt.y());
-            if (d < best) {
-                best = d;
-                idx = i;
+            if (physical) {
+                chosen = candidate;
+                break;
+            }
+            if (candidate->valid) {
+                const double x = box.left() + box.width() * double(candidate->monoNs - start) /
+                                                 std::max<qint64>(1, end - start);
+                const double distance = std::hypot(x - pt.x(), bestY);
+                if (distance < chosenDistance) {
+                    chosen = candidate;
+                    chosenDistance = distance;
+                }
+            } else if (bestTime < invalidTime) {
+                invalidTime = bestTime;
+                invalidMarker = candidate;
             }
         }
-        scope_->chooseAt(t, idx);
+        // An all-invalid overlay still draws real gap markers. It may select
+        // the nearest such original event, not a fictional numeric value.
+        if (!chosen)
+            chosen = invalidMarker;
+        if (chosen)
+            scope_->setCursor(*chosen);
     }
 };
 SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
@@ -441,9 +471,9 @@ SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
     heading_ = new QLabel(QStringLiteral("信号趋势"), this);
     heading_->setObjectName("scopeTitle");
     theme::setRole(heading_, "section");
+    heading_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     heading_->setToolTip(QStringLiteral("DBC 观察信号实际采样趋势"));
-    bar->addWidget(heading_);
-    bar->addStretch();
+    bar->addWidget(heading_, 1);
     scaleBox_ = new QComboBox;
     scaleBox_->setObjectName("scopeScaleMode");
     scaleBox_->setToolTip(QStringLiteral("工程值分轨使用各自实际单位；归一化对比仅用于形态比较。"));
@@ -509,8 +539,9 @@ SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
     legend_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     legend_->setShowGrid(false);
     legend_->setWordWrap(false);
-    legend_->setMaximumHeight(130);
-    legend_->setMinimumHeight(52);
+    legend_->setAccessibleName(QStringLiteral("信号观察图例；左右移动或滚动查看全部列，回车定位当前行显示的真实事件"));
+    legend_->installEventFilter(this);
+    legend_->viewport()->installEventFilter(this);
     layout->addWidget(legend_);
     connect(scaleBox_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int i) {
         scaleMode_ = scaleBox_->itemData(i).toInt();
@@ -533,11 +564,7 @@ SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
         }
     });
     connect(legend_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
-        if (row >= 0 && row < series_.size()) {
-            const auto *sample = nearest(series_[row], hasCursor_ ? cursorNs_ : endNs(), true);
-            if (sample)
-                setCursor(*sample);
-        }
+        activateLegendObservation(row);
     });
     connect(exportButton_, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getSaveFileName(
@@ -751,7 +778,72 @@ void SignalScope::ingest(const QVector<ScopeSample> &samples) {
 }
 void SignalScope::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
+    updatePaneLayout();
     updateUi();
+}
+void SignalScope::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    updatePaneLayout();
+}
+void SignalScope::updatePaneLayout() {
+    if (!legend_)
+        return;
+    const bool compact = width() < 660, shortPane = height() < 355;
+    const bool changed = compact != compactLegend_ || shortPane != shortPane_;
+    auto *header = legend_->horizontalHeader();
+    if (compact != compactLegend_) {
+        if (compact) {
+            wideHeaderState_ = header->saveState();
+            header->setMinimumSectionSize(28);
+            header->setSectionResizeMode(0, QHeaderView::Interactive);
+            // Identity, engineering value and provenance come first. Unit and
+            // range remain real (scrollable) columns rather than lost options.
+            header->moveSection(header->visualIndex(3), 1);
+            header->moveSection(header->visualIndex(4), 2);
+        } else if (!wideHeaderState_.isEmpty()) {
+            header->restoreState(wideHeaderState_);
+        }
+        legend_->horizontalScrollBar()->setValue(0);
+    }
+    compactLegend_ = compact;
+    shortPane_ = shortPane;
+    if (changed) {
+        auto *box = static_cast<QVBoxLayout *>(layout());
+        box->setContentsMargins(compact || shortPane ? 5 : 10, shortPane ? 3 : 8,
+                                compact || shortPane ? 5 : 10, shortPane ? 3 : 8);
+        box->setSpacing(shortPane ? 2 : 5);
+        summary_->setVisible(!shortPane);
+        legend_->horizontalHeaderItem(0)->setText(compact ? QStringLiteral("信号 / 来源")
+                                                          : QStringLiteral("显示 / 信号"));
+        legend_->horizontalHeaderItem(3)->setText(compact ? QStringLiteral("观测值")
+                                                          : QStringLiteral("当前观测 / 原始值"));
+        updateUi();
+    }
+    sizeLegend();
+}
+void SignalScope::sizeLegend() {
+    if (!legend_ || sizingLegend_)
+        return;
+    sizingLegend_ = true;
+    const int rowHeight = std::max(24, legend_->fontMetrics().height() + 7);
+    legend_->verticalHeader()->setDefaultSectionSize(rowHeight);
+    auto *header = legend_->horizontalHeader();
+    const int visibleRows = std::clamp(int(series_.size()), 1, shortPane_ ? 1 : 4);
+    const auto *scroll = legend_->horizontalScrollBar();
+    const int chrome = header->sizeHint().height() + 2 * legend_->frameWidth() +
+                       (compactLegend_ || scroll->maximum() > 0 ? scroll->sizeHint().height() : 0);
+    // Never pin all rows into the outer widget's *minimum*: let the chart
+    // grow, and keep the remaining measurements reachable in the real table.
+    legend_->setMinimumHeight(chrome + rowHeight);
+    legend_->setMaximumHeight(std::max(chrome + rowHeight, std::min(145, chrome + visibleRows * rowHeight)));
+    if (compactLegend_) {
+        const int w = std::max(120, legend_->viewport()->width());
+        const int first = w * 35 / 100, value = w * 27 / 100;
+        header->resizeSection(0, first);
+        header->resizeSection(3, value);
+        header->resizeSection(4, w - first - value);
+    }
+    sizingLegend_ = false;
 }
 void SignalScope::clear() {
     for (auto &s : series_) {
@@ -912,30 +1004,6 @@ void SignalScope::setCursor(const ScopeSample &q) {
     emit eventSelected(seq);
     emit sampleSelected(seq, ns);
 }
-void SignalScope::chooseAt(qint64 ns, int idx) {
-    const ScopeSample *best = nullptr;
-    if (idx >= 0 && idx < series_.size()) {
-        if (const auto *q = nearest(series_[idx], ns, true))
-            setCursor(*q);
-        return;
-    }
-    if (!best) {
-        quint64 diff = std::numeric_limits<quint64>::max();
-        for (const auto &s : series_)
-            if (s.visible) {
-                const auto *q = nearest(s, ns, true);
-                if (q) {
-                    auto d = q->monoNs >= ns ? quint64(q->monoNs - ns) : quint64(ns - q->monoNs);
-                    if (d < diff) {
-                        best = q;
-                        diff = d;
-                    }
-                }
-            }
-    }
-    if (best)
-        setCursor(*best);
-}
 quint64 SignalScope::selectNearest(qint64 ns, const QString &channel, const QString &signal) {
     if (ns < 0)
         return 0;
@@ -976,30 +1044,47 @@ void SignalScope::buildLegend() {
             legend_->setItem(row, col, new QTableWidgetItem);
     }
     rebuildingLegend_ = false;
-    const int rowHeight = std::max(24, legend_->fontMetrics().height() + 7);
-    legend_->verticalHeader()->setDefaultSectionSize(rowHeight);
-    legend_->setFixedHeight(std::clamp(
-        legend_->horizontalHeader()->height() + std::max(1, int(series_.size())) * rowHeight + 4, 52, 134));
+    sizeLegend();
 }
 void SignalScope::updateLegend() {
     rebuildingLegend_ = true;
     for (int row = 0; row < series_.size(); ++row) {
         auto &s = series_[row];
         auto r = rangeOf(s.samples, startNs(), endNs());
+        auto *name = legend_->item(row, 0);
+        name->setText(compactLegend_ ? QStringLiteral("%1 · %2 / %3%4")
+                                           .arg(s.desc.signal, s.desc.channel, idText(s.desc.id),
+                                                s.desc.extended ? QStringLiteral(" EXT") : QString())
+                                     : name->toolTip());
         legend_->item(row, 1)->setText(s.desc.unit);
+        legend_->item(row, 1)->setToolTip(s.desc.unit);
         legend_->item(row, 2)->setText(r.any ? number(r.lo, 6) + " … " + number(r.hi, 6) : "—");
         legend_->item(row, 2)->setToolTip(r.any ? QStringLiteral("窗口实际范围：%1 … %2 %3")
                                                       .arg(number(r.lo, 17), number(r.hi, 17), s.desc.unit)
                                                 : QString());
         const auto *exact = exactSample(s);
-        auto *q = exact ? exact : nearest(s, hasCursor_ ? cursorNs_ : endNs(), true);
+        const ScopeSample *q = exact;
+        if (!q && hasCursor_)
+            q = nearest(s, cursorNs_, true);
+        else if (!q) {
+            // No cursor: the latest observed event in the visible window,
+            // including the latest sequence when multiple frames share a time.
+            for (auto it = s.samples.rbegin(); it != s.samples.rend() && it->monoNs >= startNs(); ++it)
+                if (it->monoNs <= endNs()) {
+                    q = &*it;
+                    break;
+                }
+        }
         QString value = "—", event = "—";
         if (q) {
             value = q->valid ? number(q->value, 9) : QStringLiteral("无效");
+            if (compactLegend_ && q->valid && !q->unit.isEmpty())
+                value += " " + q->unit;
             QString fullValue = q->valid ? number(q->value, 17) : QStringLiteral("无效");
             if (q->rawKnown) {
                 const auto raw = QStringLiteral(" [raw %1]").arg(q->raw);
-                value += raw;
+                if (!compactLegend_)
+                    value += raw;
                 fullValue += raw;
             }
             if (!q->enumLabel.isEmpty()) {
@@ -1030,6 +1115,13 @@ void SignalScope::updateLegend() {
             legend_->item(row, 3)->setToolTip({});
             legend_->item(row, 4)->setToolTip({});
         }
+        // Store what was actually painted. A newer sample can arrive before the
+        // next coalesced repaint, including at exactly the same host timestamp.
+        legend_->item(row, 4)->setData(Qt::UserRole, q ? QVariant::fromValue(q->seq) : QVariant());
+        legend_->item(row, 4)->setData(Qt::UserRole + 1, q ? QVariant::fromValue(q->monoNs) : QVariant());
+        legend_->item(row, 4)->setData(Qt::UserRole + 2, q ? QVariant::fromValue(q->epoch) : QVariant());
+        legend_->item(row, 4)->setData(Qt::UserRole + 3, q ? QVariant(q->sourceKey) : QVariant());
+        legend_->item(row, 4)->setData(Qt::UserRole + 4, q ? QVariant::fromValue(q->sourceSeq) : QVariant());
         legend_->item(row, 3)->setText(value);
         legend_->item(row, 4)->setText(event);
         legend_->item(row, 3)->setForeground(q && !q->valid ? theme::color(theme::Tone::Warning)
@@ -1061,6 +1153,11 @@ void SignalScope::updateUi(bool rebuild) {
                           .arg(count_)
                           .arg(dropped_));
     summary_->setToolTip(mode + QStringLiteral("；点为真实样本，超过 1 s / 无效 / epoch 断开，不插值。"));
+    heading_->setText(shortPane_ ? (dropped_ ? QStringLiteral("丢弃 %1").arg(dropped_)
+                                             : QStringLiteral("%1/%2 轨").arg(visibleIndices().size()).arg(series_.size()))
+                                 : QStringLiteral("信号趋势"));
+    heading_->setToolTip(summary_->text() + QStringLiteral("\n") + summary_->toolTip());
+    heading_->setAccessibleDescription(heading_->toolTip());
     if (cursorSummary_->property("rdState").toString() !=
         (hasCursor_ ? QStringLiteral("info") : QStringLiteral("muted")))
         theme::setState(cursorSummary_, hasCursor_ ? "info" : "muted");
@@ -1121,7 +1218,37 @@ bool SignalScope::exportCsv(const QString &path, QString *e) const {
         e->clear();
     return true;
 }
+void SignalScope::activateLegendObservation(int row) {
+    if (row < 0 || row >= series_.size())
+        return;
+    const auto *cell = legend_->item(row, 4);
+    if (!cell || !cell->data(Qt::UserRole).isValid())
+        return;
+    const quint64 seq = cell->data(Qt::UserRole).toULongLong();
+    const qint64 ns = cell->data(Qt::UserRole + 1).toLongLong();
+    for (const auto &sample : series_[row].samples)
+        if (sample.seq == seq && sample.monoNs == ns &&
+            sample.epoch == cell->data(Qt::UserRole + 2).toULongLong() &&
+            sample.sourceKey == cell->data(Qt::UserRole + 3).toString() &&
+            sample.sourceSeq == cell->data(Qt::UserRole + 4).toULongLong()) {
+            setCursor(sample);
+            return;
+        }
+    // Evicted between paints: never silently navigate to a substitute.
+    updateUi();
+}
 bool SignalScope::eventFilter(QObject *object, QEvent *event) {
+    if (legend_ && object == legend_->viewport() && event->type() == QEvent::Resize)
+        sizeLegend();
+    if (object == legend_ && event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+            key->modifiers() == Qt::NoModifier) {
+            if (!key->isAutoRepeat())
+                activateLegendObservation(legend_->currentRow());
+            return true;
+        }
+    }
     return QWidget::eventFilter(object, event);
 }
 } // namespace rd

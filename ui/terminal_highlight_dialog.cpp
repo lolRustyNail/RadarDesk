@@ -267,7 +267,12 @@ struct TerminalHighlightDialog::Impl {
                 const auto &rule=draft[span.ruleIndex];QTextCharFormat format;
                 const auto foreground=dark?rule.foregroundDark:rule.foregroundLight;
                 const auto background=dark?rule.backgroundDark:rule.backgroundLight;
-                if(foreground.isValid())format.setForeground(foreground);if(background.isValid())format.setBackground(background);
+                if (foreground.isValid()) {
+                    format.setForeground(foreground);
+                }
+                if (background.isValid()) {
+                    format.setBackground(background);
+                }
                 if(rule.bold)format.setFontWeight(QFont::Bold);
                 QTextCursor cursor(preview->document());cursor.setPosition(offset+span.start);cursor.setPosition(offset+span.start+span.length,QTextCursor::KeepAnchor);cursor.mergeCharFormat(format);
             }

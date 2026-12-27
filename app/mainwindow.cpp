@@ -5,6 +5,7 @@
 #include "ui/device_workspace_widgets.h"
 #include "ui/free_workspace_canvas.h"
 #include "ui/elided_label.h"
+#include "ui/replay_transport_strip.h"
 #include <QStackedWidget>
 #include "ui/channel_stats.h"
 #include "ui/trace_terminal.h"
@@ -1861,7 +1862,7 @@ void MainWindow::resetWorkspaceLayout() {
         for (const auto &v : registry_.views()) showWorkspaceView(v.id);
         projectDock_->show();
         resizeDocks({projectDock_}, {240}, Qt::Horizontal);
-        if(freeWorkspaceMode_&&freeCanvas_)freeCanvas_->arrangeTiled();
+        if(freeWorkspaceMode_&&freeCanvas_)tileWorkspaceControls();
         ensureActivityRail();
         statusBar()->showMessage(QStringLiteral("显示所有已添加控件；设备及授权不变"), 3000);
         return;
@@ -3176,38 +3177,14 @@ bool MainWindow::openProject(const QString &path, QString *error) {
 }
 
 void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
-    replayBar_ = new QWidget(parent);
-    replayBar_->setObjectName("replayTransport");
-    auto *row = new QHBoxLayout(replayBar_);
-    row->setContentsMargins(6, 3, 6, 3);
-    row->setSpacing(6);
-    auto *label = new QLabel(QStringLiteral("REPLAY · 只读"), replayBar_);
-    theme::setRole(label, "pill");
-    theme::setState(label, "info");
-    playReplay_ = new QPushButton(QStringLiteral("播放"), replayBar_);
-    playReplay_->setObjectName("replayPlayPause");
-    previousMarker_ = new QPushButton(QStringLiteral("‹ 书签"), replayBar_);
-    nextMarker_ = new QPushButton(QStringLiteral("书签 ›"), replayBar_);
-    replaySlider_ = new QSlider(Qt::Horizontal, replayBar_);
-    replaySlider_->setObjectName("replayPosition");
-    replaySlider_->setRange(0, 10000);
-    replayTime_ = new QLabel("0.000 / 0.000 s", replayBar_);
-    replayTime_->setObjectName("replayTime");
-    replaySpeed_ = new QComboBox(replayBar_);
-    replaySpeed_->setObjectName("replaySpeed");
-    for (double f : {0.25, 0.5, 1.0, 2.0, 4.0, 8.0})
-        replaySpeed_->addItem(QString::number(f, 'g', 3) + "x", f);
-    replaySpeed_->setCurrentIndex(2);
-    exportCsv_ = new QPushButton(QStringLiteral("导出 CSV"), replayBar_);
-    exportCsv_->setObjectName("exportCsv");
-    row->addWidget(label);
-    row->addWidget(playReplay_);
-    row->addWidget(previousMarker_);
-    row->addWidget(nextMarker_);
-    row->addWidget(replaySlider_, 1);
-    row->addWidget(replayTime_);
-    row->addWidget(replaySpeed_);
-    row->addWidget(exportCsv_);
+    auto *transport = new ReplayTransportStrip(parent);
+    replayBar_ = transport;
+    playReplay_ = transport->playPause();
+    previousMarker_ = transport->previousMarker();
+    nextMarker_ = transport->nextMarker();
+    replaySlider_ = transport->positionSlider();
+    replaySpeed_ = transport->speedBox();
+    exportCsv_ = transport->exportButton();
     layout->addWidget(replayBar_);
     replayBar_->hide();
     connect(playReplay_, &QPushButton::clicked, this, [this] {
@@ -3252,11 +3229,11 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
         pendingReplaySeek_ = target(replaySlider_->value());
         seek();
     });
-    connect(replaySlider_, &QSlider::valueChanged, this, [this, target](int v) {
+    connect(replaySlider_, &QSlider::valueChanged, this, [this, target, transport](int v) {
         if (!hub_->replayMode() || replaySeeking_)
             return;
         const qint64 pos = target(v);
-        replayTime_->setText(fmtSeconds(pos) + " / " + fmtSeconds(hub_->replayDurationNs()) + " s");
+        transport->setTime(pos, hub_->replayDurationNs());
         if (!replaySlider_->isSliderDown()) {
             // Snapshot the requested time before periodic UI refresh can
             // reposition the slider; rapid keyboard/wheel changes coalesce.
@@ -3274,6 +3251,8 @@ void MainWindow::updateReplayControls() {
     if (!replayBar_ || !timeline_)
         return;
     const bool on = hub_->replayMode();
+    auto *transport = static_cast<ReplayTransportStrip *>(replayBar_);
+    transport->setReplayActive(on);
     replayBar_->setVisible(on && (deviceFirst_ || !txFocus_));
     if (!on) {
         pendingReplaySeek_ = -1;
@@ -3295,10 +3274,9 @@ void MainWindow::updateReplayControls() {
         QSignalBlocker block(replaySlider_);
         replaySlider_->setValue(dur > 0 ? qBound(0, int(static_cast<long double>(pos) * 10000 / dur), 10000)
                                         : 0);
-        replayTime_->setText(fmtSeconds(pos) + " / " + fmtSeconds(dur) + " s");
+        transport->setTime(pos, dur);
     }
-    previousMarker_->setEnabled(!markers_.isEmpty());
-    nextMarker_->setEnabled(!markers_.isEmpty());
+    transport->setBookmarksAvailable(!markers_.isEmpty());
     const int n = replaySpeed_->findData(hub_->replaySpeed());
     if (n >= 0) {
         QSignalBlocker b(replaySpeed_);
@@ -3311,7 +3289,9 @@ void MainWindow::exportSession() {
         this,
         replay ? QStringLiteral("导出完整离线会话 CSV（不改变原始记录）")
                : QStringLiteral("导出当前有界内存历史 CSV（完整原始流请使用记录）"),
-        "RadarDesk_trace.csv", QStringLiteral("CSV (*.csv)"));
+        "RadarDesk_trace.csv", QStringLiteral("CSV (*.csv)"), nullptr,
+        qApp->property("radarTestMode").toBool() ? QFileDialog::Options(QFileDialog::DontUseNativeDialog)
+                                               : QFileDialog::Options());
     if (path.isEmpty())
         return;
     QString error;
@@ -3601,13 +3581,17 @@ void MainWindow::buildWatchDock() {
     l->setContentsMargins(5, 5, 5, 5);
     l->setSpacing(4);
     auto *desc = new QLabel(
-        QStringLiteral("从 DBC 字典或事件固定信号，按独立映射匹配 RX；每个有效样本进入趋势。"), panel);
+        QStringLiteral("显示流中的最近匹配 RX（非曲线游标）。从 DBC 字典或事件固定信号。"), panel);
+    desc->setObjectName("signalWatchObservationHint");
     desc->setWordWrap(true);
+    desc->setToolTip(QStringLiteral("本表显示接收或回放显示流中，每个信号最近匹配的 RX 观测；曲线游标定位历史事件，不改变本表。无效、未更新见状态。显示流可能缺样，不代表完整原始记录。"));
     l->addWidget(desc);
     watchTable_ = new QTableWidget(0, 4, panel);
     watchTable_->setObjectName("signalWatchTable");
     watchTable_->setHorizontalHeaderLabels(
-        {QStringLiteral("信号"), QStringLiteral("物理值"), QStringLiteral("来源"), QStringLiteral("状态")});
+        {QStringLiteral("信号"), QStringLiteral("最新值"), QStringLiteral("来源"), QStringLiteral("状态")});
+    watchTable_->horizontalHeaderItem(1)->setToolTip(desc->toolTip());
+    watchTable_->setAccessibleName(QStringLiteral("信号最近 RX 观测；非历史曲线游标值"));
     watchTable_->verticalHeader()->hide();
     watchTable_->setAlternatingRowColors(true);
     watchTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -3918,7 +3902,20 @@ void MainWindow::refreshWatchTable() {
         const auto &w = watches_.at(i);
         const QStringList cells = {w.signalName,
                                    w.value + (w.unit.isEmpty() ? QString() : QStringLiteral(" ") + w.unit),
-                                   w.channel + " " + formatId(w.id), w.status};
+                                   w.channel + " " + formatId(w.id) +
+                                       (w.extended ? QStringLiteral(" EXT") : QString()), w.status};
+        const auto identity = QStringLiteral("%1 / %2 %3 / %4")
+                                  .arg(w.channel, formatId(w.id), w.extended ? QStringLiteral("EXT") : QStringLiteral("STD"),
+                                       w.signalName);
+        const auto tip = w.lastSeq
+                             ? QStringLiteral("显示流最近 RX 观测（非曲线游标）\n%1\n原始事件 #%2 · 主机单调时标 %3 ns\n来源 %4 · epoch %5\n状态：%6")
+                                   .arg(identity)
+                                   .arg(w.lastSeq)
+                                   .arg(w.timeNs)
+                                   .arg(w.sourceKey)
+                                   .arg(w.epoch)
+                                   .arg(w.status)
+                             : QStringLiteral("尚无 RX 观测（非曲线游标）\n%1\n状态：%2").arg(identity, w.status);
         for (int col = 0; col < cells.size(); ++col) {
             auto *item = watchTable_->item(i, col);
             if (!item) {
@@ -3927,10 +3924,7 @@ void MainWindow::refreshWatchTable() {
             }
             if (item->text() != cells[col])
                 item->setText(cells[col]);
-            item->setToolTip(QStringLiteral("%1 / %2 / RX T+%3s / #%4 / %5")
-                                 .arg(w.channel, w.signalName, fmtSeconds(w.timeNs))
-                                 .arg(w.lastSeq)
-                                 .arg(w.sourceKey));
+            item->setToolTip(tip);
         }
     }
 }

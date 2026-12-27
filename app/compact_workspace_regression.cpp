@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app/compact_workspace_regression.h"
 #include "app/mainwindow.h"
+#include "app/terminal_view_test_helpers.h"
 #include "ui/free_workspace_canvas.h"
 #include "ui/trace_terminal.h"
 #include "ui/theme.h"
@@ -208,12 +209,11 @@ int runCompactWorkspaceRegression(MainWindow &w,const QString &screens){
           "inactive compact frame remains coherent at native scale without shifting either neighboring rectangle");
     canvas->activateControl("consoleDock");settle(50);
     auto *filter=cli->findChild<QLineEdit*>("terminalFilter");auto *highlight=cli->findChild<QPushButton*>("terminalHighlightRules");
-    bool editor=false;if(filter){
-        for(auto *parent=filter->parentWidget();parent;parent=parent->parentWidget())if(auto *scroll=qobject_cast<QScrollArea*>(parent))scroll->ensureWidgetVisible(filter);
+    const bool editor=withTerminalViewControls(cli,filter,[&]{
         click(filter,filter->rect().center());key(filter,Qt::Key_A,Qt::NoModifier,"a");key(filter,Qt::Key_U,Qt::NoModifier,"u");key(filter,Qt::Key_D,Qt::NoModifier,"d");
-        editor=filter->text()=="aud";settle(170);
-    }
-    check(editor&&highlight&&highlight->isVisible()&&ruleSet(cli)==savedRules&&binding(w,"consoleDock")==can+"/can0"&&compact->geometry()==compactGeometry,"ordinary terminal text input still works; compact chrome does not swallow child focus or change rule/binding/geometry");
+        settle(170);return filter->text()=="aud"&&highlight&&highlight->isVisible();
+    });
+    check(editor&&ruleSet(cli)==savedRules&&binding(w,"consoleDock")==can+"/can0"&&compact->geometry()==compactGeometry,"ordinary terminal text input still works through the reachable controls; compact chrome does not swallow child focus or change rule/binding/geometry");
     shot("02-mixed-normal-compact-controls");
     // Genuine mouse drag is routed exclusively through the dedicated compact
     // strip, never an arbitrary source header child.
@@ -304,7 +304,11 @@ int runCompactWorkspaceRegression(MainWindow &w,const QString &screens){
         settle(180);if(w.workspaceRegistry().view("trace"))w.removeWorkspaceView("trace");
         canvas=w.workspaceFreeCanvas();canvas->arrangeTiled();settle(100);
         auto rows=[&](const QString &id){QStringList result;auto *p=terminal(w,id);auto *list=p?p->findChild<QListWidget*>("terminalLines"):nullptr;if(!list)return result;
-            for(int i=0;i<list->count();++i)result.append(list->item(i)->data(Qt::UserRole+3).value<TerminalLine>().text);return result;};
+            for (int i = 0; i < list->count(); ++i) {
+                result.append(list->item(i)->data(Qt::UserRole + 3).value<TerminalLine>().text);
+            }
+            return result;
+        };
         auto raw=w.hub()->snapshot();bool exact=raw.size()==expected.size();for(int i=0;i<qMin(raw.size(),expected.size());++i)exact&=raw[i].data==expected[i]&&!raw[i].tx;
         auto *cliP=terminal(w,"consoleDock");auto *logP=terminal(w,"logDock");auto *uartP=terminal(w,"uartDock");
         auto *cliSend=cliP?cliP->findChild<QPushButton*>("consoleSend"):nullptr;auto *uartPane=pane(w,"uartDock");auto *uartSend=uartPane?uartPane->findChild<QPushButton*>("workspaceUartSend"):nullptr;
@@ -321,7 +325,10 @@ int runCompactWorkspaceRegression(MainWindow &w,const QString &screens){
             check(changed&&!w.hub()->txArmed()&&w.hub()->snapshot().size()==expected.size(),"paired compact screenshot preserves all three terminal geometries, rows and raw capture identity");
             if(changed)shot("05-synthetic-replay-compact");
         }
-        if(w.hub()->replayMode())w.hub()->leaveReplay();settle(100);
+        if (w.hub()->replayMode()) {
+            w.hub()->leaveReplay();
+        }
+        settle(100);
         QByteArray reopened;if(original.open(QIODevice::ReadOnly))reopened=original.readAll();
         check(idle(w)&&reopened==originalBytes&&!originalBytes.isEmpty(),"explicit visual replay exits offline without modifying original capture");
     }

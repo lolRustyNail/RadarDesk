@@ -1,3 +1,39 @@
+# Software verification — RadarDesk v0.10.1-preview
+
+## Integrated data-first readers, responsive replay and exact observations
+
+Exact published v0.10.0 parent `ff9e37ea56ff3fac49199835e094bd25eec385e6` (tree `a950ae6eb53a41a164cf0732f707d72f61329a52`), including the verified Windows launcher test correction. Integrated Linux Qt 6.8.2 / GCC 14.2 Release, Qt SerialPort ON (software PTY), vendor ZLG SDK OFF, opt-in stress target ON. The tested source commit is `d4e40c5822019daac9a1c46ea39d49d3b6f1700c`, tree `f148322ff6ef690bed427464a42b9300c88064cd`; subsequent evidence/documentation-only commits do not change the executable or test commands. Unpublished cloud working files were reset and later rolled back during development; persisted patches restored the exact source tree, and the real build/audits were rerun. No interrupted run is counted as a pass.
+
+**Final full local serial CTest: 76/76 passed, 317.65 s, exit 0.** Full native app, unit tests and optional `radardesk_burn_in` compiled with no warning or error in the completed build log. The focused integration run was **16/16 in 46.28 s**, including Scope, Trace compact, Terminal density, replay transport, data-first workbench, source aliases and DBC provenance in normal and high-DPI configurations. Comparing generated CTest registrations with the exact published parent's `CMakeLists.txt` confirmed all **64 previous test names, command arguments, environment and timeouts** unchanged after normalizing source/build paths; 12 new targets only. All full tests were serial with other heavy work paused.
+
+- **Whole-window data-first:** actual ordinary device-first main window with synthetic strict recording of 12 CAN + 3 UART RX. After cloud rollback, real main was rebuilt and the explicit four-reader audit reran **31/31 wide light** and **35/35 900×520 dark at 125%/11pt** with actual PNGs. Data rectangles are checked through the native viewport and ancestor clipping; terminal widths include native item padding. All four first visible rows are real at the minimum tile (CAN ID 92×24, terminal text 157×18/157×18/164×18 logical px), not model-only or an edited screenshot. Wide Trace exposes the complete first CAN payload. Minimal layout can scroll further or Focus; no claim that all long rows/columns fit. All four local selections, shared exact-event state, durable bindings, source alias COM7 vs. offline physical COM3, 15 raw RX and original file hash remain unchanged; zero ingress/display/record loss and TX locked. Native dock Focus restores the exact Explorer and three terminal geometries after explicit splitter arrangement, without a parallel layout implementation. [Actual user workflow and screenshots](docs/DATA_FIRST_WORKSPACE_V0101.md).
+- **Correcting obsolete scrollbar assumption (not removing a safety/regression gate):** the first full run was 74/76 (329.92 s), with only the two old free-workspace tests failing because they required horizontal body overflow for a 260×175 Trace even after the adaptive presentation actually fit. Replaced the stale assumption with real physically reachable data row capacity, independent native table-column Home/End/Home, original compact-tool dialog open/close, pinned source header, unchanged neighbor geometry and no TX. Separately retained a genuine oversized offline TX panel as a negative control: real pointer shrink to 260×175, outer horizontal scroll remains zero; actual body horizontal ranges 242 normal / 334 high-DPI, native Home/End/Home and pinned whole source header verified, no transmit action. All original 32 free/dock/hide/show/remove lifecycle loops retained, 40/40 in each focused native regression (2/2, 85.37 s). In the final full run, free-workspace normal/high-DPI completed in 46.12/44.66 s within their original 180 s limits; workspace lifecycle 29.55 s. Existing terminal compact tests also reach the original filter/highlighting through real native settings popup rather than clicking a hidden widget; exact editor, source, safety and native-pointer gates retained.
+- **Replay transport and Scope/Watch:** actual ordinary native `--replay-transport-audit` with screenshots **27/27 wide light** and **32/32 minimum dark/125%/11pt**. Both side docks open yield 357×73 logical px stacked transport (245px slider), hiding only Explorer yields 595×39 one-row compact, hiding both yields complete wide commands, restoring both returns actual non-overlapping stacked controls without moving exact replay position or provenance. Selected historical #21 decodes 25%, latest Watch (last RX) remains 50%, with distinct labels and exact original-event evidence. Both actual Save-dialog routes choose the unique new local path; app exports 121 CSV lines = full 120-event archive + header while playback remains paused around 0.18/1.84 s; final sequence matches, original SHA-256 unchanged. Duplicate existing destination is refused by the same core export function, no CSV/record overwrite. [Actual three-density screenshots and evidence](docs/REPLAY_TRANSPORT.md) · [Scope](ui/SIGNAL_SCOPE.md).
+- **Trace/Terminal compact component and existing functionality:** tests cover adaptive first-row geometry, accessible original low-frequency commands, exact selection/CSV/navigation, independent filters and source binding. [Same-size measured original/new Trace row comparison](docs/TRACE_DATA_FIRST_COMPACT.md) · [Terminal density](docs/TERMINAL_DATA_DENSITY.md). The final full serial suite includes all original archive, seek, DBC, source, explicit TX lock, physical-adapter software, terminal highlight, named layout, project compatibility and isolated synthetic acceptance regressions. No test timeout increased.
+
+### Additional strict 120-second synthetic workloads (same final product)
+
+The separately built native `radardesk_burn_in` was run twice sequentially on this cloud host with all other compilation/long tests paused, normal follow enabled and `--require-zero-loss`, 2,400-event/s synthetic target. Both runs exited 0 and reported `ZERO-LOSS QUALITY PASS (required)` and `BURN-IN PASS`:
+
+| Measured software result | Mixed Trace → Scope → Stats → Trace | Trace continuously visible (`--trace-only`) |
+|---|---:|---:|
+| Capture elapsed | 120.525 s | 120.661 s |
+| Accepted = displayed/observed = recorded = strictly validated replay | 289,254 | 289,582 |
+| Ingress / display / record drop count | 0 / 0 / 0 | 0 / 0 / 0 |
+| Raw recording bytes | 90,698,955 | 90,803,837 |
+| Retained raw events / estimated bytes | 25,000 / 7,722,020 | 25,000 / 7,721,994 |
+| Retained Scope samples / estimated bytes | 9,000 / 4,917,860 | 9,000 / 4,917,860 |
+| GUI precise 20 ms probe intervals | 3,236 | 997 |
+| GUI observed p50 / p95 / p99 / max | 20 / 119 / 211 / 443 ms | 129 / 180 / 268 / 449 ms |
+| Strict full replay load | 7,366 ms | 6,594 ms |
+| Midpoint seek / exact cursor event count | 2,560 ms / 144,654 | 2,274 ms / 144,761 |
+| Replay peak RSS | 181,484 KiB | 181,244 KiB |
+| TX armed after strict replay | false | false |
+
+The tight retained-history and Scope evictions are the bounded rolling display history, **not** lost raw events. In both runs every accepted RX was displayed/observed, saved and strictly validated on replay. However, the actual timer samples show substantial scheduling delay when Trace remains continuously visible under this sustained synthetic workload. Zero queue drops is not zero UI latency; the probe is a timer scheduling observation, not a physical bus/pointer-response measurement or a real-time guarantee. Improving continuous-view responsiveness remains a next optimization priority.
+
+All new local product evidence is synthetic, with no physical CAN/UART, vendor SDK, customer DBC/log, or live-device transmission. Actual Windows hosted CI and EXE-only staging must still verify the candidate before promotion. Local verification is not a guarantee of production hardware timing or of simultaneous visibility of arbitrary long columns and rows on every custom layout.
+
 # Software verification — RadarDesk v0.10.0-preview
 
 ## Final integrated recovery: whole-record sources, start-time DBC evidence, and Windows delivery
@@ -255,6 +291,24 @@ The optional Qt SerialPort test suite runs on Linux when the matching developmen
     QT_QPA_PLATFORM=offscreen ./build/bin/radardesk_burn_in
 
 A 55-second synthetic 2,400-event/s target through the full native MainWindow, with three DBC Watch/Scope series, normal Trace then Scope then Stats then Trace, and continuous JSONL recording. The harness checks accounting, bounded retained memory/rows, actual replay count, and read-only replay invariants. It does not assert absolute zero loss or real-time deadlines. Display queue drops differ from raw recorder/ingress losses; watch traces can have gaps. The status bar explicitly reports the three categories. The graph coalesces redraw work separately from accepting retained samples; adaptive display batches remain bounded (regular 256, backlog catch-up 512/1024).
+
+Use `--require-zero-loss` to additionally require zero ingress, display and
+record losses and equality of accepted, observed and recorded counts. The
+harness prints `ZERO-LOSS QUALITY` in both modes; the default still verifies
+accounting. `--trace-only` keeps Trace visible throughout while the same
+three Scope series continue ingesting. The `STAGE` lines give cumulative
+counters at start and the view transitions. `--no-follow` is an optional
+diagnostic to isolate automatic scrolling; it is not a substitute for a
+normal-follow acceptance run.
+
+    QT_QPA_PLATFORM=offscreen ./build/bin/radardesk_burn_in --seconds 120 --require-zero-loss
+    QT_QPA_PLATFORM=offscreen ./build/bin/radardesk_burn_in --seconds 120 --trace-only --require-zero-loss
+
+Run these separately without concurrent compilation/tests on the same host.
+Failure of a strict display acceptance gate does not imply raw recorder loss;
+the three loss counters and exact strict replay verify which stream is
+affected. Neither mode guarantees physical-bus performance or real-time
+deadlines.
 
 ## Prior v0.3.0 measured baseline (not v0.4 metrics)
 

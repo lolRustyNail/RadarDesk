@@ -18,6 +18,8 @@
 #include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStyle>
+#include <QFontMetrics>
 #include <QScopedValueRollback>
 #include <QWindowStateChangeEvent>
 #include <cmath>
@@ -873,6 +875,98 @@ void FreeWorkspaceCanvas::arrangeTiled() {
                                 margin + (i / cols) * (height + gap), width, height));
     }
     settleArrangement(active);
+}
+
+bool FreeWorkspaceCanvas::arrangeDiagnosticTiled(const QStringList &ordered) {
+    if (ordered.size() != 4)
+        return false;
+    QSet<QString> selected;
+    for (const auto &id : ordered) {
+        if (selected.contains(id) || !controlVisible(id))
+            return false;
+        selected.insert(id);
+    }
+    for (const auto &id : ids_)
+        if (controlVisible(id) && !selected.contains(id))
+            return false;
+
+    // Work from the canvas's own maximum logical viewport; subtract the
+    // scrollbar extent when two/three rows need vertical overflow. This avoids
+    // the accidental second horizontal scrollbar after vertical reflow.
+    const auto maximum = maximumViewportSize();
+    const int width = qMax(minWidth, maximum.width() - 2 * margin);
+    const int height = qMax(minHeight, maximum.height() - 2 * margin);
+    const int rowFloor = qMax(minHeight, qMax(172, fontMetrics().height() * 8 + 20));
+    const int traceFloor = rowFloor + 18;
+    const auto columnCount = [&](int available) {
+        if (available >= 3 * minWidth + 2 * gap + 24) return 3;
+        if (available >= 2 * minWidth + gap) return 2;
+        return 1;
+    };
+    const auto requiredHeight = [&](int columns) {
+        if (columns == 3) return traceFloor + gap + rowFloor;
+        const int rows = columns == 2 ? 2 : 4;
+        return rows * rowFloor + (rows - 1) * gap;
+    };
+    int usableWidth = width;
+    int columns = columnCount(usableWidth);
+    if (requiredHeight(columns) > height) {
+        const int extent = qMax(style()->pixelMetric(QStyle::PM_ScrollBarExtent),
+                                verticalScrollBar()->sizeHint().width());
+        usableWidth = qMax(minWidth, width - extent);
+        columns = columnCount(usableWidth);
+    }
+
+    QList<QRect> rectangles;
+    if (columns == 3) {
+        // Wide workspace: give Trace its full data table width, then three
+        // independent terminal readers across a comfortably high bottom row.
+        const int totalH = qMax(height, requiredHeight(columns));
+        const int topH = qBound(traceFloor, (totalH - gap) * 54 / 100,
+                                totalH - gap - rowFloor);
+        const int bottomH = totalH - gap - topH;
+        const int cell = (usableWidth - 2 * gap) / 3;
+        rectangles.append(QRect(margin, margin, usableWidth, topH));
+        for (int i = 0; i < 3; ++i) {
+            const int cellW = i == 2 ? usableWidth - 2 * gap - 2 * cell : cell;
+            rectangles.append(QRect(margin + i * (cell + gap), margin + topH + gap,
+                                    cellW, bottomH));
+        }
+    } else {
+        // Narrow workspace: two rows (or a single column if the Explorer and
+        // Inspector leave very little width). Favor actual data height and
+        // vertical overflow rather than clipping the UART in a third column.
+        const int rows = columns == 2 ? 2 : 4;
+        const int cellH = qMax(rowFloor, (height - (rows - 1) * gap) / rows);
+        const int cellW = (usableWidth - (columns - 1) * gap) / columns;
+        // Trace has timestamp, channel and direction before the CAN ID. On
+        // two-column layouts give its top-left cell some additional width
+        // without reducing the CLI below its independent window minimum.
+        const int traceW = columns == 2
+            ? qBound(cellW, cellW + qMax(40, fontMetrics().height() * 2),
+                     usableWidth - gap - minWidth)
+            : cellW;
+        for (int i = 0; i < 4; ++i) {
+            const int col = i % columns;
+            const int leftW = columns == 2 && i < 2 ? traceW : cellW;
+            const int x = col * (leftW + gap);
+            const int w = col == columns - 1 ? usableWidth - x : leftW;
+            rectangles.append(QRect(margin + x,
+                                    margin + (i / columns) * (cellH + gap), w, cellH));
+        }
+    }
+    const auto active = activeControl();
+    QScopedValueRollback<bool> changing(changing_, true);
+    horizontalScrollBar()->setValue(0);
+    verticalScrollBar()->setValue(0);
+    for (int i = 0; i < 4; ++i) {
+        auto *w = window(ordered.at(i));
+        if (w->isMaximized() || w->isMinimized())
+            w->showNormal();
+        setLogicalRect(w, rectangles.at(i));
+    }
+    settleArrangement(active);
+    return true;
 }
 
 void FreeWorkspaceCanvas::arrangeCascaded() {

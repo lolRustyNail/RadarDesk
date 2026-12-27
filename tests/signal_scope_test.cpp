@@ -10,6 +10,11 @@
 #include <QLabel>
 #include <QComboBox>
 #include <QImage>
+#include <QHeaderView>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -44,6 +49,207 @@ static QByteArray bytes(const QString &path) {
     if (!f.open(QIODevice::ReadOnly))
         return {};
     return f.readAll();
+}
+// Exercise the native Qt viewport/key entry points, not the panel's private slots.
+static void mouse(QWidget *target, QEvent::Type type, QPointF pt) {
+    const QPointF global = target->mapToGlobal(pt);
+    QMouseEvent event(type, pt, global, Qt::LeftButton,
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(target, &event);
+}
+static void enter(QTableWidget *table, bool repeated = false) {
+    QKeyEvent key(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, {}, repeated);
+    QApplication::sendEvent(table, &key);
+}
+static void testCompactObservations(QApplication &app, const QString &proof) {
+    const QFont original = app.font();
+    auto adjusted = original;
+    adjusted.setPointSize(11);
+    app.setFont(adjusted);
+    SignalScope view;
+    auto a = sample("CAN0", 10, 1000000000LL, 18, "CabinTemp", "°C");
+    auto b = sample("CAN1", 11, 1003000000LL, 47, "CellVoltage", "mV");
+    auto c = sample("CAN0", 12, 1008000000LL, 78, "DriveState", "");
+    view.setSeries({a, b, c});
+    QVector<ScopeSample> series;
+    for (int i = 0; i < 100; ++i) {
+        auto one = a, two = b, three = c;
+        one.value = 20 + 5 * std::sin(i * .08);
+        two.value = 45 + 4 * std::cos(i * .11);
+        three.value = (i / 20) % 3;
+        three.enumLabel = three.value == 2 ? "ACTIVE" : "IDLE";
+        for (auto *q : {&one, &two, &three}) {
+            q->seq += 3 * i;
+            q->monoNs += 80000000LL * i;
+            q->sourceSeq = q->seq;
+            q->raw = qint64(q->value * 2);
+        }
+        series << one << two << three;
+    }
+    a = series.at(series.size() - 3);
+    const quint64 previousSeq = a.seq;
+    a.seq = a.sourceSeq = 410; // different frame, identical host timestamp
+    a.value = 29;
+    a.raw = 58;
+    series << a;
+    view.ingest(series);
+    view.resize(880, 475);
+    view.show();
+    app.processEvents();
+    auto *table = view.findChild<QTableWidget *>("scopeLegend");
+    auto *plot = view.findChild<QScrollArea *>("scopePlotScroll");
+    check(table && plot, "compact test locates actual native legend and plot viewport");
+    table->setColumnWidth(1, 93);
+    table->setColumnWidth(3, 171);
+    view.resize(448, 258);
+    app.processEvents();
+    view.syncExternalEvent(a.seq, a.monoNs);
+    app.processEvents();
+    qInfo() << "Compact scope logical panel, plot, legend, DPR:" << view.size() << plot->viewport()->size()
+            << table->viewport()->size() << view.devicePixelRatioF();
+    if (qEnvironmentVariableIsSet("RADARDESK_EXPECT_HIDPI"))
+        check(view.devicePixelRatioF() > 1.1, "requested fractional device scale is actually in effect");
+    check(view.size() == QSize(448, 258) && plot->viewport()->height() >= 98,
+          "448x258 logical / 11pt fits a usable chart and real legend row simultaneously");
+    for (int col : {0, 3, 4})
+        check(table->viewport()->rect().contains(table->visualItemRect(table->item(0, col))),
+              "compact identity, actual value and frame evidence fit without horizontal scrolling");
+    check(table->item(0, 0)->text().startsWith("CabinTemp") && table->item(0, 3)->text().contains("°C") &&
+              table->item(0, 3)->toolTip().contains("raw 58") &&
+              table->item(0, 4)->text().contains(QStringLiteral("同帧 #410")) &&
+              table->item(1, 4)->text().contains(QStringLiteral("邻近")),
+          "compact labels keep signal, units and exact/near distinction, with full raw value available");
+    check(!table->isColumnHidden(1) && !table->isColumnHidden(2), "compact extra unit/range columns retained");
+    table->scrollToItem(table->item(0, 2), QAbstractItemView::PositionAtCenter);
+    app.processEvents();
+    check(table->viewport()->rect().intersects(table->visualItemRect(table->item(0, 2))) &&
+              !table->item(0, 2)->toolTip().isEmpty(),
+          "native horizontal scrolling exposes original full-precision range");
+    table->horizontalScrollBar()->setValue(0);
+    if (!proof.isEmpty())
+        check(view.grab().save(proof), "native compact dark evidence screenshot");
+    quint64 selected = 0;
+    int navigations = 0;
+    QObject::connect(&view, &SignalScope::eventSelected, [&](quint64 seq) {
+        selected = seq;
+        ++navigations;
+    });
+    table->setCurrentCell(0, 3);
+    table->setFocus();
+    const auto pos = table->visualItemRect(table->item(0, 3)).center();
+    mouse(table->viewport(), QEvent::MouseButtonPress, pos);
+    mouse(table->viewport(), QEvent::MouseButtonRelease, pos);
+    check(navigations == 0, "ordinary row selection never requests raw-frame navigation");
+    mouse(table->viewport(), QEvent::MouseButtonDblClick, pos);
+    mouse(table->viewport(), QEvent::MouseButtonRelease, pos);
+    check(navigations == 1 && selected == 410 && selected != previousSeq,
+          "native double-click emits the displayed exact raw event among identical host timestamps");
+    enter(table);
+    check(navigations == 2 && selected == 410, "native Return activates the same displayed event once");
+    enter(table, true);
+    check(navigations == 2, "keyboard auto-repeat does not repeatedly navigate");
+    view.syncExternalEvent(0, 0);
+    check(table->item(0, 4)->text() == "#410", "live legend uses latest actual frame at a tied timestamp");
+    // Ingest does not synchronously repaint table cells. Enter must use the
+    // retained identity of that cell, not whichever record is newest now.
+    auto pending = a;
+    pending.seq = pending.sourceSeq = 411;
+    pending.monoNs += 12000000;
+    view.ingest({pending});
+    const quint64 onScreen = table->item(0, 4)->data(Qt::UserRole).toULongLong();
+    enter(table);
+    check(onScreen != pending.seq && navigations == 3 && selected == onScreen,
+          "sample queued before repaint cannot silently replace the displayed observation");
+    QVector<ScopeSample> later;
+    for (int i = 1; i <= 3100; ++i) {
+        auto next = pending;
+        next.seq += i;
+        next.sourceSeq = next.seq;
+        next.monoNs += i * 1000000LL;
+        later << next;
+    }
+    view.ingest(later);
+    enter(table);
+    check(navigations == 3, "evicted displayed observation is never replaced by an unrelated retained frame");
+    const auto oldFollow = view.following();
+    view.resize(880, 475);
+    app.processEvents();
+    check(table->horizontalHeader()->visualIndex(3) == 3 && table->horizontalHeader()->visualIndex(1) == 1 &&
+              table->columnWidth(1) == 93 && table->columnWidth(3) == 171 &&
+              table->item(0, 0)->text().startsWith("CAN0") && view.following() == oldFollow && navigations == 3,
+          "expanding restores the user's column widths/order and keeps live/cursor state with no feedback");
+    view.clear();
+    enter(table);
+    check(navigations == 3, "empty visible row cannot manufacture an event");
+    // Two distinct real observations occupy the same X coordinate. Pick the
+    // high or low plotted point, never the earliest frame by timestamp alone.
+    a.seq = a.sourceSeq = 81;
+    a.monoNs = 1000000000;
+    a.value = 2;
+    a.raw = 4;
+    auto high = a;
+    high.seq = high.sourceSeq = 82;
+    high.value = 80;
+    high.raw = 160;
+    view.setSeries({a});
+    view.ingest({a, high});
+    view.setFollow(true);
+    view.syncExternalEvent(0, 0);
+    auto *canvas = view.findChild<QWidget *>("signalScopeCanvas");
+    check(canvas, "native plotted sample hit target");
+    for (const int mode : {1, 0}) {
+        view.setScaleMode(mode);
+        app.processEvents();
+        const int x = canvas->width() - 18;
+        const int yHigh = 22 + (mode == 1 ? 5 : 1);
+        const int yLow = canvas->height() - 35 - (mode == 1 ? 5 : 1);
+        const int before = navigations;
+        mouse(canvas, QEvent::MouseButtonPress, QPoint(x, yHigh));
+        mouse(canvas, QEvent::MouseButtonRelease, QPoint(x, yHigh));
+        check(navigations == before + 1 && selected == 82,
+              "upper coincident point chooses its own real frame in physical and normalized modes");
+        mouse(canvas, QEvent::MouseButtonPress, QPoint(x, yLow));
+        mouse(canvas, QEvent::MouseButtonRelease, QPoint(x, yLow));
+        check(navigations == before + 2 && selected == 81,
+              "lower coincident point remains individually selectable");
+        const QPointF pt(x, yHigh);
+        QMouseEvent right(QEvent::MouseButtonPress, pt, canvas->mapToGlobal(pt), Qt::RightButton,
+                          Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(canvas, &right);
+        check(navigations == before + 2, "non-primary pointer does not request navigation");
+    }
+    view.clear();
+    a.valid = false;
+    a.gapReason = "synthetic mux gap";
+    view.setSeries({a});
+    view.ingest({a});
+    view.syncExternalEvent(0, 0);
+    const int beforeGap = navigations;
+    mouse(canvas, QEvent::MouseButtonPress, QPoint(canvas->width() - 18, 42));
+    mouse(canvas, QEvent::MouseButtonRelease, QPoint(canvas->width() - 18, 42));
+    check(navigations == beforeGap + 1 && selected == a.seq &&
+              table->item(0, 3)->text() == QStringLiteral("无效"),
+          "all-invalid normalized overlay can locate a real gap without inventing a physical value");
+    // A clock reset can reuse a (sequence,time) pair in another source epoch.
+    // An unpainted new epoch must not silently substitute for the old cell.
+    view.clear();
+    a.valid = true;
+    a.gapReason.clear();
+    a.epoch = 7;
+    auto end = a;
+    end.seq = end.sourceSeq = 82;
+    end.monoNs += 10000000;
+    view.ingest({a, end});
+    view.syncExternalEvent(a.seq, a.monoNs);
+    auto restarted = a;
+    restarted.epoch = 8;
+    view.ingest({restarted});
+    table->setCurrentCell(0, 3);
+    const int beforeRestart = navigations;
+    enter(table);
+    check(navigations == beforeRestart && view.retainedSampleCount() == 1,
+          "reused seq/time in a new acquisition epoch is not the still-displayed prior observation");
+    app.setFont(original);
 }
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
@@ -278,6 +484,7 @@ int main(int argc, char **argv) {
           "theme switch preserves exact cursor identity without signal feedback");
     if (argc > 2)
         check(scope.grab().save(QString::fromLocal8Bit(argv[2])), "native dark scope screenshot");
+    testCompactObservations(app, argc > 3 ? QString::fromLocal8Bit(argv[3]) : QString());
     theme::setAppearance(app, theme::Appearance::Light);
     scope.refreshTheme();
     // An epoch restart on a clock reset discards previous clock segment.

@@ -1,3 +1,13 @@
+# RadarDesk 0.10.1-preview — Data-first diagnostic workspace
+
+- Trace, CAN CLI/Log and UART put actual data first in native windows. All existing filters, follow/freeze, highlighting, binding, independent selection, raw navigation, export and authorization-gated send editors remain reachable. No raw stream or authorization changes.
+- Explicit four-reader Tile adapts wide versus narrow geometry, avoids horizontal canvas overflow and retains native Focus/restore. Stable responsive Trace constraints allow Qt to restore the same dock splitters instead of widening the center. Other view sets use the ordinary grid; saved layouts are not silently retiled.
+- Responsive replay transport retains read-only playback/seek/marker/export paths and keyboard access. Signal Scope distinguishes latest displayed RX evidence and selected historical observation, preserving extrema and exact source context.
+- Opt-in synthetic burn-in can fail on any ingress/display/record loss and records phase telemetry; default behavior and existing test gates remain unchanged.
+- Integrated local Qt6.8.2 serial verification **76/76 (317.65 s)**, actual four-reader 31/31 wide and 35/35 minimum, native replay transport 27/27 wide and 32/32 minimum. All previous 64 test registrations/timeouts retained; new genuine oversized offline body scroll regression preserves the original scroll protection after native Trace adapts to fit. Local evidence is entirely synthetic. Hosted Windows/Linux candidate CI remains the promotion gate.
+- Two independent 120-second strict synthetic workloads at normal follow passed: mixed 289,254 and continuously visible Trace 289,582 accepted/displayed/recorded/strictly replayed, each 0/0/0 drops. The measured GUI timer delay under continuous Trace remains visible in verification (p95 180 ms/max 449 ms); zero loss does not mean zero latency or verified hardware timing.
+- [Data-first workflow](docs/DATA_FIRST_WORKSPACE_V0101.md) · [Replay controls](docs/REPLAY_TRANSPORT.md) · [Verification](TESTING.md).
+
 # RadarDesk 0.10.0-preview — Verified whole-file replay sources and start-time DBC provenance
 
 - Index actual observed CAN/UART aliases during strict full-record validation, with separate media and bounded source hints. The Explorer and selectors describe the actual source; old/sparse recordings, unobserved configurations, archive replacement, invalidation and alias overrides remain explicit. Never manufacture sources or persist a replay alias as a physical binding.

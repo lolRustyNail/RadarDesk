@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QElapsedTimer>
+#include <QPointer>
 #include "core/engine.h"
 #include "ui/terminal_highlight.h"
 class QTableView;
@@ -18,6 +19,10 @@ class QListWidget;
 class QListWidgetItem;
 class QSortFilterProxyModel;
 class QMenu;
+class QDialog;
+class QHBoxLayout;
+class QGridLayout;
+class QVBoxLayout;
 
 namespace rd {
 struct CanRxFilter {
@@ -55,6 +60,7 @@ class TracePanel : public QWidget {
     Q_OBJECT
   public:
     explicit TracePanel(EventHub *, QWidget *parent = nullptr);
+    ~TracePanel() override;
     void selectSeq(quint64);
     // Shared observation is a separate marker, never a selection, filter,
     // scroll/follow, freeze or aggregate-mode command.
@@ -70,6 +76,8 @@ class TracePanel : public QWidget {
     bool revealEvent(quint64 seq, bool adjustDisplayOnly = false);
     void setChannelFilter(const QString &);
     void setWorkspaceBinding(const QString &channel, bool online, quint64 generation = 0, bool replaySource = false);
+    // Presentation only: the real enclosing SourcePane already identifies the bound source.
+    void setOuterBindingHeader(bool provided);
     // Fresh managed instance: unbind and clear view-local settings/history; the hub is unchanged.
     void resetWorkspaceConfiguration();
     void showAggregate(bool);
@@ -85,6 +93,7 @@ class TracePanel : public QWidget {
     void refreshTheme();
     QJsonObject config() const;
     void applyConfig(const QJsonObject &);
+    QSize minimumSizeHint() const override;
   signals:
     void eventSelected(quint64);
     void eventMarked(quint64);
@@ -92,6 +101,8 @@ class TracePanel : public QWidget {
 
   protected:
     void showEvent(QShowEvent *) override;
+    bool event(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     EventHub *hub_;
@@ -104,6 +115,26 @@ class TracePanel : public QWidget {
     QTimer *filterTimer_;
     QLineEdit *search_;
     QLabel *status_, *filterStatus_;
+    // Same actual controls move between wide rows and compact tools. The table,
+    // proxy/model, filters and selection never change as a result of layout.
+    QWidget *wideFilterHost_ = nullptr, *wideActionHost_ = nullptr, *compactHost_ = nullptr;
+    QHBoxLayout *wideFilterRow_ = nullptr, *wideActionRow_ = nullptr, *compactRow_ = nullptr;
+    QDialog *compactTools_ = nullptr;
+    QGridLayout *toolsGrid_ = nullptr;
+    QLabel *channelCaption_ = nullptr, *directionCaption_ = nullptr, *compactSummary_ = nullptr, *toolsStatus_ = nullptr;
+    QPushButton *clearButton_ = nullptr, *advancedButton_ = nullptr, *nextButton_ = nullptr,
+                *columnButton_ = nullptr, *moreButton_ = nullptr, *toolsButton_ = nullptr;
+    QList<QPointer<QWidget>> adaptiveAncestors_;
+    bool outerBindingHeader_ = false, compactLayout_ = false, compactDirect_ = false, compactTight_ = false,
+         adaptiveReady_ = false, adaptivePending_ = false;
+    void scheduleAdaptiveLayout();
+    void applyAdaptiveLayout();
+    void watchAdaptiveAncestors();
+    QSize availableViewport() const;
+    int minimumDataTableHeight() const;
+    void refreshCompactSummary(const QString &cursor = {});
+    bool hideDuplicateChannel() const;
+    void placeAdaptiveControls(bool compact, bool direct);
     QJsonObject savedPresets_;
     QHash<int, int> columnWidths_;
     bool restoringConfig_ = false, nameColumnTouched_ = false;
@@ -135,11 +166,15 @@ class TerminalPanel : public QWidget {
   public:
     enum class Kind { Console, Log, Uart };
     explicit TerminalPanel(EventHub *, Kind, QWidget *parent = nullptr);
+    ~TerminalPanel() override;
     void setChannel(const QString &);
     void setWorkspaceBinding(const QString &channel, bool online, quint64 generation = 0, bool replaySource = false);
     // Presentation only: an enclosing SourcePane already owns the binding and
     // connection/permission chip. Standalone terminals keep their own fields.
     void setOuterBindingHeader(bool provided);
+    // The UART sender remains the workbench-owned, existing widget. Only its
+    // outer row may be compressed while the actual send button is locked.
+    void setWorkspaceUartCommandRow(QWidget *, QPushButton *);
     // Fresh managed instance: unbind and clear view-local settings/history; the hub is unchanged.
     void resetWorkspaceConfiguration();
     void selectSeq(quint64);
@@ -164,6 +199,9 @@ class TerminalPanel : public QWidget {
 
   protected:
     void showEvent(QShowEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+    void changeEvent(QEvent *) override;
+    bool eventFilter(QObject *, QEvent *) override;
 
   private:
     struct Stream {
@@ -189,7 +227,20 @@ class TerminalPanel : public QWidget {
     QCheckBox *fd_ = nullptr, *brs_ = nullptr, *extended_ = nullptr, *hex_ = nullptr;
     QPushButton *send_ = nullptr, *highlightButton_ = nullptr;
     QLabel *state_, *pending_;
-    QWidget *bindingBar_ = nullptr;
+    QWidget *bindingBar_ = nullptr, *filterRow_ = nullptr, *filterBar_ = nullptr, *dataHost_ = nullptr;
+    QWidget *settingsBody_ = nullptr, *commandRow_ = nullptr;
+    QVBoxLayout *bodyLayout_ = nullptr, *settingsLayout_ = nullptr;
+    QHBoxLayout *filterRowLayout_ = nullptr, *dataLayout_ = nullptr;
+    QPushButton *settingsButton_ = nullptr;
+    QMenu *settingsMenu_ = nullptr;
+    QPointer<QWidget> observedSourcePane_, observedViewport_, uartCommandRow_;
+    QPointer<QPushButton> uartCommandButton_;
+    bool compactData_ = false, compactUpdateQueued_ = false;
+    int ordinaryHeight_ = 0, ordinaryWidth_ = 0;
+    void queueCompactPresentation();
+    void updateCompactPresentation();
+    void updateCompactCommandPresentation();
+    void updateCompactIndicator();
     bool outerBindingHeader_ = false;
     QListWidget *lines_;
     TerminalHighlightDelegate *highlightDelegate_ = nullptr;
