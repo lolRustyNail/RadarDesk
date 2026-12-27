@@ -42,9 +42,14 @@ existing legacy, busy and replay gates remain. The pure tests also exercise the
 exact supported CAN timing set, UART format limits, both index orderings,
 missing/incorrect field types and atomic parse output on failure.
 
-Verification to perform on the integrated candidate: normal native Linux
-and Windows CI, a focused build with Qt SerialPort disabled (same registry
-and GUI smoke), then the existing full serial suite. The source change and
-tests have been statically reviewed but **not yet built or executed** on this
-candidate; do not treat this guide as actual passing integration evidence.
-These fixtures do not connect physical CAN or serial hardware.
+Actual integrated local verification (Qt6.8.2 / GCC14.2 Release, Qt
+SerialPort enabled): 358/358 pure checks and 70/70 direct native workspace
+checks at ordinary and 125% density with real screenshots (63/63 each in
+CTest). Complete integrated serial CTest 85/85, 372.61 s. An independent
+build of the exact source with Qt SerialPort disabled has no Qt6SerialPort
+runtime dependency; focused registry and two native workspace CTests passed
+3/3 in 9.67 s (358 pure, 59/59 each native), including valid dormant format
+round-trip and atomic rejected UART mutations. The full disabled-SerialPort
+suite was not run. Hosted Windows/Linux candidate CI remains the promotion
+gate. These fixtures do not connect physical CAN or serial hardware.
+[Full verification](../TESTING.md).

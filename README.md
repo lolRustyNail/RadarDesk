@@ -2,7 +2,7 @@
 
 - Opening a project distinguishes a missing/invalid configured DBC from an effective loaded dictionary. The affected channel's reference and diagnostic remain discoverable and portable across Save As; an unrelated same-name file is never selected automatically. Existing definitions, other channels, raw records and TX authorization remain independent.
 - Device-first v5 projects validate inner CAN/UART format metadata before replacing the current workspace. Malformed formats are rejected rather than silently replaced with plausible defaults; valid missing/empty settings retain offline defaults and builds without SerialPort preserve valid dormant formats.
-- [DBC recovery and path protection](docs/PROJECT_DBC_RECOVERY.md) · [Portable device settings](docs/PROJECT_DEVICE_SETTINGS.md) · [Verification](TESTING.md). Integrated native and hosted validation is pending; no physical device certification.
+- [DBC recovery and path protection](docs/PROJECT_DBC_RECOVERY.md) · [Portable device settings](docs/PROJECT_DEVICE_SETTINGS.md) · [Verification](TESTING.md). Integrated local software verification passed 85/85; independent no-SerialPort targeted verification passed 3/3. Hosted Windows/Linux CI remains the promotion gate; no physical device certification.
 
 # RadarDesk 0.10.3-preview · Whole-archive CAN match preview
 

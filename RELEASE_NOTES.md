@@ -2,7 +2,7 @@
 
 - Preserve unresolved, explicitly local project DBC identities without exposing an effective mapping or DBC-derived sends/watches. Per-channel Explorer and dictionary warnings, actual load-error detail and explicit recovery route. Existing valid channel and original bytes remain independent. Save As retains paths and refuses occupying a configured DBC identity, including through an existing local directory alias.
 - Validate device-first v5 inner CAN/UART format fields before scene reset/configuration replacement, through the same pure parser used by the offline forms. Safe omitted/empty configuration and valid dormant UART retention remain supported. Runtime grants, connection, mode and termination writes are never restored.
-- Two new native DBC normal/high-DPI tests; strengthen existing registry and native project smoke. [DBC recovery](docs/PROJECT_DBC_RECOVERY.md) · [Device settings](docs/PROJECT_DEVICE_SETTINGS.md) · [Verification](TESTING.md). Combined tests are pending; no claim of release or physical validation.
+- Two new native DBC normal/high-DPI tests; strengthen existing registry and native project smoke. [DBC recovery](docs/PROJECT_DBC_RECOVERY.md) · [Device settings](docs/PROJECT_DEVICE_SETTINGS.md) · [Verification](TESTING.md). Actual integrated local serial CTest 85/85 (372.61 s), native DBC recovery 49/49 both densities with screenshots, and separate no-SerialPort targeted CTest 3/3. Hosted CI still gates release; no physical device certification.
 
 # RadarDesk 0.10.3-preview — Whole-archive CAN match preview
 

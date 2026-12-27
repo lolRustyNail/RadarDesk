@@ -2,7 +2,7 @@
 
 - 打开工程时区分缺失或损坏的 DBC 配置引用与已实际加载的字典。受影响通道保留明确的待修复状态、路径及原因，另存为不丢引用、不自动另找同名文件；与其他通道、原始记录及真实 TX 授权独立。
 - 设备优先 v5 工程在替换现工作区之前检查 CAN/UART 内部配置结构；错误参数不会悄悄回退成默认波特率。缺省/空设置保持安全离线默认，无 QtSerialPort 的构建仍能保存有效休眠串口格式。
-- [DBC 恢复与路径保护](docs/PROJECT_DBC_RECOVERY.md) · [设备参数格式](docs/PROJECT_DEVICE_SETTINGS.md) · [测试](TESTING.md)。融合原生验证及 Windows/Linux CI 尚待运行，不代表物理硬件已验证。
+- [DBC 恢复与路径保护](docs/PROJECT_DBC_RECOVERY.md) · [设备参数格式](docs/PROJECT_DEVICE_SETTINGS.md) · [测试](TESTING.md)。融合本地原生验证 85/85，无 QtSerialPort 的独立定向验证 3/3；Windows/Linux CI 仍为发布门槛，不代表物理硬件已验证。
 
 # RadarDesk 0.10.3-preview — 整档 CAN 查找与原始帧只读预览
 
