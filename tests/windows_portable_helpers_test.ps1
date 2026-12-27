@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT
+# Synthetic manifest/allowlist regressions; no Windows DLLs or downloads.
+param([Parameter(Mandatory=$true)][string]$Scratch)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../scripts/windows-portable-common.ps1')
+if (Test-Path -LiteralPath $Scratch) { throw 'Synthetic probe scratch already exists.' }
+$null = New-Item -Path $Scratch -ItemType Directory
+$Scratch = (Resolve-Path -LiteralPath $Scratch).Path
+function Expect-PortableFailure([scriptblock]$Action, [string]$Pattern) {
+    try { & $Action } catch {
+        if ($_.Exception.Message -notmatch $Pattern) { throw }
+        return
+    }
+    throw "Expected rejection: $Pattern"
+}
+# The names are fake plain text, not actual runtime/license files. Replace
+# expected source hashes only in this helper test scope.
+$files = @('RadarDesk.exe') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys)
+foreach ($module in @('qtbase','qtserialport')) {
+    $files += @("licenses/qt-notices/$module/LICENSES/LGPL-3.0-only.txt", "licenses/qt-notices/$module/LICENSES/GPL-3.0-only.txt")
+}
+foreach ($name in $files) {
+    $path = Join-Path $Scratch $name
+    $null = New-Item -Path (Split-Path $path -Parent) -ItemType Directory -Force
+    [IO.File]::WriteAllText($path, "synthetic $name")
+}
+Assert-PortableFileSet $Scratch $files
+foreach ($name in @($PortableSourceHashes.Keys)) { $PortableSourceHashes[$name] = Get-PortableHash (Join-Path $Scratch $name) }
+Write-PortableManifest $Scratch
+Assert-PortableContents $Scratch
+Write-Host 'PASS: complete synthetic package and manifest'
+$sourceName = @($PortableSourceHashes.Keys)[0]
+$source = Join-Path $Scratch $sourceName
+[IO.File]::AppendAllText($source, 'changed')
+Expect-PortableFailure { Assert-PortableContents $Scratch } 'source hash mismatch'
+[IO.File]::WriteAllText($source, "synthetic $sourceName")
+$exe = Join-Path $Scratch 'RadarDesk.exe'
+[IO.File]::AppendAllText($exe, 'changed')
+Expect-PortableFailure { Assert-PortableContents $Scratch } 'altered manifest file'
+[IO.File]::WriteAllText($exe, 'synthetic RadarDesk.exe')
+$extra = Join-Path $Scratch 'unexpected.dll'
+[IO.File]::WriteAllText($extra, 'not executable')
+Expect-PortableFailure { Assert-PortableContents $Scratch } 'Unexpected portable package file'
+Remove-Item -LiteralPath $extra
+$notice = Join-Path $Scratch 'licenses/qt-notices/qtbase/LICENSES/LGPL-3.0-only.txt'
+Remove-Item -LiteralPath $notice
+Expect-PortableFailure { Assert-PortableContents $Scratch } 'Missing qtbase'
+[IO.File]::WriteAllText($notice, 'synthetic licenses/qt-notices/qtbase/LICENSES/LGPL-3.0-only.txt')
+Assert-PortableContents $Scratch
+Write-Host 'PASS: source/EXE alteration, unexpected DLL, missing license rejected; restored package passes'

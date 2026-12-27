@@ -66,3 +66,32 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           path: ${{ runner.temp }}/radardesk-exe-only/
+      # Additional portable distribution; the separately tested EXE-only
+      # artifact above remains unchanged. Never upload staging output unless
+      # source/notice, allowlist, fresh extraction and direct native tests pass.
+      - name: Test portable source and manifest helpers without external downloads
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          python ./tests/portable_source_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'Portable source helper tests failed.' }
+          ./tests/windows_portable_helpers_test.ps1 -Scratch "$env:RUNNER_TEMP/radardesk-portable-helper-probe"
+      - name: Stage portable Windows package and corresponding source
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          ./scripts/stage-windows-portable.ps1 -Output "$env:RUNNER_TEMP/radardesk-portable" -QtPrefix "$env:QT_ROOT_DIR"
+      - name: Verify fresh portable archive with no Qt development environment
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          ./tests/windows_portable_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Scratch "$env:RUNNER_TEMP/radardesk-portable-probe"
+      - name: Upload tested Windows portable package and corresponding sources
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RadarDesk-windows-x64-portable
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
+          path: ${{ runner.temp }}/radardesk-portable/

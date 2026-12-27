@@ -408,3 +408,7 @@ The application has no physical CAN driver. The native GUI smoke additionally ve
 6. ZLG USB CAN FD: separately obtain and validate the official SDK/driver, exact x64 ABI and license, receive/error/timestamp/silent semantics, and isolated-bench tests. This release does not implement a physical CAN driver.
 
 Unresolved: Windows packaging/hardware, full proprietary DBC grammar, physical timestamp synchronization, large asynchronous indexed traces, and industrial stress qualification. The preview is not a production certification or hard-real-time scheduler.
+
+## Portable Windows distribution gate
+
+The separate portable packaging gate (non-PR Windows hosted workflow) leaves the existing CTest/EXE-only launcher gates unchanged. It requires exact Qt 6.8.3 kit binary hashes, allowlisted signed release CRT files from the actual MSVC 2022 build instance, fixed-size/hash full Qt corresponding source archives and license notices, an all-files manifest, fresh ZIP extraction, direct native qwindows version and ordinary GUI startup with the real Qt/CRT module paths inside the extracted folder, and the existing 63-check native offline workspace smoke with SerialPort enabled. Child Qt plugin paths are removed and PATH limited to Windows directories; temporary profile/cwd is separate. This is a hosted Windows software gate, not a physical Windows 10/11 or real hardware validation. No portable build has been claimed successful here before the actual hosted result.

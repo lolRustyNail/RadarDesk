@@ -1,5 +1,7 @@
 # RadarDesk 0.10.5-preview · Smoother native terminal following
 
+**Portable Windows option:** when a successful main Actions run includes RadarDesk-windows-x64-portable, download the complete ZIP and run the adjacent RadarDesk.exe directly; no Qt SDK or environment setup. See [Windows portable instructions](WINDOWS-PORTABLE.md). The EXE-only instructions below remain separate.
+
 - CAN CLI/Log and UART retain exact wrapping and native row geometry while avoiding repeated conservative bold text layout for unchanged displayed rows. A strictly bounded, context-aware cache keeps the original text, fragment anchors, filtering, selections, follow/pause behavior, per-window retention and TX safety unchanged.
 - [Terminal wrap-cache behavior and performance boundaries](docs/TERMINAL_WRAP_CACHE.md) · [Verification](TESTING.md). The independent synthetic native benchmark showed repeatable GUI scheduling improvements. Final uninstrumented Linux product verification passed 87/87, both real terminal highlight audits passed 22/22, and the strict normal-follow two-minute mixed workload preserved all 287,309 accepted/displayed/recorded/replayed events with zero ingress/display/record loss. Hosted Windows/Linux CI remains the promotion gate; no physical device or real-time latency claim.
 

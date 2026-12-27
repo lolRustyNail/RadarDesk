@@ -14,3 +14,7 @@ The EXE-only CI artifact excludes Qt and Microsoft runtime DLLs, vendor SDKs, an
 ## Optional official ZLG SDK (not redistributed)
 
 The optional Windows x64 RX adapter uses user-supplied official ZLG CAN(FD) SDK declarations (2025-08-06 x64 package). Factory DLLs, import libraries, headers, configuration files and installers are not included in this project or release package. Obtain them from the manufacturer: https://www.zlg.cn/can/down/down/id/223.html. The separately obtained package includes its own copyright/redistribution/disclaimer conditions; follow that license and Microsoft's runtime license. No manufacturer endorsement is implied.
+
+## Separate portable Windows package
+
+If a successful Windows CI run provides the separate portable artifact, its payload includes the allowlisted Qt 6.8.3 shared DLLs and qwindows plugin (unmodified), the release Microsoft runtime redistributables selected from the actual MSVC 2022 build instance, exact corresponding Qt Base and Serial Port source archives, full module license texts and accompanying notices. See [PORTABLE-THIRD-PARTY-NOTICES.md](PORTABLE-THIRD-PARTY-NOTICES.md). These obligations apply separately from the MIT project source; vendor files remain excluded. The EXE-only artifact stays unchanged.

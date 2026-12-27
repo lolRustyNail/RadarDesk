@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MIT
+# Packaging/test helpers. Dot-source only; no deployment side effects.
+$PortableQtVersion = '6.8.3'
+$PortableQtOriginals = [ordered]@{
+    'Qt6Core.dll' = 'bin/Qt6Core.dll'
+    'Qt6Gui.dll' = 'bin/Qt6Gui.dll'
+    'Qt6Widgets.dll' = 'bin/Qt6Widgets.dll'
+    'Qt6SerialPort.dll' = 'bin/Qt6SerialPort.dll'
+    'platforms/qwindows.dll' = 'plugins/platforms/qwindows.dll'
+}
+# VS 2022 REDIST list, release Microsoft.VC143.CRT only. Never copy all of
+# VC/Redist, System32, compiler/SDK directories, or a redistributable installer.
+$PortableCrtRequired = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+$PortableCrtAllowed = $PortableCrtRequired + @(
+    'msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll',
+    'msvcp140_codecvt_ids.dll','concrt140.dll'
+)
+$PortableDocs = @('LICENSE','README.md','README_zh.md','THIRD_PARTY_NOTICES.md',
+    'WINDOWS-PORTABLE.md','PORTABLE-THIRD-PARTY-NOTICES.md','BUILD-INFO.txt','qt.conf')
+$PortableSourceHashes = [ordered]@{
+    'licenses/qt-source/qtbase-everywhere-src-6.8.3.tar.xz' = '56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80'
+    'licenses/qt-source/qtserialport-everywhere-src-6.8.3.tar.xz' = 'c164a0392dc7cab3d072fa8fdcacc8fc4f3e685234b021b3128020719cdf5fa5'
+}
+function Get-PortableTreeFiles([string]$Folder) {
+    foreach ($item in @(Get-ChildItem -LiteralPath $Folder -Force -Recurse)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unexpected link in package: $($item.FullName)"
+        }
+        if (!$item.PSIsContainer) {
+            $item.FullName.Substring($Folder.Length + 1).Replace('\','/')
+        }
+    }
+}
+function Get-PortableHash([string]$File) {
+    (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+function Assert-PortableFileSet([string]$Folder, [string[]]$Expected) {
+    $actual = @(Get-PortableTreeFiles $Folder | Sort-Object)
+    $difference = @(Compare-Object -ReferenceObject @($Expected | Sort-Object) -DifferenceObject $actual -CaseSensitive)
+    if ($difference.Count) {
+        throw "Unexpected/missing deployment files:`n$($difference | Out-String)"
+    }
+}
+function Write-PortableManifest([string]$Folder) {
+    $manifest = Join-Path $Folder 'SHA256SUMS.txt'
+    if (Test-Path -LiteralPath $manifest) { throw 'Manifest already exists.' }
+    $lines = @(Get-PortableTreeFiles $Folder | Sort-Object | ForEach-Object {
+        "$(Get-PortableHash (Join-Path $Folder $_))  $_"
+    })
+    [IO.File]::WriteAllLines($manifest, [string[]]$lines, [Text.UTF8Encoding]::new($false))
+}
+function Assert-PortableManifest([string]$Folder) {
+    $actual = @(Get-PortableTreeFiles $Folder | Sort-Object)
+    $lines = @(Get-Content -LiteralPath (Join-Path $Folder 'SHA256SUMS.txt') -Encoding UTF8)
+    $seen = @{}
+    foreach ($line in $lines) {
+        if ($line -cnotmatch '^([a-f0-9]{64})  ([^\\:\r\n]+)$') { throw 'Malformed manifest entry.' }
+        $hash = $Matches[1]
+        $name = $Matches[2]
+        if ($name -notin $actual -or $name -eq 'SHA256SUMS.txt' -or $seen.ContainsKey($name) -or
+            $name -match '(^|/)\.\.?(/|$)' -or (Get-PortableHash (Join-Path $Folder $name)) -cne $hash) {
+            throw "Unmatched, unsafe or altered manifest file: $name"
+        }
+        $seen[$name] = $true
+    }
+    if ($seen.Count + 1 -ne $actual.Count) { throw 'Manifest does not cover all files.' }
+}
+function Assert-PortableContents([string]$Folder) {
+    $files = @(Get-PortableTreeFiles $Folder | Sort-Object)
+    $required = @('RadarDesk.exe','SHA256SUMS.txt') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys)
+    foreach ($name in $required) {
+        if ($name -cnotin $files) { throw "Missing package file: $name" }
+    }
+    foreach ($name in $files) {
+        if ($name -cin $required -or $name -cin $PortableCrtAllowed) { continue }
+        # Source/legal notices only. No runtime, installer, kit, vendor, test
+        # capture or arbitrary file under the licenses subtree.
+        if ($name -cmatch '^licenses/qt-notices/(qtbase|qtserialport)/LICENSES/[^/]+\.txt$') { continue }
+        if ($name -cmatch '^licenses/qt-notices/(qtbase|qtserialport)/.+' -and
+            [IO.Path]::GetFileName($name) -match '^(license|licence|copying|copyright|notice|thirdparty|qt_attribution)' -and
+            [IO.Path]::GetExtension($name) -in @('','.txt','.text','.md','.html','.rst','.json')) { continue }
+        throw "Unexpected portable package file: $name"
+    }
+    foreach ($module in @('qtbase', 'qtserialport')) {
+        foreach ($license in @('LGPL-3.0-only.txt','GPL-3.0-only.txt')) {
+            if ("licenses/qt-notices/$module/LICENSES/$license" -cnotin $files) { throw "Missing $module $license" }
+        }
+    }
+    foreach ($name in $PortableSourceHashes.Keys) {
+        if ((Get-PortableHash (Join-Path $Folder $name)) -cne $PortableSourceHashes[$name]) {
+            throw "Qt corresponding source hash mismatch: $name"
+        }
+    }
+    Assert-PortableManifest $Folder
+}

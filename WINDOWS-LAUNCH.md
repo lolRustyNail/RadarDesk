@@ -1,5 +1,7 @@
 # Windows 10/11 x64 · 下载与启动 / Download and run
 
+**另一种下载 / Separate portable option:** 当成功 main CI 提供 RadarDesk-windows-x64-portable 时，可下载完整便携 ZIP，解压后直接运行 RadarDesk.exe，无须单独安装 Qt SDK。见 [Windows portable instructions](WINDOWS-PORTABLE.md)。下文专用于原 EXE-only 包。
+
 ## 中文快速使用
 
 1. 登录 GitHub，打开 [Actions → Native build and tests](https://github.com/lolRustyNail/RadarDesk/actions)。选择 **main** 上 Windows、Linux 都成功的最新运行；在该运行的 **Artifacts** 下载 `RadarDesk-windows-x64-exe-only` ZIP（保留 7 天）。它是测试后的 CI 预览产物，不是带安装器的长期发布版。
