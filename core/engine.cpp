@@ -1796,6 +1796,134 @@ ReplaySources EventHub::replaySources() const {
 EventHub::ReplayArchivePtr EventHub::replayArchive() const {
     return m_replayArchive;
 }
+quint64 EventHub::replayArchiveEventCount() const {
+    return m_replayArchive ? m_replayArchive->count : 0;
+}
+quint64 EventHub::replayCursorIndex() const {
+    return m_replayArchive ? m_replayIndex : 0;
+}
+bool EventHub::parseReplayCanQuery(const QString &channel, const QString &idText, bool extended,
+                                   const QString &hex, ReplayCanQuery *out, QString *error) {
+    if (error) error->clear();
+    if (!out || !validCanChannel(channel))
+        return fail(error, QStringLiteral("请选择有效的 CAN 记录通道"));
+    if (idText.size() > 32 || hex.size() > 512)
+        return fail(error, QStringLiteral("ID 或 HEX 模式过长"));
+    const auto id = idText.trimmed();
+    static const QRegularExpression decimal(QStringLiteral("^[0-9]{1,10}$"));
+    static const QRegularExpression hexadecimal(QStringLiteral("^0[xX][0-9A-Fa-f]{1,8}$"));
+    bool ok = false;
+    quint64 value = 0;
+    if (decimal.match(id).hasMatch()) value = id.toULongLong(&ok, 10);
+    else if (hexadecimal.match(id).hasMatch()) value = id.mid(2).toULongLong(&ok, 16);
+    if (!ok || value > (extended ? 0x1fffffffU : 0x7ffU))
+        return fail(error, QStringLiteral("请输入精确 ID（十进制或 0x…；须符合所选标准/扩展格式）"));
+    ReplayCanQuery query;
+    query.channel = channel;
+    query.id = quint32(value);
+    query.extended = extended;
+    const auto h = hex.trimmed();
+    if (!h.isEmpty()) {
+        static const QRegularExpression token(QStringLiteral(R"(^(?:[0-9A-Fa-f]{2}|\?\?)$)"));
+        static const QRegularExpression contiguous(QStringLiteral(R"(^(?:[0-9A-Fa-f]{2}|\?\?)+$)"));
+        static const QRegularExpression separators(QStringLiteral(R"([\s,:-]+)"));
+        auto parts = h.split(separators, Qt::SkipEmptyParts);
+        if (parts.size() == 1 && contiguous.match(parts[0]).hasMatch()) {
+            const auto compact = parts[0];
+            parts.clear();
+            for (qsizetype i = 0; i < compact.size(); i += 2) parts.append(compact.mid(i, 2));
+        }
+        if (parts.isEmpty() || parts.size() > 64)
+            return fail(error, QStringLiteral("HEX 需 1–64 个双位字节；?? 为单字节通配"));
+        for (const auto &part : parts) {
+            if (!token.match(part).hasMatch())
+                return fail(error, QStringLiteral("HEX 格式错误：例 12 ?? 34（连续双位字节）"));
+            query.payload.append(part == QStringLiteral("??") ? -1 : part.toInt(nullptr, 16));
+        }
+    }
+    *out = std::move(query);
+    return true;
+}
+EventHub::ReplayCanSearchResultPtr EventHub::findReplayCan(const ReplayArchivePtr &a,
+                                                          const ReplayCanQuery &query,
+                                                          quint64 begin, quint64 end,
+                                                          ReplayMatchDirection direction,
+                                                          ReplayCancel cancel,
+                                                          ReplayProgress progress) {
+    auto result = std::make_shared<ReplayCanSearchResult>();
+    result->archive = a;
+    const auto finish = [&](ReplayMatchStatus status, const QString &reason = {}) -> ReplayCanSearchResultPtr {
+        result->status = status;
+        result->error = reason;
+        return result;
+    };
+    const bool forward = direction == ReplayMatchDirection::Next;
+    if (!a || begin > end || end > a->count ||
+        (!forward && direction != ReplayMatchDirection::Previous) ||
+        !validCanChannel(query.channel) || !a->sources.can.contains(query.channel) ||
+        query.id > (query.extended ? 0x1fffffffU : 0x7ffU) || query.payload.size() > 64 ||
+        std::any_of(query.payload.cbegin(), query.payload.cend(), [](int v) { return v < -1 || v > 255; }))
+        return finish(ReplayMatchStatus::InvalidQuery, QStringLiteral("无效的记录查找范围、通道或条件"));
+    const auto cancelled = [&] { return cancel && cancel(); };
+    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+    QString why;
+    QFile source;
+    if (!a->open(source, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
+    const auto total = qint64(end - begin);
+    if (progress) progress(0, total);
+    const auto matches = [&](const RawEvent &e) {
+        if (e.serial || e.channel != query.channel || e.can.id != query.id || e.can.extended != query.extended)
+            return false;
+        if (query.payload.isEmpty()) return true;
+        const auto &bytes = e.can.data;
+        for (qsizetype off = 0; off + query.payload.size() <= bytes.size(); ++off) {
+            bool hit = true;
+            for (qsizetype j = 0; j < query.payload.size(); ++j)
+                if (query.payload[j] >= 0 && quint8(bytes[off + j]) != query.payload[j]) { hit = false; break; }
+            if (hit) return true;
+        }
+        return false;
+    };
+    // Do not touch the archive's cached tail or add a per-event/per-ID index.
+    // Only a single validated block (<= 512 rows / 1 MiB) and one CAN hit
+    // are held. Strict reading checks every examined block's original SHA.
+    QVector<RawEvent> rows;
+    if (begin != end) {
+        const int lo = a->blockForIndex(begin), hi = a->blockForIndex(end - 1);
+        for (int n = forward ? lo : hi; n >= lo && n <= hi; n += forward ? 1 : -1) {
+            if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+            if (!a->readBlock(source, n, rows, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
+            const auto base = a->blocks[n].firstIndex;
+            const auto first = qMax(begin, base) - base;
+            const auto last = qMin(end, base + quint64(rows.size())) - base;
+            for (quint64 j = first; j < last; ++j) {
+                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                const auto rowIndex = forward ? j : last - 1 - (j - first);
+                const auto &e = rows.at(qsizetype(rowIndex));
+                ++result->examined;
+                if (!matches(e)) continue;
+                if (progress) progress(qint64(result->examined), total);
+                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                // Catch replacement/change between worker reading the block
+                // and publishing this preview. Never expose a speculative hit.
+                QFile proof;
+                QByteArray proofBytes;
+                if (!a->open(proof, &why) || !a->checkBlock(proof, n, proofBytes, &why))
+                    return finish(ReplayMatchStatus::ReadFailure, why);
+                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs,
+                                               e.channel, e.can, e.tx};
+                return finish(ReplayMatchStatus::Found);
+            }
+            if (progress) progress(qint64(result->examined), total);
+        }
+    }
+    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+    QFile proof;
+    if (!a->open(proof, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
+    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+    return finish(ReplayMatchStatus::NotFound);
+}
 EventHub::PreparedSeekPtr EventHub::prepareReplaySeek(const ReplayArchivePtr &a, qint64 pos, QString *error,
                                                       ReplayCancel cancel, ReplayProgress progress) {
     if (error)

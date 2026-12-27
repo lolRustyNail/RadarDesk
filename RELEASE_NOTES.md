@@ -1,3 +1,9 @@
+# RadarDesk 0.10.3-preview — Whole-archive CAN match preview
+
+- The single Session-menu search is enabled only for an open, valid, paused archive with observed CAN traffic. Exact recorded channel, numeric ID and standard/extended identifier format, optional bounded HEX byte pattern, previous/next in file order without wrapping. An immutable single-frame preview identifies exact ordinal, original sequence, relative PC time, full CAN format/direction and payload. No implicit seek, filter, selection, binding, DBC load or TX change.
+- The search streams existing SHA-verified bounded blocks, supports cooperative cancellation and rejects stale query/archive tokens; read errors invalidate only the affected current replay. Session evidence remains the last full open attempt and Stats observation coverage remains distinct from the archive prefix index. Original recording bytes are unchanged.
+- Independent Linux feature evidence: 33,017 synthetic events, including 30,000 equal-time records, three focused CTest targets 3/3, actual normal/high-DPI dialogs 43/43 each with genuine screenshots. See [archive CAN search](docs/ARCHIVE_CAN_FIND.md) and [verification](TESTING.md). The integrated release and hosted Windows/Linux CI must still be verified; no physical hardware certification.
+
 # RadarDesk 0.10.2-preview — Session and statistics observation evidence
 
 - Last actual replay-open result is distinguishable from bounded catalog metadata. A strict failure supersedes a prior success while remaining explicitly retryable. No cancellation, stale request or recording/device gate is treated as evidence of a damaged file. Historical success is not a fresh full-file proof.

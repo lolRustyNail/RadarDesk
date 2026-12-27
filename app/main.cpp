@@ -13,6 +13,7 @@
 #include "app/replay_transport_regression.h"
 #include "app/data_first_workspace_regression.h"
 #include "app/session_result_regression.h"
+#include "app/archive_find_audit.h"
 #include "drivers/can_device_panel.h"
 #ifdef RADARDESK_HAVE_SERIALPORT
 #include "drivers/serial_panel.h"
@@ -137,6 +138,8 @@ int main(int argc, char **argv) {
     parser.addOption(workspaceLifecycle);
     QCommandLineOption replaySourcesAudit("replay-sources-audit", "Test verified whole-file sources and explorer filtering with the native workbench; no hardware.");
     parser.addOption(replaySourcesAudit);
+    QCommandLineOption archiveFindAudit("archive-find-audit", "Verify native whole-archive CAN match preview and unchanged workbench state; no hardware.");
+    parser.addOption(archiveFindAudit);
     QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
     parser.addOption(freeWorkspaceRegression);
     QCommandLineOption uiAudit("ui-audit", "Run actual native UI accessibility, compact toolbar and free-canvas viewport audit; no hardware.");
@@ -159,7 +162,8 @@ int main(int argc, char **argv) {
     parser.addOption(sessionResultAudit);
     parser.process(app);
     const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
-                                parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) || parser.isSet(dataFirstWorkspaceAudit);
+                                parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -219,6 +223,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(replayTransportAudit))return rd::runReplayTransportRegression(w,parser.value(captures));
     if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
+    if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
     if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));

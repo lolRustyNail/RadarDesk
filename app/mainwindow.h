@@ -313,7 +313,7 @@ class MainWindow final : public QMainWindow {
     QSlider *replaySlider_ = nullptr;
     QTimer *replaySeekDebounce_ = nullptr;
     qint64 pendingReplaySeek_ = -1;
-    bool replaySeeking_ = false, replayOpening_ = false;
+    bool replaySeeking_ = false, replayOpening_ = false, replayFinding_ = false;
     QComboBox *replaySpeed_ = nullptr;
     QElapsedTimer healthClock_;
     quint64 lastHealthAccepted_ = 0;
@@ -343,7 +343,8 @@ class MainWindow final : public QMainWindow {
     QMenu *viewMenu_ = nullptr;
     QComboBox *workspaceCombo_ = nullptr;
     QAction *startAction_ = nullptr, *recordAction_ = nullptr, *replayAction_ = nullptr,
-            *armAction_ = nullptr, *freezeAction_ = nullptr, *timelineAction_ = nullptr;
+            *armAction_ = nullptr, *freezeAction_ = nullptr, *timelineAction_ = nullptr,
+            *archiveSearchAction_ = nullptr;
     QLabel *simLabel_ = nullptr, *healthLabel_ = nullptr, *timeLabel_ = nullptr;
     QVector<QDockWidget *> extraDocks_;
     quint64 selected_ = 0;
@@ -407,6 +408,9 @@ class MainWindow final : public QMainWindow {
     void stopTx();
     void chooseRecord();
     void chooseReplay();
+    void addArchiveSearchAction(QMenu *sessionMenu);
+    bool canSearchReplayArchive() const;
+    void searchReplayArchive();
     void chooseDbc();
     void buildHealthDock();
     void buildWatchDock();

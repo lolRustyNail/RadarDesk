@@ -143,6 +143,39 @@ class EventHub : public QObject {
     using PreparedSeekPtr = std::shared_ptr<const PreparedSeek>;
     using ReplayCancel = std::function<bool()>;
     using ReplayProgress = std::function<void(qint64, qint64)>;
+    // Archive-only match, not a Trace filter, selection, time seek or TX job.
+    // One opposite-direction search is another half-open [begin,end) range.
+    struct ReplayCanQuery {
+        QString channel;
+        quint32 id = 0;
+        bool extended = false;
+        QVector<int> payload; // optional contiguous bytes, -1 = one-byte wildcard
+    };
+    enum class ReplayMatchDirection { Previous, Next };
+    enum class ReplayMatchStatus { Found, NotFound, Cancelled, InvalidQuery, ReadFailure };
+    struct ReplayCanMatch {
+        quint64 index = 0; // actual zero-based event ordinal, including non-CAN events
+        quint64 seq = 0;
+        qint64 relativeNs = 0;
+        QString channel;
+        CanPacket can;
+        bool tx = false;
+    };
+    struct ReplayCanSearchResult {
+        ReplayArchivePtr archive;
+        ReplayMatchStatus status = ReplayMatchStatus::InvalidQuery;
+        ReplayCanMatch match;
+        quint64 examined = 0;
+        QString error;
+    };
+    using ReplayCanSearchResultPtr = std::shared_ptr<const ReplayCanSearchResult>;
+    static bool parseReplayCanQuery(const QString &channel, const QString &id, bool extended,
+                                    const QString &hex, ReplayCanQuery *out, QString *error = nullptr);
+    static ReplayCanSearchResultPtr findReplayCan(const ReplayArchivePtr &, const ReplayCanQuery &,
+                                                  quint64 begin, quint64 end, ReplayMatchDirection,
+                                                  ReplayCancel = {}, ReplayProgress = {});
+    quint64 replayArchiveEventCount() const;
+    quint64 replayCursorIndex() const; // next archive ordinal, not proof of time coverage or view observations
     // Preparation is thread-independent; install/apply only on the hub thread.
     static ReplayArchivePtr prepareReplay(const QString &, QString *error = nullptr,
                                           ReplayCancel = {}, ReplayProgress = {});

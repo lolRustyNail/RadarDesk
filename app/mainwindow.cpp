@@ -46,6 +46,7 @@
 #include <QHeaderView>
 #include <QSet>
 #include <QLineEdit>
+#include <QVariant>
 #include <QFormLayout>
 #include <QAbstractItemView>
 #include <QScrollBar>
@@ -1150,6 +1151,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *session = menuBar()->addMenu(QStringLiteral("会话"));
     session->addAction(QStringLiteral("开始/停止原始记录"), this, &MainWindow::chooseRecord);
     session->addAction(QStringLiteral("打开/退出离线回放"), this, &MainWindow::chooseReplay);
+    addArchiveSearchAction(session);
     session->addAction(QStringLiteral("会话中心"), this, &MainWindow::showSessions);
     session->addAction(QStringLiteral("恢复中断记录到新文件…"), this, &MainWindow::chooseRecoverTrace);
     session->addAction(QStringLiteral("导出 CSV…"), this, &MainWindow::exportSession);
@@ -1161,7 +1163,7 @@ void MainWindow::buildMenusAndToolbar() {
                                           &MainWindow::exportFaultWindow);
     faultSlice->setShortcut(QKeySequence("Ctrl+Shift+F"));
     auto *playAction = session->addAction(QStringLiteral("播放 / 暂停回放"), this, [this] {
-        if (hub_->replayMode()) {
+        if (hub_->replayMode() && !replayFinding_) {
             if (hub_->replayPlaying())
                 hub_->pauseReplay();
             else
@@ -2380,6 +2382,7 @@ void MainWindow::refreshState() {
     recordAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
                               (!realGate || realReceiving || hub_->recording()) && (!deviceFirst_ || active || hub_->recording()));
     replayAction_->setEnabled(!acceptanceOnly_ && !realGate);
+    if (archiveSearchAction_) archiveSearchAction_->setEnabled(canSearchReplayArchive());
     recordAction_->setText(hub_->recording() ? QStringLiteral("停止记录") : QStringLiteral("记录"));
     replayAction_->setText(hub_->replayMode() ? QStringLiteral("退出回放") : QStringLiteral("回放"));
     const auto armText = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("CAN TX 已授权") : QStringLiteral("仿真已许可"))
@@ -2532,8 +2535,8 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     if (error) error->clear();
     // The progress dialog runs a nested event loop. Commands arriving during
     // validation may not install a competing file or change the requested seek.
-    if (replayOpening_ || replaySeeking_) {
-        if (error) *error = QStringLiteral("已有回放读取正在进行，请稍后重试。");
+    if (replayOpening_ || replaySeeking_ || replayFinding_) {
+        if (error) *error = QStringLiteral("已有回放读取/整档查找正在进行，请稍后重试。");
         return false;
     }
     QScopedValueRollback<bool> opening(replayOpening_,true);
@@ -2617,7 +2620,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     return true;
 }
 bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
-    if (!hub_->replayMode() || replaySeeking_ || replayOpening_)
+    if (!hub_->replayMode() || replaySeeking_ || replayOpening_ || replayFinding_)
         return false;
     if (replaySeekDebounce_) replaySeekDebounce_->stop();
     pendingReplaySeek_ = -1;
@@ -2643,7 +2646,267 @@ bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
     updateReplayControls();
     return applied;
 }
+void MainWindow::addArchiveSearchAction(QMenu *sessionMenu) {
+    // The ordinary device-first menu and the isolated example have separate
+    // menu builders. Each window owns exactly one shared-command entry.
+    archiveSearchAction_ = sessionMenu->addAction(QStringLiteral("整档查找 CAN 帧…"), this, &MainWindow::searchReplayArchive);
+    archiveSearchAction_->setObjectName("archiveCanSearchAction");
+    archiveSearchAction_->setEnabled(false);
+    archiveSearchAction_->setStatusTip(QStringLiteral("暂停已验证的 CAN 回放后，按完整记录查找上一/下一原始帧（仅预览，不定位）"));
+    connect(sessionMenu, &QMenu::aboutToShow, this, [this] { archiveSearchAction_->setEnabled(canSearchReplayArchive()); });
+}
+bool MainWindow::canSearchReplayArchive() const {
+    return hub_ && hub_->replayMode() && hub_->replayArchive() && !hub_->replayPlaying() &&
+           !replayOpening_ && !replaySeeking_ && !replayFinding_ && pendingReplaySeek_ < 0 &&
+           (!replaySlider_ || !replaySlider_->isSliderDown()) && !hub_->replaySources().can.isEmpty();
+}
+void MainWindow::searchReplayArchive() {
+    if (!canSearchReplayArchive()) return;
+    {
+        QScopedValueRollback<bool> finding(replayFinding_, true);
+        updateReplayControls();
+        const auto archive = hub_->replayArchive();
+        const quint64 generation = sceneGeneration_;
+        const quint64 initialBoundary = hub_->replayCursorIndex();
+        const quint64 count = hub_->replayArchiveEventCount();
+        QDialog dialog(this);
+        dialog.setObjectName("archiveCanSearchDialog");
+        dialog.setWindowTitle(QStringLiteral("整档查找 CAN 帧 · 只读预览"));
+        dialog.setWindowModality(Qt::ApplicationModal);
+        dialog.resize(540, 430);
+        auto *layout = new QVBoxLayout(&dialog);
+        layout->setSpacing(7);
+        auto *intro = new QLabel(QStringLiteral("当前回放档案 · %1 条原始事件。按档案顺序复核索引块，不改变回放位置或任何 Trace 显示/绑定。").arg(count), &dialog);
+        intro->setTextFormat(Qt::PlainText);
+        intro->setWordWrap(true);
+        layout->addWidget(intro);
+        auto *form = new QFormLayout;
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        auto *channel = new QComboBox(&dialog);
+        channel->setObjectName("archiveSearchChannel");
+        channel->setAccessibleName(QStringLiteral("原始档案实际 CAN 通道"));
+        // Only actual CAN observations; declarations and UART aliases are not selectable.
+        channel->addItems(hub_->replaySources().can);
+        auto *format = new QComboBox(&dialog);
+        format->setObjectName("archiveSearchFormat");
+        format->setAccessibleName(QStringLiteral("CAN 标准或扩展帧格式"));
+        format->addItem(QStringLiteral("标准 11-bit"), false);
+        format->addItem(QStringLiteral("扩展 29-bit"), true);
+        auto *identity = new QHBoxLayout;
+        identity->addWidget(channel, 1);
+        identity->addWidget(format, 1);
+        form->addRow(QStringLiteral("通道 / 帧格式"), identity);
+        auto *id = new QLineEdit(&dialog);
+        id->setObjectName("archiveSearchId");
+        // Keep the editor limit above the parser's limit so an oversized
+        // pasted query is explicitly rejected, not silently accepted as a prefix.
+        id->setMaxLength(64);
+        id->setPlaceholderText(QStringLiteral("例 0x123 或 291"));
+        id->setAccessibleName(QStringLiteral("精确 CAN ID，0x 十六进制或十进制"));
+        form->addRow(QStringLiteral("精确 CAN ID"), id);
+        auto *hex = new QLineEdit(&dialog);
+        hex->setObjectName("archiveSearchHex");
+        hex->setMaxLength(1024);
+        hex->setPlaceholderText(QStringLiteral("可选，例 12 ?? 34"));
+        hex->setAccessibleName(QStringLiteral("可选连续 HEX 字节模式"));
+        hex->setToolTip(QStringLiteral("只在单帧载荷内找连续字节；?? 表示任意一个完整字节。空白不限制载荷，含零长度帧。"));
+        form->addRow(QStringLiteral("HEX 模式"), hex);
+        auto *origin = new QComboBox(&dialog);
+        origin->setObjectName("archiveSearchOrigin");
+        origin->setAccessibleName(QStringLiteral("档案查找起点"));
+        origin->addItem(QStringLiteral("当前档案边界（前 %1 条）").arg(initialBoundary), QVariant::fromValue(initialBoundary));
+        origin->addItem(QStringLiteral("记录开头"), QVariant::fromValue(quint64(0)));
+        origin->addItem(QStringLiteral("记录末尾"), QVariant::fromValue(count));
+        form->addRow(QStringLiteral("查找起点"), origin);
+        layout->addLayout(form);
+        auto *actions = new QHBoxLayout;
+        auto *previous = new QPushButton(QStringLiteral("‹ 上一匹配"), &dialog);
+        previous->setObjectName("archiveSearchPrevious");
+        previous->setAutoDefault(false);
+        auto *next = new QPushButton(QStringLiteral("下一匹配 ›"), &dialog);
+        next->setObjectName("archiveSearchNext");
+        next->setAutoDefault(false);
+        auto *close = new QPushButton(QStringLiteral("关闭"), &dialog);
+        close->setObjectName("archiveSearchClose");
+        close->setAutoDefault(false);
+        actions->addWidget(previous);
+        actions->addWidget(next);
+        actions->addStretch(1);
+        actions->addWidget(close);
+        layout->addLayout(actions);
+        auto *status = new QLabel(&dialog);
+        status->setObjectName("archiveSearchStatus");
+        status->setWordWrap(true);
+        status->setTextFormat(Qt::PlainText);
+        // Reserve two complete status lines at the actual font/DPI; the
+        // previous single-line height clipped a wrapped hit warning at 125%.
+        status->setMinimumHeight(status->fontMetrics().lineSpacing() * 2 + 2);
+        status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+        layout->addWidget(status);
+        const auto setStatus = [status](const QString &message) {
+            status->setText(message);
+            status->setToolTip(message);
+            status->setAccessibleName(message);
+            status->updateGeometry();
+        };
+        auto *preview = new QPlainTextEdit(&dialog);
+        preview->setObjectName("archiveSearchPreview");
+        preview->setAccessibleName(QStringLiteral("经过校验的档案 CAN 原始帧预览"));
+        preview->setReadOnly(true);
+        preview->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+        preview->setMinimumHeight(95);
+        preview->setPlaceholderText(QStringLiteral("命中后在这里预览精确原始帧；不是当前 Trace 选中行。"));
+        layout->addWidget(preview, 1);
+
+        using Result = EventHub::ReplayCanSearchResultPtr;
+        using Status = EventHub::ReplayMatchStatus;
+        using Direction = EventHub::ReplayMatchDirection;
+        bool haveHit = false, noPrevious = false, noNext = false, busy = false, stale = false;
+        quint64 hitIndex = 0, revision = 0;
+        std::atomic<bool> discardWork{false};
+        const auto current = [&] {
+            return !stale && hub_->replayMode() && hub_->replayArchive() == archive &&
+                   sceneGeneration_ == generation && hub_->replayCursorIndex() == initialBoundary && !hub_->replayPlaying();
+        };
+        const auto parse = [&](EventHub::ReplayCanQuery *query, QString *why) {
+            bool validOrigin = false;
+            const quint64 originIndex = origin->currentData().toULongLong(&validOrigin);
+            if (channel->currentIndex() < 0 || format->currentIndex() < 0 ||
+                !validOrigin || originIndex > count) {
+                if (why) *why = QStringLiteral("请选择有效记录通道、帧格式和档案查找起点。");
+                return false;
+            }
+            return EventHub::parseReplayCanQuery(channel->currentText(), id->text(), format->currentData().toBool(),
+                                                 hex->text(), query, why);
+        };
+        const auto updateButtons = [&] {
+            if (!current() && !stale) {
+                stale = true;
+                discardWork.store(true);
+                haveHit = false;
+                hitIndex = 0;
+                preview->clear();
+                setStatus(QStringLiteral("回放已切换、移动或失效，旧结果已清除。关闭此窗口后重新查找。"));
+            }
+            EventHub::ReplayCanQuery query;
+            const bool enabled = !stale && !busy && parse(&query, nullptr);
+            previous->setEnabled(enabled && !noPrevious);
+            next->setEnabled(enabled && !noNext);
+            channel->setEnabled(!stale && !busy);
+            format->setEnabled(!stale && !busy);
+            id->setEnabled(!stale && !busy);
+            hex->setEnabled(!stale && !busy);
+            origin->setEnabled(!stale && !busy);
+            close->setEnabled(!busy);
+        };
+        const auto queryChanged = [&] {
+            if (stale) return;
+            ++revision;
+            if (busy) discardWork.store(true);
+            haveHit = noPrevious = noNext = false;
+            hitIndex = 0;
+            preview->clear();
+            EventHub::ReplayCanQuery query;
+            QString why;
+            setStatus(parse(&query, &why)
+                ? QStringLiteral("条件已就绪。上一匹配向档案开头，下一匹配向末尾；不循环。") : why);
+            updateButtons();
+        };
+        connect(channel, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, queryChanged);
+        connect(format, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, queryChanged);
+        connect(origin, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, queryChanged);
+        connect(id, &QLineEdit::textChanged, &dialog, queryChanged);
+        connect(hex, &QLineEdit::textChanged, &dialog, queryChanged);
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+        const auto resetConnection = connect(hub_, &EventHub::reset, &dialog, updateButtons);
+        const auto stateConnection = connect(hub_, &EventHub::stateChanged, &dialog, updateButtons);
+        const auto search = [&](bool forward) {
+            if (busy || !current() || (forward ? noNext : noPrevious)) { updateButtons(); return; }
+            EventHub::ReplayCanQuery query;
+            QString why;
+            if (!parse(&query, &why)) { setStatus(why); updateButtons(); return; }
+            const auto requested = revision;
+            const quint64 boundary = haveHit ? hitIndex + (forward ? 1 : 0) : origin->currentData().toULongLong();
+            const quint64 begin = forward ? boundary : 0;
+            const quint64 end = forward ? count : boundary;
+            const auto heading = forward ? QStringLiteral("向档案末尾") : QStringLiteral("向档案开头");
+            busy = true;
+            discardWork.store(false);
+            updateButtons();
+            bool cancelled = false, readFailed = false;
+            QString readProblem;
+            const auto answer = runReplayWork<Result>(
+                &dialog, heading + QStringLiteral("复核原始字节并查找精确 CAN 帧…"),
+                [archive, query, begin, end, forward, &discardWork, &readFailed, &readProblem](
+                    QString *, EventHub::ReplayCancel cancel, EventHub::ReplayProgress progress) {
+                    const auto found = EventHub::findReplayCan(archive, query, begin, end,
+                        forward ? Direction::Next : Direction::Previous,
+                        [&] { return cancel() || discardWork.load(); }, std::move(progress));
+                    // A real read failure belongs to the archive, even if a
+                    // cancellation arrives before the modal worker returns.
+                    readFailed = found && found->status == Status::ReadFailure;
+                    if (readFailed) readProblem = found->error;
+                    return found;
+                }, &why, &cancelled);
+            busy = false;
+            if (readFailed) {
+                const bool sameArchive = hub_->replayArchive() == archive;
+                hub_->rejectPreparedReplayRead(archive, readProblem); // no unrelated/new archive invalidation
+                updateButtons();
+                setStatus((sameArchive ? QStringLiteral("原始记录读取或校验失败，该回放已失效，请重新验证原文件。")
+                                             : QStringLiteral("旧档案读取或校验失败，旧结果已清除，未应用到新记录。")) +
+                                QStringLiteral("\n%1").arg(readProblem));
+                return;
+            }
+            if (!current() || !dialog.isVisible() || (answer && answer->archive != archive)) {
+                // Matching a superseded worker never changes an active scene.
+                if (!stale) {
+                    stale = true;
+                    haveHit = false;
+                    hitIndex = 0;
+                    preview->clear();
+                    setStatus(QStringLiteral("回放或窗口已切换，旧结果未应用。"));
+                }
+                updateButtons();
+                return;
+            }
+            if (requested != revision) { updateButtons(); return; }
+            if (cancelled || !answer || answer->status == Status::Cancelled) {
+                setStatus(haveHit ? QStringLiteral("查找已取消，未完成本次读取；下方仍为上次命中预览。")
+                                        : QStringLiteral("查找已取消，未完成本次读取；回放位置不变。"));
+            } else if (answer->status == Status::Found) {
+                const auto &hit = answer->match;
+                haveHit = true;
+                noPrevious = noNext = false;
+                hitIndex = hit.index;
+                setStatus(QStringLiteral("已在档案中命中原始 CAN 帧（检查 %1 条）；仅预览，未改变当前 Trace 或回放位置。").arg(answer->examined));
+                preview->setPlainText(QStringLiteral("档案第 %1 条 / #%2\nPC 相对时间：%3 ns（%4 s）\n%5 · %6 · %7 · %8 · %9\n长度 %10 B · HEX：%11")
+                    .arg(hit.index + 1).arg(hit.seq).arg(hit.relativeNs).arg(QString::number(double(hit.relativeNs) / 1e9, 'f', 9))
+                    .arg(hit.channel, formatId(hit.can.id), hit.can.extended ? QStringLiteral("扩展") : QStringLiteral("标准"),
+                         hit.can.fd ? QStringLiteral("CAN FD / BRS %1 / ESI %2").arg(int(hit.can.brs)).arg(int(hit.can.esi))
+                                    : QStringLiteral("Classic CAN"), hit.tx ? QStringLiteral("TX（记录）") : QStringLiteral("RX"))
+                    .arg(hit.can.data.size()).arg(hit.can.data.isEmpty() ? QStringLiteral("（零长度载荷）") : hexBytes(hit.can.data)));
+            } else if (answer->status == Status::NotFound) {
+                if (forward) noNext = true; else noPrevious = true;
+                setStatus(heading + QStringLiteral("无更多匹配（检查 %1 条，不循环）。").arg(answer->examined) +
+                    (haveHit ? QStringLiteral(" 下方仍为上次命中预览。") : QStringLiteral(" 回放位置不变。")));
+            } else {
+                setStatus(QStringLiteral("无法查找：%1").arg(answer->error));
+            }
+            updateButtons();
+        };
+        connect(previous, &QPushButton::clicked, &dialog, [&] { search(false); });
+        connect(next, &QPushButton::clicked, &dialog, [&] { search(true); });
+        queryChanged();
+        id->setFocus();
+        dialog.exec();
+        disconnect(resetConnection);
+        disconnect(stateConnection);
+    }
+    updateReplayControls();
+}
 void MainWindow::chooseReplay() {
+    if (replayFinding_) return;
     if (hub_->replayMode()) {
         hub_->pauseReplay();
         hub_->leaveReplay();
@@ -3200,7 +3463,7 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
     layout->addWidget(replayBar_);
     replayBar_->hide();
     connect(playReplay_, &QPushButton::clicked, this, [this] {
-        if (!hub_->replayMode())
+        if (!hub_->replayMode() || replayFinding_)
             return;
         if (hub_->replayPlaying())
             hub_->pauseReplay();
@@ -3214,7 +3477,7 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
         return qint64(static_cast<long double>(hub_->replayDurationNs()) * v / 10000.0L);
     };
     auto seek = [this] {
-        if (!hub_->replayMode() || pendingReplaySeek_ < 0 || replaySeeking_)
+        if (!hub_->replayMode() || pendingReplaySeek_ < 0 || replaySeeking_ || replayFinding_)
             return;
         const qint64 pos = pendingReplaySeek_;
         pendingReplaySeek_ = -1;
@@ -3242,7 +3505,7 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
         seek();
     });
     connect(replaySlider_, &QSlider::valueChanged, this, [this, target, transport](int v) {
-        if (!hub_->replayMode() || replaySeeking_)
+        if (!hub_->replayMode() || replaySeeking_ || replayFinding_)
             return;
         const qint64 pos = target(v);
         transport->setTime(pos, hub_->replayDurationNs());
@@ -3265,13 +3528,14 @@ void MainWindow::updateReplayControls() {
     const bool on = hub_->replayMode();
     auto *transport = static_cast<ReplayTransportStrip *>(replayBar_);
     transport->setReplayActive(on);
+    if (archiveSearchAction_) archiveSearchAction_->setEnabled(canSearchReplayArchive());
     replayBar_->setVisible(on && (deviceFirst_ || !txFocus_));
     if (!on) {
         pendingReplaySeek_ = -1;
         if (replaySeekDebounce_) replaySeekDebounce_->stop();
         return;
     }
-    playReplay_->setEnabled(pendingReplaySeek_ < 0 && !replaySeeking_);
+    playReplay_->setEnabled(pendingReplaySeek_ < 0 && !replaySeeking_ && !replayFinding_);
     playReplay_->setText(hub_->replayPlaying() ? QStringLiteral("暂停") : QStringLiteral("播放"));
     const qint64 dur = hub_->replayDurationNs(), pos = hub_->replayPositionNs();
     const auto metadata = hub_->replayConfig();
