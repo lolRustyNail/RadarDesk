@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.9.8 LANGUAGES CXX)
+project(RadarDesk VERSION 0.9.9 LANGUAGES CXX)
+# The numeric CMake version remains package-compatible; the product and CLI
+# explicitly identify prerelease builds.
+set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -24,7 +27,7 @@ add_library(radardesk_core STATIC core/engine.cpp core/engine.h dbc/dbc.cpp dbc/
             core/fault_trigger.cpp core/fault_trigger.h core/session_catalog.cpp core/session_catalog.h core/demo_story.cpp core/demo_story.h core/workspace_registry.cpp core/workspace_registry.h)
 target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
-add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h
+add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h ui/can_tx_inspector_state.h
             ui/signal_scope.cpp ui/signal_scope.h ui/dbc_browser.cpp ui/dbc_browser.h
             ui/session_manager.cpp ui/session_manager.h ui/fault_trigger_panel.cpp ui/fault_trigger_panel.h
             ui/channel_stats.cpp ui/channel_stats.h ui/theme.cpp ui/theme.h ui/demo_story_panel.cpp ui/demo_story_panel.h ui/device_workspace_widgets.cpp ui/device_workspace_widgets.h ui/free_workspace_canvas.cpp ui/free_workspace_canvas.h ui/workspace_desktop_strip.cpp ui/workspace_desktop_strip.h
@@ -75,9 +78,9 @@ else()
     message(STATUS "RadarDesk: ZLG SDK adapter disabled; real CAN connection unavailable (file-only probe remains available)")
 endif()
 
-add_executable(RadarDesk WIN32 app/main.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/device_workspace.cpp app/workspace_regression.cpp app/workspace_regression.h app/free_workspace_regression.cpp app/free_workspace_regression.h app/workspace_ui_audit.cpp app/workspace_ui_audit.h app/terminal_highlight_regression.cpp app/terminal_highlight_regression.h app/compact_workspace_regression.cpp app/compact_workspace_regression.h ui/elided_label.h app/mainwindow.h)
+add_executable(RadarDesk WIN32 app/main.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/device_workspace.cpp app/workspace_regression.cpp app/workspace_regression.h app/free_workspace_regression.cpp app/free_workspace_regression.h app/workspace_ui_audit.cpp app/workspace_ui_audit.h app/terminal_highlight_regression.cpp app/terminal_highlight_regression.h app/compact_workspace_regression.cpp app/compact_workspace_regression.h app/tx_inspector_regression.cpp app/tx_inspector_regression.h ui/elided_label.h app/mainwindow.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
-target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
 
 if(RADARDESK_ENABLE_SERIALPORT AND TARGET Qt6::SerialPort)
     message(STATUS "RadarDesk: optional explicit RX/TX Qt SerialPort enabled")
@@ -107,6 +110,14 @@ if(BUILD_TESTING)
             list(APPEND _rd_gui_test_env "QT_QPA_FONTDIR=${_rd_windows_test_fonts}")
         endif()
     endif()
+
+    add_executable(tx_inspector_state_tests tests/tx_inspector_state_test.cpp)
+    target_include_directories(tx_inspector_state_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(tx_inspector_state_tests PRIVATE Qt6::Core)
+    add_test(NAME tx_inspector_state_tests COMMAND tx_inspector_state_tests)
+    set_tests_properties(tx_inspector_state_tests PROPERTIES TIMEOUT 20)
+    add_test(NAME tx_inspector_gui COMMAND RadarDesk --tx-inspector-audit --window-size 1366x768 --theme light)
+    set_tests_properties(tx_inspector_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
 
     foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive external_can capture_contract workspace_registry)
         add_executable(${test}_tests tests/${test}_test.cpp)
@@ -195,7 +206,7 @@ option(RADARDESK_BUILD_STRESS_TEST "Build opt-in synthetic native GUI stress tes
 if(RADARDESK_BUILD_STRESS_TEST AND UNIX AND NOT APPLE)
     add_executable(radardesk_burn_in tests/burn_in.cpp app/mainwindow.cpp app/workbench.cpp app/storyworkflow.cpp app/device_workspace.cpp app/mainwindow.h)
     target_link_libraries(radardesk_burn_in PRIVATE radardesk_ui radardesk_can_rx)
-    target_compile_definitions(radardesk_burn_in PRIVATE RADARDESK_VERSION="${PROJECT_VERSION}")
+    target_compile_definitions(radardesk_burn_in PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
     if(TARGET radardesk_serial)
         target_link_libraries(radardesk_burn_in PRIVATE radardesk_serial)
         target_compile_definitions(radardesk_burn_in PRIVATE RADARDESK_HAVE_SERIALPORT=1)

@@ -338,7 +338,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     demo->setObjectName("acceptanceLauncher");demo->setShortcut(QKeySequence("Ctrl+Shift+A"));
     help->addAction(QStringLiteral("独立 Mock 示例"),this,&MainWindow::openLegacyDemo);
     help->addAction(QStringLiteral("关于 RadarDesk"),this,[this]{
-        QMessageBox::information(this,QStringLiteral("RadarDesk %1 Preview").arg(qApp->applicationVersion()),
+        QMessageBox::information(this,QStringLiteral("RadarDesk %1").arg(qApp->applicationVersion()),
               QStringLiteral("真实设备 / 独立控件工作台\n\n设备先配置、控件独立绑定。不自动连接、合成数据或授权。"
               "\n可选 ZLG 200U（Win64 SDK）、Qt SerialPort；网口仅项目占位，尚无 Ethernet 接收。"
               "\n物理 CAN 默认只听；真实台架单次发送仍须明确确认。Mock 在独立示例窗口中。"));
@@ -1122,6 +1122,9 @@ void MainWindow::refreshWorkspaceBindings() {
         }
     }
     syncWorkspaceCanvas();
+    // The Inspector must describe the just-applied exact source, not the
+    // previous binding until the next periodic state tick.
+    if(txFocus_)updateInspector();
 }
 void MainWindow::sendWorkspaceUart(const QString &id) {
 #ifdef RADARDESK_HAVE_SERIALPORT
@@ -1497,6 +1500,7 @@ void MainWindow::selectVisibleWorkspaceView(const QString &preferred,bool prefer
     updateWorkspaceCompactAction();
     const auto current=registry_.view(chosen);
     txFocus_=current&&current->kind==ViewKind::Tx;
+    if(txFocus_)updateInspector();
     syncActivityRail();
 }
 bool MainWindow::workspaceControlCompact(const QString &id) const {

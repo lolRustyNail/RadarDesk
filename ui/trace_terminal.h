@@ -56,6 +56,15 @@ class TracePanel : public QWidget {
   public:
     explicit TracePanel(EventHub *, QWidget *parent = nullptr);
     void selectSeq(quint64);
+    // Shared observation is a separate marker, never a selection, filter,
+    // scroll/follow, freeze or aggregate-mode command.
+    void syncSharedCursor(quint64 seq);
+    // Preflight exact navigation without clearing or selecting rows, so a
+    // failed candidate does not disturb independent Trace windows.
+    bool canRevealEvent(quint64 seq, bool adjustDisplayOnly = false);
+    // Route ID-level statistics to the effective binding, not a saved alias.
+    bool matchesWorkspaceChannel(const QString &) const;
+    bool focusIdFilter(const QString &channel, quint32 id, bool extended);
     // True only when the exact retained CAN raw event is selected.
     // adjustDisplayOnly explicitly allows replacing conflicting view filters.
     bool revealEvent(quint64 seq, bool adjustDisplayOnly = false);
@@ -100,7 +109,7 @@ class TracePanel : public QWidget {
     bool restoringConfig_ = false, nameColumnTouched_ = false;
     QMenu *columns_;
     bool frozen_ = false, autoScrolling_ = false;
-    quint64 lastNotifiedSeq_ = 0, sceneGeneration_ = 0;
+    quint64 lastNotifiedSeq_ = 0, sceneGeneration_ = 0, sharedCursorSeq_ = 0;
     QString linkMessage_;
     bool workspaceManaged_ = false, workspaceOnline_ = false, workspaceReplay_ = false, workspaceHadSession_ = false;
     QString workspaceChannel_;

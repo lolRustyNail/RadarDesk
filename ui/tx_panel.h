@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "ui/can_tx_inspector_state.h"
 #include <QWidget>
 #include <QVector>
 #include <QMap>
@@ -26,6 +27,8 @@ class TxPanel : public QWidget {
     // Managed workspace binding: empty/unrecognized alias means unbound.
     // Generation comes only from the device registry/actual hub lifecycle.
     void setWorkspaceBinding(const QString &channel, bool online, quint64 generation = 0);
+    // Inspector only: reports selected channel and existing gate without modifying them.
+    TxInspectorBinding inspectorBinding() const;
     ~TxPanel() override;
     void stopAll();
     // Explicit control removal: discard drafts and permission, retain project DBC mappings.

@@ -406,12 +406,19 @@ int main(int argc, char **argv) {
         auto *marm = managed.findChild<QPushButton *>("txArm");
         check(!managed.databaseForChannel("CAN0") && mt->rowCount() == 0 && mid->text().isEmpty() && mhex->text().isEmpty() && !mc->isEnabled() && !ma->isEnabled() && !ms->isEnabled() && !marm->isEnabled(),
               "fresh managed TX empty, unbound, locked even without explicit setup call");
+        const auto initialInspector=managed.inspectorBinding();
+        check(initialInspector.managed && initialInspector.channel.isEmpty() &&
+              !initialInspector.sourceAvailable && !initialInspector.channelAuthorized,
+              "Inspector reads native managed unbound state without altering the panel");
         managed.applyConfig(QJsonObject{});
         check(!managed.databaseForChannel("CAN0") && mt->rowCount() == 0, "normal empty project restore does not synthesize DBC or jobs");
         managed.setWorkspaceBinding("CAN0", false);
         mid->setText("0x321"); mhex->setText("01 02");
         check(mc->currentText() == "CAN0" && !mc->isEnabled() && mc->count() == 1 && ma->isEnabled() && !ms->isEnabled(),
               "explicit disconnected endpoint permits editor draft but never sends or switches alias");
+        const auto offlineInspector=managed.inspectorBinding();
+        check(offlineInspector.channel=="CAN0" && !offlineInspector.sourceAvailable &&
+              !offlineInspector.channelAuthorized, "Inspector differentiates configured alias from available source");
         ma->click();
         check(mt->rowCount() == 1 && mt->item(0,1)->text() == "CAN0", "disconnected configured draft saved for exact bound channel");
         QVector<CanPacket> actual;
@@ -427,11 +434,20 @@ int main(int argc, char **argv) {
         managed.setWorkspaceBinding("CAN1", true, gen);
         normal.setExternalCanTxAuthorized(true);
         check(!ms->isEnabled() && !marm->isEnabled(), "wrong physical alias never sends even with forged online flag and arm");
+        const auto wrongInspector=managed.inspectorBinding();
+        check(wrongInspector.channel=="CAN1" && !wrongInspector.sourceAvailable && !wrongInspector.channelAuthorized,
+              "Inspector rejects unavailable alias despite unrelated global authorization");
         managed.setWorkspaceBinding("CAN0",true,gen);
         check(!normal.txArmed() && !ms->isEnabled(), "binding change revokes old device grant");
+        const auto lockedInspector=managed.inspectorBinding();
+        check(lockedInspector.channel=="CAN0" && lockedInspector.sourceAvailable && !lockedInspector.channelAuthorized,
+              "Inspector describes current-epoch binding distinctly from its revoked grant");
         mid->setText("0x321"); mhex->setText("01 02");
         normal.setExternalCanTxAuthorized(true);
         mt->setCurrentCell(0,0);
+        const auto permittedInspector=managed.inspectorBinding();
+        check(permittedInspector.channel=="CAN0" && permittedInspector.sourceAvailable && permittedInspector.channelAuthorized,
+              "Inspector reflects the existing gate without sending in the simulated controller fixture");
         check(ms->isEnabled() && mstart->isEnabled() && !msequence->isEnabled(), "bound online current epoch and deliberate device arm enable only single real request");
         if(ms->isEnabled()) { approveDialog(); ms->click(); waitMs(90); }
         check(actual.size()==1 && actual.first().id==0x321 && actual.first().data==QByteArray::fromHex("0102"), "single explicitly confirmed fake physical request uses exact binding and packet");
@@ -448,6 +464,9 @@ int main(int argc, char **argv) {
         check(normal.beginExternalCan({"CAN0"},true,&reason)&&normal.externalCanGeneration()!=gen, "same alias reconnect gets new monotonic generation");
         normal.setExternalCanTxAuthorized(true);
         check(!ms->isEnabled()&&!mstart->isEnabled()&&actual.size()==1, "stale alias generation cannot send after new device arm");
+        const auto staleInspector=managed.inspectorBinding();
+        check(staleInspector.channel=="CAN0" && !staleInspector.sourceAvailable && !staleInspector.channelAuthorized,
+              "Inspector never treats same-name stale generation as a current source despite the new global grant");
         managed.setWorkspaceBinding("CAN0",true,normal.externalCanGeneration());
         check(!normal.txArmed()&&!ms->isEnabled(), "rebinding new epoch revokes current grant; requires new arm");
         normal.endExternalCan();

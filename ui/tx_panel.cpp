@@ -637,6 +637,23 @@ bool TxPanel::canTransmitChannel(const QString &channel) const {
         return hub_->externalCanTxMode() && hub_->externalCanChannels().contains(channel);
     return hub_->mockAllowed() && hub_->isMockRunning();
 }
+TxInspectorBinding TxPanel::inspectorBinding() const {
+    TxInspectorBinding out;
+    out.managed = managedBinding_;
+    out.channel = managedBinding_ ? bindingChannel_ : channel_->currentText();
+    if (!hub_->replayMode() && draftChannelAllowed(out.channel)) {
+        if (managedBinding_)
+            out.sourceAvailable = bindingOnline_ && bindingGeneration_ != 0 &&
+                                  bindingGeneration_ == hub_->externalCanGeneration() &&
+                                  hub_->externalCanChannels().contains(out.channel);
+        else if (hub_->externalCanActive())
+            out.sourceAvailable = hub_->externalCanChannels().contains(out.channel);
+        else
+            out.sourceAvailable = hub_->mockAllowed() && hub_->isMockRunning();
+    }
+    out.channelAuthorized = canTransmitChannel(out.channel);
+    return out;
+}
 bool TxPanel::gateEnabled() const {
     if (managedBinding_)
         return canTransmitChannel(bindingChannel_);

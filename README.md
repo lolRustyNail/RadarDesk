@@ -1,3 +1,9 @@
+# RadarDesk 0.9.9-preview · Independent Trace observation
+
+Two Trace windows can now work side by side in aggregate and chronological modes. A normal click publishes a distinct exact-frame cursor without changing either window's local selection, filter, follow or freeze state. Explicit raw-frame navigation remains targeted. Statistics hotspots use the actual live or replay channel, never a temporarily overridden device alias. The single-row workbench and global TX stop remain unchanged. Empty-project acquisition, recording and CAN authorization start disabled before the first UI timer tick. The CAN TX Inspector distinguishes real device occupancy, listen-only, active-bench grants, the selected current binding, replay and independent Mock without inventing a DBC or a send path. [发送安全状态](docs/TX_INSPECTOR_STATE.md) · [使用与验证](docs/TRACE_SELECTION_SYNC.md) · [Verification](TESTING.md).
+
+![Actual native Qt device-first workspace: chronological and aggregate Trace](docs/images/trace-sync-v099.png)
+
 # RadarDesk 0.9.8 Preview · Single-row engineering workbench
 
 Configure devices and create independent controls in the **left project tree**, run acquisition/record/replay from a **single top row**, and manage layouts **below the canvas**. Closing the tree keeps the native menu/keyboard routes available; empty projects offer an offline demo. CAN TX state and the global stop stay labeled even on narrow screens. [使用说明、原生界面对照与快捷键](docs/WORKBENCH_V098.md) · [Verification](TESTING.md).

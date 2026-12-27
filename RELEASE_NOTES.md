@@ -1,3 +1,16 @@
+# RadarDesk 0.9.9-preview — Independent analysis cursor and effective-source navigation
+
+- Shared exact-event marker remains separate from each Trace's local selection; aggregate, chronology, follow, freeze, and filters remain independent.
+- Explicit original-frame navigation changes only an eligible target; statistics hotspots route by the actual active replay/device binding and clearly refuse when none matches.
+- Cold-start acquisition, recording and CAN arm actions start disabled for the empty project; written CAN lock and enabled global stop are present before any event-loop tick.
+- CAN TX Inspector reports the actual session mode, selected source/generation and existing channel gate separately. Replay and uncertain device occupation are conservative; unmapped DBCs are not synthetic examples. No driver or send-path changes.
+- Retains the single-row workbench, global stop/TX visibility, raw capture format and read-only replay; no hardware/transport additions. [TX Inspector](docs/TX_INSPECTOR_STATE.md)
+- [Interaction and scope](docs/TRACE_SELECTION_SYNC.md) · [Verification](TESTING.md).
+
+# RadarDesk 0.9.8-preview — Single-row engineering workbench
+
+- Resource creation via the project tree, measurement via one top row, layouts below the canvas; retain menu/keyboard routes and labeled TX stop on narrow displays. [Workbench guide](docs/WORKBENCH_V098.md) · [Verification](TESTING.md).
+
 # RadarDesk 0.9.7-preview — Compact window edge refinement
 
 - Exact Windows v0.9.6 source baseline. Visual-only compact frame refinement: 1 logical px outward stroke, same 4 logical px hit target, matching inner fill and source/header chrome, all corners continuous, active accent without wider outline, 12px grip with flat 24×1 mark. Native dock standard splitter unchanged; compact dock grip uses the same flat marker.

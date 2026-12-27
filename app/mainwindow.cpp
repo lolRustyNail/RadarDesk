@@ -441,7 +441,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
       deviceFirst_(!acceptanceOnly && !demoWorkspace) {
     hub_->setMockAllowed(!deviceFirst_);
     setWindowTitle((acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v%1")
-                                    : QStringLiteral("RadarDesk · 车载雷达联合调试 · v%1 Preview")).arg(qApp->applicationVersion()));
+                                    : QStringLiteral("RadarDesk · 车载雷达联合调试 · v%1")).arg(qApp->applicationVersion()));
     setObjectName("RadarDeskMainWindow");
     setMinimumSize(deviceFirst_ ? QSize(900, 520) : QSize(1080, 610));
     QSize preferred(1720, 1000);
@@ -510,29 +510,25 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     connect(
         stats_, &ChannelStatsPanel::focusTrace, this, [this](const QString &channel, quint32 id, bool ext) {
             TracePanel *target=trace_;
+            QString targetView;
             if(deviceFirst_){
                 target=nullptr;
                 for(const auto &v:registry_.views()){
-                    const auto ep=registry_.endpoint(v.binding);
-                    if(v.kind==ViewKind::Trace&&workspaceViews_.contains(v.id)&&
-                        ((ep&&ep->channel==channel)||replayViewBindings_.value(v.id)==channel)){
-                        target=workspaceViews_[v.id].trace;showWorkspaceView(v.id);break;
+                    auto it=workspaceViews_.find(v.id);
+                    if(v.kind==ViewKind::Trace && it!=workspaceViews_.end() && it->trace &&
+                       it->trace->matchesWorkspaceChannel(channel)){
+                        target=it->trace;targetView=v.id;break;
                     }
                 }
-                if(!target){statusBar()->showMessage(QStringLiteral("请先绑定相应 CAN 通道的 Trace"),4000);return;}
-            }else showTrace();
-            auto cfg = target->config();
-            cfg["channel"] = channel;
-            cfg["id"] = formatId(id);
-            cfg["idMode"] = 0;
-            cfg["idFormat"] = ext ? 2 : 1;
-            cfg["frameType"] = 0;
-            cfg["direction"] = QStringLiteral("全部");
-            cfg["hex"] = "";
-            cfg["changedOnly"] = false;
-            target->applyConfig(cfg);
+                if(!target){statusBar()->showMessage(QStringLiteral("当前来源没有匹配 %1 的 Trace，请先明确绑定").arg(channel),4000);return;}
+            }
+            if(!target->focusIdFilter(channel,id,ext)){
+                statusBar()->showMessage(QStringLiteral("无法按 %1 / %2 设置当前 Trace 的显示筛选").arg(channel,formatId(id)),4000);
+                return;
+            }
+            if(deviceFirst_)showWorkspaceView(targetView);else showTrace();
             statusBar()->showMessage(
-                QStringLiteral("按测量统计定位 %1 / %2；方向和 CAN 类型未限制").arg(channel, formatId(id)),
+                QStringLiteral("已按测量统计设置显示筛选 %1 / %2；方向和 CAN 类型未限制").arg(channel, formatId(id)),
                 4200);
         });
     sessions_ = new SessionManager(tabs_);
@@ -965,8 +961,15 @@ QDockWidget *MainWindow::addTerminal(const QString &kind, const QString &objectN
     connect(panel, &TerminalPanel::eventSelected, this, &MainWindow::chooseEvent);
     connect(panel, &TerminalPanel::lineSelected, this, &MainWindow::rememberTerminalLine);
     connect(panel, &TerminalPanel::revealRequested, this, [this](quint64 seq) {
-        if (!navigateExactCan(seq, true))
-            statusBar()->showMessage(QStringLiteral("精确原始 CAN 事件不在当前历史"), 3500);
+        if (!navigateExactCan(seq, true)) {
+            const auto events=hub_->snapshot();
+            const bool retained=std::any_of(events.cbegin(),events.cend(),[seq](const RawEvent &e){
+                return !e.serial&&e.seq==seq;
+            });
+            statusBar()->showMessage(retained
+                ? QStringLiteral("原始 CAN #%1 已保留；当前没有能定位它的 Trace，请检查通道绑定、冻结或滚动缓存").arg(seq)
+                : QStringLiteral("精确原始 CAN 事件不在当前历史"), 4500);
+        }
     });
     connect(panel, &TerminalPanel::nearbyCanRequested, this, &MainWindow::showNearbyCanMenu);
     connect(panel, &TerminalPanel::textLineReady, this, [this](const rd::TerminalLine &line) {
@@ -1168,7 +1171,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
     help->addAction(QStringLiteral("关于 RadarDesk"), this, [this] {
         QMessageBox::information(
-            this, QStringLiteral("RadarDesk %1 Product Preview").arg(qApp->applicationVersion()),
+            this, QStringLiteral("RadarDesk %1").arg(qApp->applicationVersion()),
             QStringLiteral("C++17 / Qt Widgets  原生联合调试工作台\n\nMock CAN；可选经校验 Win64 ZLG 200U "
                            "默认只听；可显式选择隔离台架主动模式并确认单次 TX（真机未验证）。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
                            "字典/趋势、被动规则书签、原始会话和恢复前缀。"
@@ -2008,8 +2011,10 @@ void MainWindow::chooseEvent(quint64 seq) {
                 break;
             }
     }
-    trace_->selectSeq(seq);
-    if (deviceFirst_) for (const auto &v : workspaceViews_) if (v.trace && v.trace != trace_) v.trace->selectSeq(seq);
+    // Shared selection is not a navigation command. Every Trace keeps its
+    // local selection, filter, follow and aggregate/chronological mode.
+    trace_->syncSharedCursor(seq);
+    if (deviceFirst_) for (const auto &v : workspaceViews_) if (v.trace && v.trace != trace_) v.trace->syncSharedCursor(seq);
     if (scope_) {
         const auto all = hub_->snapshot();
         const auto hit =
@@ -2058,25 +2063,36 @@ void MainWindow::updateInspector() {
         }
     };
     if (txFocus_) {
-        const QString mode = hub_->replayMode()          ? QStringLiteral("离线回放")
-                             : hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 主动态台架") : QStringLiteral("ZLG 只听"))
-                             : hub_->isMockRunning()     ? QStringLiteral("Mock 采集")
-                                                         : QStringLiteral("离线");
-        const QString gate = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("真实TX已授权") : QStringLiteral("仿真已许可")) : QStringLiteral("TX 锁定");
+        TxInspectorFacts facts;
+        facts.replay = hub_->replayMode();
+        facts.physicalOccupied = hub_->externalCanActive() || (canDevicePanel_ && canDevicePanel_->isBusy());
+        facts.physicalReceiving = hub_->externalCanActive() && canDevicePanel_ && canDevicePanel_->isReceiving();
+        facts.activeBench = hub_->externalCanTxMode();
+        // Require the actual physical device grant as well as the hub's
+        // grant; a transient disagreement is not authorization in the UI.
+        facts.authorized = hub_->txArmed() &&
+                           (!facts.physicalOccupied || (canDevicePanel_ && canDevicePanel_->physicalTxArmed()));
+        facts.mockAllowed = hub_->mockAllowed();
+        facts.mockRunning = hub_->isMockRunning();
+        facts.binding = tx_->inspectorBinding();
+        const auto info = describeTxInspector(facts);
         QString out = body + head(QStringLiteral("发送安全 · CAN TX"));
-        out += note(mode + QStringLiteral(" / ") + gate);
-        out += field(QStringLiteral("物理 CAN"), hub_->externalCanActive()
-                                                     ? QStringLiteral("真实 RX 会话/占用 · 物理 TX 未实现")
-                                                     : QStringLiteral("未连接 · 仅允许显式授权的虚拟 TX"));
+        out += note(info.session, info.mode != TxInspectorMode::Replay);
+        out += field(QStringLiteral("物理 CAN"), info.physical);
+        out += field(QStringLiteral("当前控件"), info.channel);
+        out += note(info.operation, info.mode != TxInspectorMode::Replay);
         out += section(QStringLiteral("CHANNEL DATABASES"));
-        out += field("CAN0", dbcPath_.isEmpty() ? QStringLiteral("Demo_Radar（合成）")
-                                                : QFileInfo(dbcPath_).fileName());
-        out += field("CAN1", tx_->dbcPath("CAN1").isEmpty() ? QStringLiteral("未映射外部 DBC / 内置合成")
-                                                            : QFileInfo(tx_->dbcPath("CAN1")).fileName());
+        for (const auto &channel : {QStringLiteral("CAN0"), QStringLiteral("CAN1")}) {
+            const auto path = tx_->dbcPathForChannel(channel);
+            const auto *db = tx_->databaseForChannel(channel);
+            out += field(channel, !db ? QStringLiteral("未映射 DBC")
+                                      : !path.isEmpty() ? QFileInfo(path).fileName()
+                                                       : QStringLiteral("内置合成数据库"));
+        }
         out += section(QStringLiteral("发送前核对"));
-        out += QStringLiteral("<p>① 通道、ID 与帧格式</p><p>② 实际长度、DLC、BRS</p><p>③ DBC 工程量及 "
-                              "HEX</p><p>④ 显式许可并启动；结束全部停止</p>");
-        out += note(QStringLiteral("未知 CRC / E2E / 计数器不计算。回放没有发送路径，加载工程不恢复授权。"));
+        out += QStringLiteral("<p>① 通道、ID 与帧格式</p><p>② 实际长度、DLC、BRS</p><p>③ DBC 工程量及 HEX</p>"
+                              "<p>④ 实际来源、授权与本次明确确认；结束撤销许可</p>");
+        out += note(QStringLiteral("未知 CRC / E2E / 计数器不计算。加载工程不恢复授权。"));
         set(out);
         return;
     }
@@ -2384,8 +2400,8 @@ void MainWindow::refreshState() {
                                               : QStringLiteral("Session · 事件 #%1  |  %2"))
                             .arg(selected_)
                             .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
-    if (txFocus_)
-        updateInspector();
+    if (txFocus_ && !deviceFirst_)
+        updateInspector(); // Managed TX refreshes after actual workspace bindings are applied.
     if (triggerPanel_)
         triggerPanel_->setReplayMode(hub_->replayMode());
     if(deviceFirst_){
@@ -3378,7 +3394,10 @@ void MainWindow::goMarker(quint64 seq) {
         });
     };
     if (find()) {
-        chooseEvent(seq);
+        // The bookmark is an explicit locating command; keep the former
+        // display-filter restriction and navigate only a compatible Trace.
+        if (!navigateExactCan(seq, false))
+            chooseEvent(seq);
         return;
     }
     if (hub_->replayMode() && markerTimes_.contains(seq)) {
@@ -3387,7 +3406,8 @@ void MainWindow::goMarker(quint64 seq) {
             hub_->pauseReplay();
             QString error;
             if (seekReplayAt(ns, &error) && find()) {
-                chooseEvent(seq);
+                if (!navigateExactCan(seq, false))
+                    chooseEvent(seq);
                 return;
             }
         }
@@ -3398,7 +3418,11 @@ void MainWindow::goMarker(quint64 seq) {
     selectedUnavailable_ = true;
     terminalEvidenceSeq_ = nearbyAnchorSeq_ = 0;
     terminalEvidence_.clear();
+    trace_->syncSharedCursor(0);
     trace_->selectSeq(0);
+    if(deviceFirst_)for(const auto &v:workspaceViews_)if(v.trace && v.trace!=trace_){
+        v.trace->syncSharedCursor(0);v.trace->selectSeq(0);
+    }
     for (auto *panel : findChildren<TerminalPanel *>())
         panel->selectSeq(0);
     scope_->syncExternalEvent(0, -1);

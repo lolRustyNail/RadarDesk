@@ -2,6 +2,7 @@
 #include "app/workspace_regression.h"
 #include "app/mainwindow.h"
 #include "ui/device_workspace_widgets.h"
+#include "ui/free_workspace_canvas.h"
 #include "ui/trace_terminal.h"
 #include "ui/tx_panel.h"
 #include "drivers/can_device_panel.h"
@@ -11,6 +12,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDebug>
@@ -22,6 +24,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QLabel>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QTableView>
+#include <QTableWidget>
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
@@ -289,12 +296,183 @@ int runWorkspaceRegression(MainWindow &w,const QString &screens,int cycles) {
     const auto traceFile=temp.filePath("isolated-history.jsonl");
     EventHub fixture;
     bool recorded=fixture.startRecording(traceFile,&why);
-    if(recorded){RawEvent e;e.channel="CAN1";e.can.id=0x123;e.can.data=QByteArray::fromHex("01ab");e.data=e.can.data;
-        fixture.injectMock(e);settle(90);fixture.stopRecording();}
+    if(recorded){
+        for(int n=0;n<6;++n){
+            RawEvent e;e.channel="CAN0";e.can.id=n%2?0x124:0x123;e.can.data=QByteArray(n%2?"B\n":"A\n");
+            fixture.injectMock(e);
+        }
+        RawEvent e;e.channel="CAN1";e.can.id=0x123;e.can.data=QByteArray::fromHex("01ab");
+        fixture.injectMock(e);settle(90);fixture.stopRecording();
+    }
     const auto traceHash=hashFile(traceFile);
     check(recorded&&!traceHash.isEmpty()&&w.openReplayAt(traceFile,&why),"explicit isolated fixture opens in normal read-only workspace");
     check(!w.saveProject(traceFile,&why)&&hashFile(traceFile)==traceHash&&!w.hub()->txArmed(),
           "project save cannot overwrite linked raw evidence");
+    // Actual device-first table/terminal/statistics interaction with two
+    // independent Trace instances. No transport or hardware is opened.
+    bool ready=w.bindWorkspaceView("trace","replay:CAN0",&why)&&w.bindWorkspaceView("trace2","replay:CAN0",&why);
+    auto *a=w.trace(),*b=w.findChild<TracePanel*>("trace_trace2");
+    auto *at=a?a->findChild<QTableView*>("traceTable"):nullptr;
+    auto *bt=b?b->findChild<QTableView*>("traceTable"):nullptr;
+    auto *as=a?a->findChild<QLabel*>("traceStatus"):nullptr;
+    auto *bs=b?b->findChild<QLabel*>("traceStatus"):nullptr;
+    ready=ready&&at&&bt&&as&&bs;
+    if(check(ready,"two native Trace controls bind to the same historical channel")){
+        auto viewClick=[&](QTableView *table,int row,bool doubleClick=false){
+            if(!table||!table->model()||row<0||row>=table->model()->rowCount())return false;
+            const auto index=table->model()->index(row,0);
+            table->scrollTo(index);settle();
+            const auto rect=table->visualRect(index);
+            auto *target=table->viewport();
+            if(!table->isVisible()||!rect.isValid()||!target->rect().contains(rect.center()))return false;
+            const QPoint global=target->mapToGlobal(rect.center());
+            auto event=[&](QEvent::Type type,Qt::MouseButtons buttons){
+                QMouseEvent mouse(type,QPointF(target->mapFromGlobal(global)),
+                    QPointF(target->window()->mapFromGlobal(global)),QPointF(global),Qt::LeftButton,buttons,Qt::NoModifier);
+                QApplication::sendEvent(target,&mouse);
+            };
+            event(QEvent::MouseButtonPress,Qt::LeftButton);
+            event(QEvent::MouseButtonRelease,Qt::NoButton);
+            if(doubleClick){event(QEvent::MouseButtonDblClick,Qt::LeftButton);event(QEvent::MouseButtonRelease,Qt::NoButton);}
+            return true;
+        };
+        auto selected=[](QTableView *t){return t->currentIndex().data(Qt::UserRole+1).toULongLong();};
+        a->applyConfig(QJsonObject{{"aggregate",true},{"follow",true}});
+        b->applyConfig(QJsonObject{{"aggregate",true},{"follow",true}});
+        w.showWorkspaceView("trace2");settle();
+        const bool bClick=viewClick(bt,0);
+        const auto bLocal=selected(bt);
+        w.showWorkspaceView("trace");settle();
+        const auto cfgA=a->config(),cfgB=b->config();
+        const int other=at->model()->rowCount()>1&&at->model()->index(0,0).data(Qt::UserRole+1).toULongLong()==bLocal?1:0;
+        const bool aClick=viewClick(at,other);
+        const auto aLocal=selected(at);
+        check(bClick&&aClick&&bLocal&&aLocal&&aLocal!=bLocal&&w.selectedSeq()==aLocal&&selected(bt)==bLocal&&
+              a->config()==cfgA&&b->config()==cfgB&&cfgA["aggregate"].toBool()&&cfgB["aggregate"].toBool()&&
+              cfgA["follow"].toBool()&&cfgB["follow"].toBool()&&as->text().contains(QStringLiteral(" · 准确同帧"))&&
+              bs->text().contains(QStringLiteral(" · 准确同帧")),
+              "native ordinary click preserves both independent aggregate/follow/filter configs and local selections; shared exact marker");
+        w.showWorkspaceView("trace2");settle();
+        check(viewClick(bt,bt->currentIndex().row())&&selected(bt)==bLocal&&w.selectedSeq()==bLocal&&selected(at)==aLocal,
+              "re-click same locally selected row reclaims shared cursor after another Trace moved it");
+        a->showAggregate(false);
+        b->showAggregate(true);
+        a->focusIdFilter("CAN0",0x123,false);
+        b->focusIdFilter("CAN0",0x124,false);
+        b->setFrozen(true);
+        auto *bFreeze=b->findChild<QCheckBox*>("traceFreeze");
+        const auto bFiltered=b->config();
+        w.showWorkspaceView("trace2");settle();viewClick(bt,0);
+        const auto frozenLocal=selected(bt);
+        w.showWorkspaceView("trace");settle();
+        const bool clickHidden=viewClick(at,0);
+        check(clickHidden&&selected(at)&&selected(bt)==frozenLocal&&b->config()==bFiltered&&
+              bFreeze&&bFreeze->isChecked()&&bs->text().contains(QStringLiteral("无准确同帧")),
+              "hidden exact event cannot overwrite other Trace local selection or thaw/filter/switch it");
+        // The passive Log's explicit raw-fragment action must prefer B's
+        // existing 0x124 filter, without clearing/changing A's 0x123 filter.
+        bool logReady=w.bindWorkspaceView("logDock","replay:CAN0",&why);
+        auto *logPane=w.findChild<QWidget*>("workspacePane_logDock");
+        auto *log=logPane?logPane->findChild<TerminalPanel*>():nullptr;
+        auto *lines=log?log->findChild<QListWidget*>("terminalLines"):nullptr;
+        if(log&&lines&&logReady){
+            auto lc=log->config();lc["rx"]="0x124";lc["framing"]=1;lc["hex"]=false;log->applyConfig(lc);settle();
+            w.showWorkspaceView("logDock");settle();
+            if(lines->count()>0)lines->setCurrentRow(0);
+            const auto frozenA=a->config();const auto localA=selected(at);
+            const bool sent=log->requestRevealCurrent();
+            const bool exactLog=sent&&!b->config()["aggregate"].toBool()&&!b->config()["follow"].toBool()&&
+                  selected(bt)==w.selectedSeq()&&w.selectedSeq()!=0&&a->config()==frozenA&&selected(at)==localA;
+            if(!exactLog)qInfo()<<"log exact evidence"<<lines->count()<<sent<<"selected/global"<<selected(bt)<<w.selectedSeq()
+                              <<"B aggregate/follow"<<b->config()["aggregate"]<<b->config()["follow"]
+                              <<"A local stable/config"<<selected(at)<<localA<<(a->config()==frozenA)
+                              <<w.statusBar()->currentMessage();
+            check(exactLog,"explicit passive Log raw location chooses already matching B, only B switches to chronological exact row");
+        }else check(false,"native passive Log available for exact location");
+        // The saved physical alias CAN0 of A must not match a CAN0 hotspot
+        // when A currently explicitly displays historical CAN1.
+        check(w.bindWorkspaceView("trace",replacedCan+"/can0",&why)&&w.bindWorkspaceView("trace","replay:CAN1",&why)&&
+              binding(w,"trace")==replacedCan+"/can0"&&w.bindWorkspaceView("trace2","replay:CAN0",&why),
+              "mixed saved physical CAN0 and effective replay CAN1 fixture");
+        a->focusIdFilter("CAN1",0x123,false);b->focusIdFilter("CAN0",0x123,false);
+        b->showAggregate(true);b->setFrozen(true);
+        const auto untouchedA=a->config();
+        w.showStats();settle(300);
+        auto *hot=w.findChild<QTableWidget*>("channelStatsTalkers");
+        auto hotRow=[&](const QString&ch,quint32 id){
+            if(hot)for(int row=0;row<hot->rowCount();++row){
+                auto *i=hot->item(row,0);
+                if(i&&i->data(Qt::UserRole).toString()==ch&&i->data(Qt::UserRole+1).toUInt()==id)return row;
+            }
+            return -1;
+        };
+        check(hot&&viewClick(hot,hotRow("CAN0",0x124),true)&&a->config()==untouchedA&&
+              b->config()["id"].toString().toUInt(nullptr,0)==0x124&&b->config()["aggregate"].toBool()&&bFreeze&&bFreeze->isChecked()&&
+              w.statusBar()->currentMessage().contains(QStringLiteral("已按测量统计设置显示筛选")),
+              "real stats hotspot double-click routes only to effective replay CAN0, not saved physical CAN0/replay CAN1");
+        check(w.bindWorkspaceView("trace2",{},&why),"unbind matching replay CAN0 Trace");
+        w.showStats();settle(300);
+        const auto beforeNoTarget=a->config();
+        check(hot&&viewClick(hot,hotRow("CAN0",0x124),true)&&a->config()==beforeNoTarget&&
+              w.statusBar()->currentMessage().contains(QStringLiteral("没有匹配")),
+              "stats hotspot with no matching source neither changes CAN1 Trace nor claims success");
+        check(hashFile(traceFile)==traceHash&&!w.hub()->txArmed()&&!w.hub()->externalCanActive()&&!w.hub()->recording(),
+              "all multi-Trace navigation stays read-only with exact original file hash and no external CAN");
+        // When a screenshot directory is explicitly requested, capture the
+        // real combined v0.9.9 workbench (not a drawn/mock screenshot).
+        // Rebuild only the isolated fixture presentation, then return to the
+        // test's original dock mode. The recorded bytes are never modified.
+        if(!screens.isEmpty()){
+            const bool oldFree=w.workspaceFreeLayout();
+            QHash<QString,bool> oldVisibility;
+            for(const auto &v:w.workspaceRegistry().views())oldVisibility[v.id]=w.workspaceViewVisible(v.id,true);
+            const bool both=w.bindWorkspaceView("trace","replay:CAN0",&why)&&
+                            w.bindWorkspaceView("trace2","replay:CAN0",&why);
+            auto *explorer=w.findChild<QDockWidget*>("projectDock");
+            const bool wasExplorer=explorer&&!explorer->isHidden();
+            const auto oldA=w.workspaceRegistry().view("trace"),oldB=w.workspaceRegistry().view("trace2");
+            w.setWorkspaceFreeLayout(true);
+            for(const auto &v:w.workspaceRegistry().views())if(v.id!="trace"&&v.id!="trace2")w.hideWorkspaceView(v.id);
+            // Demonstrate the actual tree-owned workbench and a compact
+            // user-selectable column layout (not the standard defaults).
+            w.renameWorkspaceView("trace",QStringLiteral("CAN0 汇总"),&why);
+            w.renameWorkspaceView("trace2",QStringLiteral("CAN0 时序"),&why);
+            const auto display=[](bool aggregate){
+                QJsonArray columns;
+                const int indices[]={0,1,3,2,8,10,9,11,4,5,6,7,12,13,14,15,16,17,18,19,20,21};
+                const int widths[]={91,55,78,44,110,63,49,112,83,48,48,60,70,100,60,82,80,80,80,80,64,100};
+                for(int n=0;n<22;++n)
+                    columns.append(QJsonObject{{"index",indices[n]},{"width",widths[n]},
+                        {"hidden",n>=8||(!aggregate&&indices[n]==9)}});
+                return QJsonObject{{"aggregate",aggregate},{"follow",true},{"columns",columns}};
+            };
+            a->applyConfig(display(true));
+            b->applyConfig(display(false));
+            w.showWorkspaceView("trace2");w.showWorkspaceView("trace");
+            if(explorer)explorer->show();
+            // Settle visibility and viewport geometry before tiling; otherwise
+            // a previously hidden explorer/dock can leave a blank canvas strip.
+            settle(180);w.workspaceFreeCanvas()->arrangeTiled();settle(180);
+            const bool localClick=viewClick(bt,0);
+            const auto bBefore=selected(bt);
+            const bool linkedClick=viewClick(at,qMax(0,at->model()->rowCount()-1));
+            check(both&&localClick&&linkedClick&&selected(at)!=bBefore&&selected(bt)==bBefore&&
+                  as->text().contains(QStringLiteral(" · 准确同帧"))&&bs->text().contains(QStringLiteral(" · 准确同帧"))&&
+                  a->config()["aggregate"].toBool()&&!b->config()["aggregate"].toBool(),
+                  "visible aggregate and chronological Trace share exact cursor but keep different local rows");
+            shot("05-trace-sync-v099");
+            w.setWorkspaceFreeLayout(oldFree);
+            if(oldA)w.renameWorkspaceView("trace",oldA->title,&why);
+            if(oldB)w.renameWorkspaceView("trace2",oldB->title,&why);
+            if(explorer)explorer->setVisible(wasExplorer);
+            for(auto it=oldVisibility.cbegin();it!=oldVisibility.cend();++it){
+                if(it.value())w.showWorkspaceView(it.key());else w.hideWorkspaceView(it.key());
+            }
+            check(hashFile(traceFile)==traceHash&&!w.hub()->txArmed()&&!w.hub()->externalCanActive(),
+                  "screenshot route remains read-only and locked");
+        }
+
+    }
     w.hub()->leaveReplay();settle();
     check(idle(w)&&treeItem(tree,"record:linked")&&treeItem(tree,"record:linked")->text(0).contains(QStringLiteral("未打开")),
           "exited replay keeps only inactive linked reference, no stale active session");

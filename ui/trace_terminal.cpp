@@ -769,25 +769,35 @@ class TraceModel : public QAbstractTableModel {
         if (first >= 0)
             emit dataChanged(index(first, 21), index(last, 21));
     }
+    // append/analyze accepts only strictly increasing raw sequences.
+    // The shared cursor can be revalidated on every batch without scanning
+    // all retained events (or treating a newer aggregate representative as
+    // the original event).
+    int rawIndexFor(quint64 seq) const {
+        auto it = std::lower_bound(raw_.cbegin(), raw_.cend(), seq,
+                                   [](const Row &r, quint64 n) { return r.event.seq < n; });
+        return it != raw_.cend() && it->event.seq == seq ? int(it - raw_.cbegin()) : -1;
+    }
     bool rawEvent(quint64 seq, RawEvent *out, bool *changed = nullptr) const {
-        auto it = std::find_if(raw_.cbegin(), raw_.cend(), [&](const Row &r) { return r.event.seq == seq; });
-        if (it == raw_.cend())
+        const int row = rawIndexFor(seq);
+        if (row < 0)
             return false;
+        const auto &r = raw_.at(row);
         if (out)
-            *out = it->event;
+            *out = r.event;
         if (changed)
-            *changed = it->compared && (it->mask || it->lengthChanged);
+            *changed = r.compared && (r.mask || r.lengthChanged);
         return true;
     }
     bool containsRaw(quint64 seq) const {
-        return std::any_of(raw_.cbegin(), raw_.cend(), [&](const Row &r) { return r.event.seq == seq; });
+        return rawIndexFor(seq) >= 0;
     }
     int indexFor(quint64 seq) const {
-        const auto &rows = visibleRows();
-        for (int i = 0; i < rows.size(); ++i)
-            if (rows[i].event.seq == seq)
-                return i;
-        return -1;
+        const int raw = rawIndexFor(seq);
+        if (raw < 0 || !aggregate_)
+            return raw;
+        const int group = groupIndex_.value(key(raw_.at(raw).event), -1);
+        return group >= 0 && groups_.at(group).event.seq == seq ? group : -1;
     }
     const RawEvent &eventAt(int row) const {
         return visibleRows().at(row).event;
@@ -994,6 +1004,23 @@ class TraceProxy : public QSortFilterProxyModel {
 };
 
 namespace {
+// Keep Qt's own local selection and payload-difference colors distinct.
+// A shared event is marked only in the always-present PC time column and
+// only while that row still represents precisely the selected sequence.
+class SharedCursorDelegate final : public QStyledItemDelegate {
+  public:
+    SharedCursorDelegate(const quint64 &seq, QObject *parent) : QStyledItemDelegate(parent), seq_(seq) {}
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        QStyledItemDelegate::paint(p, option, index);
+        if (seq_ && index.data(TraceModel::SeqRole).toULongLong() == seq_) {
+            p->save();
+            p->fillRect(QRect(option.rect.x(), option.rect.y(), 3, option.rect.height()), theme::tokens().teal);
+            p->restore();
+        }
+    }
+  private:
+    const quint64 &seq_;
+};
 class PayloadChangeDelegate final : public QStyledItemDelegate {
   public:
     using QStyledItemDelegate::QStyledItemDelegate;
@@ -1245,6 +1272,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     table_->setLocale(wireLocale);
     table_->setObjectName("traceTable");
     table_->setModel(proxy_);
+    table_->setItemDelegateForColumn(0, new SharedCursorDelegate(sharedCursorSeq_, table_));
     table_->setItemDelegateForColumn(8, new PayloadChangeDelegate(table_));
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(table_, &QWidget::customContextMenuRequested, this, &TracePanel::contextMenu);
@@ -1368,7 +1396,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         refreshStatus();
     });
     connect(hub_, &EventHub::reset, this, [this] {
-        lastNotifiedSeq_ = 0;
+        lastNotifiedSeq_ = sharedCursorSeq_ = 0;
         ++sceneGeneration_;
         linkMessage_.clear();
         QSignalBlocker selection(table_->selectionModel());
@@ -1403,8 +1431,20 @@ void TracePanel::filtersChanged() {
 void TracePanel::refreshStatus() {
     const QString err = proxy_->error();
     statusTone(status_, !err.isEmpty());
+    QString cursor;
+    if (sharedCursorSeq_) {
+        const int row = model_->indexFor(sharedCursorSeq_);
+        const auto idx = row < 0 ? QModelIndex() : proxy_->mapFromSource(model_->index(row, 0));
+        // A local selection is not evidence of a match. In aggregate mode a
+        // later event can replace the marked representative even as the row
+        // stays selected. Always re-check the sequence.
+        const bool exact = idx.isValid() && idx.data(TraceModel::SeqRole).toULongLong() == sharedCursorSeq_;
+        cursor = (exact ? QStringLiteral("联动 #%1 · 准确同帧（时间列青线）")
+                        : QStringLiteral("联动 #%1 · 当前视图无准确同帧")).arg(sharedCursorSeq_);
+    }
     setElidingStatus(status_,
         (err.isEmpty() ? QString() : err + QStringLiteral(" · ")) +
+        (cursor.isEmpty() ? QString() : cursor + QStringLiteral(" | ")) +
         (linkMessage_.isEmpty() ? QString() : linkMessage_ + QStringLiteral(" | ")) +
         QStringLiteral("%1 | 显示 %2 行 · 原始 CAN 缓存 %3 / 10000 · 视图滚动裁剪 %4 帧（不等于采集丢包）%5")
             .arg(workspaceManaged_ ? (workspaceChannel_.isEmpty() ? QStringLiteral("未绑定 · 不接收")
@@ -1492,7 +1532,7 @@ void TracePanel::setWorkspaceBinding(const QString &channel, bool online, quint6
     }
     ++workspaceBindingRevision_;
     ++sceneGeneration_;
-    lastNotifiedSeq_ = 0;
+    lastNotifiedSeq_ = sharedCursorSeq_ = 0;
     enforceWorkspaceChannel();
     {
         QSignalBlocker b(table_->selectionModel());
@@ -1517,7 +1557,7 @@ void TracePanel::resetWorkspaceConfiguration() {
         table_->clearSelection();
         table_->setCurrentIndex({});
         model_->replace({});
-        lastNotifiedSeq_ = 0;
+        lastNotifiedSeq_ = sharedCursorSeq_ = 0;
         ++sceneGeneration_;
         linkMessage_.clear();
         refreshStatus();
@@ -1546,6 +1586,7 @@ void TracePanel::setFrozen(bool on) {
         model_->replace(workspaceSnapshot());
         followLatest();
     }
+    table_->viewport()->update();
     refreshStatus();
 }
 void TracePanel::setChangedOnly(bool on) {
@@ -1580,6 +1621,46 @@ void TracePanel::focusFilter(const QString &ch, quint32 frameId, bool extended, 
 }
 void TracePanel::selectSeq(quint64 seq) {
     revealEvent(seq, false);
+}
+void TracePanel::syncSharedCursor(quint64 seq) {
+    // A click on the same locally selected row must be able to bring the
+    // shared cursor back after another panel moved it.
+    if (lastNotifiedSeq_ != seq)
+        lastNotifiedSeq_ = 0;
+    sharedCursorSeq_ = seq;
+    linkMessage_.clear();
+    // Repaint just the current viewport. Never touch setCurrentIndex,
+    // scrollTo, filters, follow, source binding or the recording.
+    table_->viewport()->update();
+    refreshStatus();
+}
+bool TracePanel::matchesWorkspaceChannel(const QString &channel) const {
+    return workspaceManaged_ && !channel.isEmpty() && workspaceChannel_ == channel &&
+           workspaceReplay_ == hub_->replayMode();
+}
+bool TracePanel::focusIdFilter(const QString &channel, quint32 id, bool extended) {
+    if (id > (extended ? 0x1fffffffU : 0x7ffU) ||
+        (workspaceManaged_ && !matchesWorkspaceChannel(channel)))
+        return false;
+    if (channel_->findText(channel) < 0)
+        channel_->addItem(channel);
+    applyFilterConfig(QJsonObject{{"channel", channel}, {"direction", QStringLiteral("全部")},
+                                  {"id", formatId(id)}, {"hex", ""}, {"idMode", 0}, {"frameType", 0},
+                                  {"idFormat", extended ? 2 : 1}, {"changedOnly", false}});
+    return channel_->currentText() == channel && proxy_->error().isEmpty();
+}
+bool TracePanel::canRevealEvent(quint64 seq, bool adjustDisplayOnly) {
+    RawEvent event;
+    bool changed = false;
+    if (!seq || !model_->rawEvent(seq, &event, &changed) || event.serial || !acceptsWorkspaceEvent(event))
+        return false;
+    // Finish an already-requested delayed filter edit before checking
+    // eligibility. Never replace that filter as part of the preflight.
+    if (filterTimer_->isActive()) {
+        filterTimer_->stop();
+        filtersChanged();
+    }
+    return adjustDisplayOnly || proxy_->acceptsEvent(event, changed);
 }
 bool TracePanel::revealEvent(quint64 seq, bool adjustDisplayOnly) {
     // Raw lookup is independent of the latest aggregate row. Never substitute

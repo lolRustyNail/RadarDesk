@@ -137,6 +137,45 @@ int main(int argc, char **argv) {
           "serial event cannot masquerade as nearby CAN even with display adjustment");
     check(!trace.revealEvent(999, true) && !table->currentIndex().isValid(),
           "absent raw event never nearest-match");
+    // Shared cursors and explicit selection are different interactions.
+    // A latest-per-ID group can advance without changing its row index.
+    {
+        EventHub observations;
+        TracePanel independent(&observations);
+        auto *t = independent.findChild<QTableView *>("traceTable");
+        auto *status = independent.findChild<QLabel *>("traceStatus");
+        auto a = can(1, 1, "CAN0", "mock/CAN0", "A");
+        auto b = can(2, 2, "CAN0", "mock/CAN0", "B");
+        b.can.id = 0x101;
+        observations.eventBatch({a,b});
+        independent.showAggregate(true);
+        t->setCurrentIndex(t->model()->index(1,0));
+        const auto local = selected(t);
+        const auto config = independent.config();
+        independent.syncSharedCursor(1);
+        check(local==2 && selected(t)==local && independent.config()==config &&
+              status->text().contains(QStringLiteral("#1 · 准确同帧")),
+              "shared exact aggregate representative does not replace local selection/configuration");
+        auto advanced = a;advanced.seq=advanced.sourceSeq=3;advanced.monoNs=advanced.captureMonoNs=3000000;
+        observations.eventBatch({advanced});
+        check(selected(t)==local && independent.config()==config &&
+              status->text().contains(QStringLiteral("#1 · 当前视图无准确同帧")),
+              "newest same-ID group cannot masquerade as earlier shared sequence");
+        independent.showAggregate(false);
+        check(status->text().contains(QStringLiteral("#1 · 准确同帧")),
+              "switch to chronological restores the exact retained shared marker");
+        independent.focusIdFilter("CAN0",0x101,false);
+        check(status->text().contains(QStringLiteral("#1 · 当前视图无准确同帧")),
+              "filtered-out shared sequence is not silently replaced or revealed");
+        check(independent.canRevealEvent(1,true)&&!independent.canRevealEvent(1,false)&&
+              independent.config()["id"].toString().toUInt(nullptr,0)==0x101,
+              "navigation preflight distinguishes filter conflict without changing view");
+        check(independent.revealEvent(1,true)&&selected(t)==1,
+              "explicit raw reveal still adjusts display and selects the exact event");
+        observations.reset();
+        check(!status->text().contains(QStringLiteral("联动 #1")),
+              "new scene cannot reuse a stale shared sequence");
+    }
     quint64 selectedEvent = 0, reveal = 0, nearby = 0;
     TerminalLine selectedLine;
     QObject::connect(&log, &TerminalPanel::eventSelected, &log, [&](quint64 seq) { selectedEvent = seq; });

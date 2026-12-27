@@ -711,9 +711,16 @@ bool MainWindow::navigateExactCan(quint64 seq, bool adjust) {
     for (const auto &e : events)
         if (e.seq == seq && !e.serial) {
             if(deviceFirst_) {
-                for(const auto &profile:registry_.views()) {
-                    auto it=workspaceViews_.find(profile.id);
-                    if(it!=workspaceViews_.end()&&it->trace&&it->trace->revealEvent(seq,adjust)) {
+                // Prefer an exact retained event already accepted by a
+                // view's filters, then an explicitly permitted filter change.
+                // Preflight never clears the local selection in losing views.
+                for(int pass=0;pass<(adjust?2:1);++pass){
+                    for(const auto &profile:registry_.views()) {
+                        auto it=workspaceViews_.find(profile.id);
+                        if(it==workspaceViews_.end()||!it->trace||!it->trace->canRevealEvent(seq,pass!=0))
+                            continue;
+                        if(!it->trace->revealEvent(seq,pass!=0))
+                            continue;
                         showWorkspaceView(profile.id);
                         ensureWorkspaceView(ViewKind::Inspector);
                         chooseEvent(seq);return selected_==seq;
@@ -805,6 +812,6 @@ void MainWindow::showNearbyCanMenu(quint64 anchor) {
                 .arg(anchor),
             5000);
     } else
-        statusBar()->showMessage(QStringLiteral("邻近原始事件已滚动淘汰；请打开对应记录"), 4000);
+        statusBar()->showMessage(QStringLiteral("邻近原始事件未能定位；请检查 Trace 通道绑定和缓存，或打开对应记录"), 4000);
 }
 } // namespace rd
