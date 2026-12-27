@@ -13,7 +13,6 @@
 #include <QDockWidget>
 #include <QEventLoop>
 #include <QFile>
-#include <QTextStream>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QKeyEvent>
@@ -204,7 +203,25 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
         ++checks;all&=ok;report(QStringLiteral("%1 %2").arg(ok?"PASS":"FAIL",what));return ok;};
     const auto rectText=[](const QRect &r){return QStringLiteral("%1,%2 %3×%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height());};
     auto shot=[&](const QString &name){if(screens.isEmpty())return;settle(120);w.statusBar()->clearMessage();QApplication::processEvents();QDir().mkpath(screens);check(w.grab().save(QDir(screens).filePath(name+".png")),"capture "+name);};
-    settle(50);auto *canvas=w.workspaceFreeCanvas();auto *bar=w.findChild<QToolBar*>("mainToolbar");
+    // Assert the state before any periodic refresh. The first 50 ms timer
+    // previously raced this audit on Windows, leaving unsafe-looking enabled
+    // buttons for an empty project until the first tick.
+    auto *bar=w.findChild<QToolBar*>("mainToolbar");
+    bool coldLocked=true;
+    for(const auto &id:{"measurementToggle","recordingToggle","workspaceArmAction","stopAllTx"}){
+        auto *a=w.findChild<QAction*>(id);
+        auto *b=actionButton(w,bar,id);
+        const bool shouldEnable=QString::fromLatin1(id)=="stopAllTx";
+        const bool state=a&&b&&a->isEnabled()==shouldEnable&&b->isEnabled()==shouldEnable;
+        coldLocked&=state;
+        report(QStringLiteral("cold action %1 · expected enabled %2 · actual %3 · text %4")
+               .arg(QString::fromLatin1(id)).arg(shouldEnable).arg(a&&a->isEnabled())
+               .arg(b?b->text():QStringLiteral("missing")));
+    }
+    const auto *coldArm=actionButton(w,bar,"workspaceArmAction");
+    check(coldLocked&&coldArm&&coldArm->text()==QStringLiteral("CAN TX 锁定")&&idle(w),
+          "before any event-loop tick: empty source disables acquisition, record and CAN authorization; global stop remains enabled");
+    settle(50);auto *canvas=w.workspaceFreeCanvas();
     auto *layouts=w.findChild<QToolButton*>("workspaceLayoutMenu");
     if(!check(w.deviceWorkspaceMode()&&w.workspaceFreeLayout()&&canvas&&bar&&layouts&&idle(w)&&w.workspaceRegistry().devices().isEmpty()&&w.workspaceRegistry().views().isEmpty(),"fresh UI audit is empty, offline and free-layout enabled"))return 1;
     report(QStringLiteral("viewport %1×%2 · toolbar %3 · DPR %4 · font pt %5 · font %6")

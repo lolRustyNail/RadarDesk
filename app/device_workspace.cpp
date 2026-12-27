@@ -391,9 +391,13 @@ void MainWindow::buildDeviceMenusAndToolbar() {
             showWorkspaceDevice(d.id);
         }
     });
+    // Empty device-first workspace starts with no source. These actions must
+    // already be locked before the first event-loop/timer-driven state refresh.
+    startAction_->setEnabled(false);
     startAction_->setObjectName("measurementToggle");startAction_->setShortcut(QKeySequence("F5"));
     startAction_->setToolTip(QStringLiteral("F5：配置已添加设备的采集；采集中用于停止。不会自动连接"));
     recordAction_=bar->addAction(theme::icon("record",theme::Tone::Danger),QStringLiteral("记录"),this,&MainWindow::chooseRecord);
+    recordAction_->setEnabled(false);
     recordAction_->setObjectName("recordingToggle");
     replayAction_=bar->addAction(theme::icon("session"),QStringLiteral("回放"),this,&MainWindow::chooseReplay);
     replayAction_->setObjectName("workspaceReplayAction");
@@ -408,12 +412,13 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     session->insertAction(sessionDivider,mark);
     auto *spacer=new QWidget(bar);spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);bar->addWidget(spacer);
     bar->addAction(preferences);bar->addSeparator();
-    armAction_=bar->addAction(theme::icon("lock"),QStringLiteral("TX 锁定"),this,[this]{
+    armAction_=bar->addAction(theme::icon("lock"),QStringLiteral("CAN TX 锁定"),this,[this]{
         if(hub_->txArmed()){stopTx();return;}
         if(!hub_->replayMode()&&hub_->externalCanTxMode()&&canDevicePanel_){
             showCanDevice(); canDevicePanel_->requestPhysicalArm();
         }
     });
+    armAction_->setEnabled(false);
     armAction_->setObjectName("workspaceArmAction");
     armAction_->setToolTip(QStringLiteral("CAN 发送授权；UART 授权独立。停止 TX 会撤销两者。"));
     auto *stop=bar->addAction(theme::icon("stop",theme::Tone::Danger),QStringLiteral("停止 TX"),this,&MainWindow::stopTx);
