@@ -2573,16 +2573,28 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
 #endif
     triggerPanel_->resetScene();
     openingReplayPath_ = normalized;
+    // Associate attempts only with the same bounded preflight summary;
+    // this observation never replaces the full EventHub validation.
+    const SessionInfo quickBefore = SessionCatalog::inspect(normalized);
+    QString localProblem;
+    QString *problem = error ? error : &localProblem;
+    bool cancelled = false;
     auto archive = runReplayWork<EventHub::ReplayArchivePtr>(
         this, QStringLiteral("验证全部原始字节、校验和并建立有界索引…"),
         [&](QString *why, EventHub::ReplayCancel cancel, EventHub::ReplayProgress progress) {
             return EventHub::prepareReplay(normalized, why, std::move(cancel), std::move(progress));
-        }, error);
-    if (archive && requestedScene!=sceneGeneration_) {
+        }, problem, &cancelled);
+    const bool staleAttempt = requestedScene != sceneGeneration_;
+    if (archive && staleAttempt) {
         archive.reset();
-        if (error) *error=QStringLiteral("工作区已切换，未应用过期的回放读取。");
+        *problem = QStringLiteral("工作区已切换，未应用过期的回放读取。");
     }
-    if (!archive || !hub_->installPreparedReplay(archive, error)) {
+    // A gate or workspace scene may change during asynchronous preparation.
+    // Neither is evidence of a failed file; retain prior catalog evidence.
+    const bool blockedAtInstall = archive && (hub_->recording() || hub_->externalCanActive());
+    if (!archive || !hub_->installPreparedReplay(archive, problem)) {
+        if (!cancelled && !blockedAtInstall && !staleAttempt)
+            sessions_->markReplayFailed(normalized, *problem, &quickBefore);
         openingReplayPath_.clear();
         activateBookmarks();
         updateTree();
@@ -2597,7 +2609,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     recordScene_ = 0;
     recordStartSeq_ = recordEndSeq_ = 0;
     activateBookmarks();
-    sessions_->markValidated(normalized);
+    sessions_->markValidated(normalized, &quickBefore);
     showTrace();
     updateTree();
     updateReplayControls();

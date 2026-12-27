@@ -1285,6 +1285,7 @@ bool EventHub::recording() const {
     return m_recorder && m_recorder->active();
 }
 void EventHub::clearScene(bool resetHealth) {
+    m_replayCursorIndexConfirmed = false;
     m_pending.clear();
     m_history.clear();
     m_pendingBytes = 0;
@@ -1858,6 +1859,9 @@ void EventHub::commitPreparedSeek(const PreparedSeek &s) {
         m_history.enqueue(e);
     for (qsizetype i = 0; i < s.rows.size(); i += BatchLimit)
         emit eventBatch(s.rows.mid(i, BatchLimit));
+    // PreparedSeek.index is the validated exact prefix count at this time;
+    // only the bounded suffix above was actually delivered to each view.
+    m_replayCursorIndexConfirmed = true;
     emit replayPositionChanged(m_position, m_duration);
 }
 bool EventHub::installPreparedReplay(const ReplayArchivePtr &a, QString *error) {
@@ -2014,6 +2018,10 @@ void EventHub::replayTick() {
             ++m_health.accepted;
         }
     }
+    // Stopping because the next event is after the cursor (or EOF) proves
+    // the prefix index. Reaching the batch cap alone does not. Do not read
+    // another archive block just to decide the indicator.
+    m_replayCursorIndexConfirmed = done || m_replayIndex >= a->count;
     if (!batch.isEmpty())
         emit eventBatch(batch);
     emit replayPositionChanged(m_position, m_duration);
@@ -2034,6 +2042,9 @@ qint64 EventHub::replayStartNs() const {
 }
 qint64 EventHub::replayPositionNs() const {
     return m_position;
+}
+bool EventHub::replayCursorIndexConfirmed() const {
+    return m_replay && bool(m_replayArchive) && m_replayCursorIndexConfirmed;
 }
 void EventHub::setReplaySpeed(double v) {
     if (std::isfinite(v))

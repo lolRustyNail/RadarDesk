@@ -12,6 +12,7 @@
 #include "app/dbc_provenance_regression.h"
 #include "app/replay_transport_regression.h"
 #include "app/data_first_workspace_regression.h"
+#include "app/session_result_regression.h"
 #include "drivers/can_device_panel.h"
 #ifdef RADARDESK_HAVE_SERIALPORT
 #include "drivers/serial_panel.h"
@@ -154,6 +155,8 @@ int main(int argc, char **argv) {
     parser.addOption(replayTransportAudit);
     QCommandLineOption dataFirstWorkspaceAudit("data-first-workspace-audit", "Test actual four-reader first rows and layout/focus restoration; no hardware.");
     parser.addOption(dataFirstWorkspaceAudit);
+    QCommandLineOption sessionResultAudit("session-result-audit", "Test real session-center replay result, retry, cancellation and metadata guards; no hardware.");
+    parser.addOption(sessionResultAudit);
     parser.process(app);
     const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) || parser.isSet(dataFirstWorkspaceAudit);
@@ -162,7 +165,7 @@ int main(int argc, char **argv) {
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
                           parser.isSet(workspaceSmoke) || workspaceAudit || parser.isSet(freeWorkspaceRegression) ||
                           parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) ||
-                          parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit);
+                          parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit) || parser.isSet(sessionResultAudit);
     app.setProperty("radarTestMode", testMode);
     QSettings uiPreferences;
     const QString requested = parser.isSet(appearance) ? parser.value(appearance).trimmed().toLower()
@@ -202,7 +205,7 @@ int main(int argc, char **argv) {
         }
         acceptanceBase = automaticFolder->path();
     }
-    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke), testMode && !parser.isSet(workspaceSmoke) && !workspaceAudit && !parser.isSet(freeWorkspaceRegression) && !parser.isSet(uiAudit) && !parser.isSet(highlightAudit) && !parser.isSet(compactAudit) && !parser.isSet(txInspectorAudit));
+    rd::MainWindow w(nullptr, guided || parser.isSet(bookmarkSmoke), testMode && !parser.isSet(workspaceSmoke) && !workspaceAudit && !parser.isSet(freeWorkspaceRegression) && !parser.isSet(uiAudit) && !parser.isSet(highlightAudit) && !parser.isSet(compactAudit) && !parser.isSet(txInspectorAudit) && !parser.isSet(sessionResultAudit));
     if (parser.isSet(windowSize)) {
         const auto m = QRegularExpression("^(\\d+)x(\\d+)$", QRegularExpression::CaseInsensitiveOption)
                            .match(parser.value(windowSize));
@@ -215,6 +218,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(replaySourcesAudit))return rd::runReplaySourcesAudit(w,parser.value(captures));
     if(parser.isSet(replayTransportAudit))return rd::runReplayTransportRegression(w,parser.value(captures));
     if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
+    if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
     if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));

@@ -17,7 +17,10 @@ struct SessionInfo {
     qint64 bytes = 0;
     QDateTime createdUtc, modifiedUtc;
     std::optional<quint64> eventCount, recordDropped, ingressDropped, displayDropped, externalCanDropped;
+    // Remember the latest completed explicit replay attempt, not proof that
+    // the currently inspected file's entire body is unchanged.
     bool replayOpened = false;
+    QString replayFailure;
     bool recoveredPrefix = false;
     bool canAttemptReplay() const {
         return status == SessionStatus::FooterPresent || status == SessionStatus::Legacy;
@@ -39,7 +42,10 @@ class SessionCatalog {
         return m_directory;
     }
     bool addSessionPath(const QString &path, QString *error = nullptr);
-    bool markValidated(const QString &path);
+    // The caller must report only a real completed strict replay open.
+    // before is its bounded preflight observation, not a full-body proof.
+    bool markValidated(const QString &path, const SessionInfo *before = nullptr);
+    bool markReplayFailed(const QString &path, const QString &reason, const SessionInfo *before = nullptr);
     void refresh();
     QVector<SessionInfo> sessions() const {
         return m_rows;
@@ -56,14 +62,17 @@ class SessionCatalog {
                                      QString *error = nullptr);
 
   private:
-    struct Fingerprint {
+    struct AttemptEvidence {
         qint64 bytes = 0;
         QDateTime modified;
         QString checksum;
+        int schema = 0;
+        QString failure; // nonempty means a completed last attempt failed
     };
+    bool recordAttempt(const QString &path, const QString &failure, const SessionInfo *before);
     QString m_directory, m_scanNotice;
     QSet<QString> m_registered;
-    QHash<QString, Fingerprint> m_validated;
+    QHash<QString, AttemptEvidence> m_attempts;
     QVector<SessionInfo> m_rows;
     bool m_truncated = false;
 };

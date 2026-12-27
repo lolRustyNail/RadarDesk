@@ -16,6 +16,7 @@
 #include <QPainter>
 #include <QApplication>
 #include <QStyle>
+#include <QSizePolicy>
 #include <algorithm>
 #include <limits>
 
@@ -35,9 +36,9 @@ void ChannelStatsModel::clear() {
     sources_.clear();
     sourceIndex_.clear();
     samples_.clear();
-    latestNs_ = -1;
+    firstObservedNs_ = latestNs_ = latestIgnoredNs_ = -1;
     sampleLostNs_ = -1;
-    ignoredEvents_ = 0;
+    observedEvents_ = ignoredEvents_ = 0;
     lastSeenSeq_ = 0;
 }
 void ChannelStatsModel::ingest(const QVector<RawEvent> &events) {
@@ -48,6 +49,8 @@ void ChannelStatsModel::ingest(const QVector<RawEvent> &events) {
             continue;
         if (e.seq)
             lastSeenSeq_ = e.seq;
+        ++observedEvents_;
+        firstObservedNs_ = firstObservedNs_ < 0 ? e.monoNs : qMin(firstObservedNs_, e.monoNs);
         latestNs_ = qMax(latestNs_, e.monoNs);
         const QString stream = e.sourceKey.isEmpty() ? QStringLiteral("未知来源") : e.sourceKey;
         // The hub assigns distinct local/mock RX/TX stream keys. They are
@@ -65,6 +68,7 @@ void ChannelStatsModel::ingest(const QVector<RawEvent> &events) {
         if (it == sourceIndex_.cend()) {
             if (sources_.size() >= MaxSources) {
                 ++ignoredEvents_;
+                latestIgnoredNs_ = qMax(latestIgnoredNs_, e.monoNs);
                 continue;
             }
             idx = sources_.size();
@@ -131,7 +135,10 @@ ChannelStatsSnapshot ChannelStatsModel::snapshot(qint64 nowNs, int seconds) cons
     ChannelStatsSnapshot result;
     seconds = qBound(2, seconds, 10);
     result.windowSeconds = seconds;
+    result.firstObservedNs = firstObservedNs_;
     result.latestNs = latestNs_;
+    result.latestIgnoredNs = latestIgnoredNs_;
+    result.observedEvents = observedEvents_;
     result.ignoredEvents = ignoredEvents_;
     result.ignoredSources = ignoredEvents_ ? 1 : 0;
     nowNs = qMax<qint64>(0, nowNs);
@@ -139,6 +146,7 @@ ChannelStatsSnapshot ChannelStatsModel::snapshot(qint64 nowNs, int seconds) cons
     // current bin is partial. Boundary rounding is less than 100 ms.
     const qint64 last = nowNs / BinNs, start = qMax<qint64>(0, last - seconds * 10 + 1);
     const qint64 cutoff = start * BinNs;
+    result.windowStartNs = cutoff;
     result.idSampleLimited = sampleLostNs_ >= cutoff && sampleLostNs_ <= nowNs;
     QVector<QHash<quint64, ChannelTalker>> perSource(sources_.size());
     for (const auto &p : samples_) {
@@ -201,6 +209,35 @@ ChannelStatsSnapshot ChannelStatsModel::snapshot(qint64 nowNs, int seconds) cons
         return a.extended < b.extended;
     });
     return result;
+}
+ChannelStatsCoverage assessChannelStatsCoverage(const ChannelStatsSnapshot &snap, bool replay,
+                                                bool archiveAvailable, quint64 deliveredPrefix,
+                                                bool cursorConfirmed) {
+    ChannelStatsCoverage coverage;
+    coverage.observed = snap.observedEvents;
+    coverage.counted = snap.observedEvents >= snap.ignoredEvents ? snap.observedEvents - snap.ignoredEvents : 0;
+    coverage.replay = replay;
+    coverage.archiveAvailable = replay && archiveAvailable;
+    coverage.cursorConfirmed = coverage.archiveAvailable && cursorConfirmed;
+    coverage.deliveredPrefix = coverage.archiveAvailable ? deliveredPrefix : 0;
+    coverage.prefixConsistent = coverage.archiveAvailable && coverage.observed <= deliveredPrefix &&
+                                 snap.ignoredEvents <= snap.observedEvents;
+    if (coverage.prefixConsistent)
+        coverage.unobservedPrefix = deliveredPrefix - coverage.observed;
+    // Strict archives are nondecreasing in time. A prefix omitted before a
+    // *strictly earlier* first observation cannot affect the current bins.
+    // An equal-time boundary may have excluded records at the same timestamp.
+    // If the first observation is later, the omitted time range is unknown
+    // without another read; report uncertainty, never invent a missing count.
+    coverage.windowLeftUncertain = coverage.unobservedPrefix &&
+        (snap.firstObservedNs < 0 || snap.firstObservedNs >= snap.windowStartNs);
+    coverage.sourceWindowLimited = snap.ignoredEvents &&
+        (snap.latestIgnoredNs < 0 || snap.latestIgnoredNs >= snap.windowStartNs);
+    coverage.cumulativePrefixCovered = coverage.prefixConsistent && coverage.cursorConfirmed &&
+        !coverage.unobservedPrefix && !snap.ignoredEvents;
+    coverage.recordedWindowCovered = coverage.prefixConsistent && coverage.cursorConfirmed &&
+        !coverage.windowLeftUncertain && !coverage.sourceWindowLimited;
+    return coverage;
 }
 namespace {
 QTableWidget *table(QWidget *parent, const QStringList &headers) {
@@ -304,6 +341,7 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
         window_->addItem(QStringLiteral("%1 s").arg(n), n);
     window_->setCurrentIndex(1);
     auto *clearButton = new QPushButton(QStringLiteral("清空统计"));
+    clearButton->setObjectName(QStringLiteral("channelStatsClear"));
     clearButton->setToolTip(QStringLiteral("仅清空本地统计，不修改原始历史、录制或 TX"));
     header->addWidget(mode_, 1);
     header->addWidget(new QLabel(QStringLiteral("滚动窗")));
@@ -312,14 +350,16 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
     layout->addLayout(header);
     limits_ = new QLabel(QStringLiteral(
         "主机单调到达时间 · 100 ms 分桶 · 全窗固定秒数；数据载荷速率 ≠ 实际总线负载（无 CAN 物理时序）。"));
+    limits_->setObjectName(QStringLiteral("channelStatsCoverage"));
     limits_->setWordWrap(true);
+    limits_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     theme::setRole(limits_, "muted");
     layout->addWidget(limits_);
     auto *summary = new QHBoxLayout;
     summary->setSpacing(0);
-    eventsMetric_ = makeMetricCard(summary, QStringLiteral("窗内事件 / s"),
+    eventsMetric_ = makeMetricCard(summary, QStringLiteral("观测窗事件 / s"),
                                    QStringLiteral("CAN RX/TX 帧 + UART 接收块，非线速"));
-    payloadMetric_ = makeMetricCard(summary, QStringLiteral("窗内载荷 B / s"),
+    payloadMetric_ = makeMetricCard(summary, QStringLiteral("观测窗载荷 B / s"),
                                     QStringLiteral("实际观测 CAN/UART 数据字节；不含总线开销"));
     sourcesMetric_ = makeMetricCard(summary, QStringLiteral("观测来源"),
                                     QStringLiteral("自本面板清空后实际观测到的独立逻辑来源"));
@@ -339,6 +379,10 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
                           QStringLiteral("BRS"), QStringLiteral("STD/EXT"), QStringLiteral("ID数"),
                           QStringLiteral("Seq缺口/乱序")});
     stats_->setObjectName("channelStatsTable");
+    for (int c : {1, 2})
+        stats_->horizontalHeaderItem(c)->setToolTip(QStringLiteral("自最近清空/回放定位重建后，本面板纳入的观测计数；非整档或物理累计。"));
+    for (int c : {3, 4, 5, 6, 7, 8, 9, 10, 11})
+        stats_->horizontalHeaderItem(c)->setToolTip(QStringLiteral("仅当前已观测的100ms分桶；覆盖提示见上方，速率分母为固定选定秒数。"));
     stats_->setMinimumHeight(84);
     stats_->setMaximumHeight(215);
     const int widths[] = {156, 65, 65, 57, 57, 76, 82, 70, 94, 60, 89, 65, 105};
@@ -349,7 +393,7 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
     auto *hotTitle = new QLabel(QStringLiteral("热点 CAN ID"), this);
     theme::setRole(hotTitle, "section");
     detail->addWidget(hotTitle);
-    auto *hotHint = new QLabel(QStringLiteral("双击定位 · 事件占比 ≠ 总线负载"), this);
+    auto *hotHint = new QLabel(QStringLiteral("双击定位 · 观测占比 ≠ 总线负载"), this);
     theme::setRole(hotHint, "muted");
     detail->addWidget(hotHint);
     source_ = new QComboBox;
@@ -359,7 +403,7 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
     detail->addWidget(source_);
     layout->addLayout(detail);
     talkers_ = table(this, {QStringLiteral("通道 / 来源"), QStringLiteral("CAN ID"), QStringLiteral("格式"),
-                            QStringLiteral("事件占比"), QStringLiteral("RX"), QStringLiteral("TX"),
+                            QStringLiteral("观测占比"), QStringLiteral("RX"), QStringLiteral("TX"),
                             QStringLiteral("事件/s"), QStringLiteral("载荷 B/s")});
     talkers_->setObjectName("channelStatsTalkers");
     talkers_->setMinimumHeight(90);
@@ -420,7 +464,55 @@ void ChannelStatsPanel::refresh() {
     if (replay)
         now = hub_->replayStartNs() + hub_->replayPositionNs();
     const auto snap = model_.snapshot(now, window_->currentData().toInt());
-    mode_->setText(replay ? QStringLiteral("REPLAY · 当前回放位置窗口") : hub_&&hub_->externalCanActive()?QStringLiteral("ZLG · 主机观测；物理负载未知"):QStringLiteral("测量统计 · Mock CAN / UART 分源"));
+    const auto coverage = assessChannelStatsCoverage(snap, replay, hub_ && bool(hub_->replayArchive()),
+        hub_ && replay ? hub_->totalCount() : 0, hub_ && hub_->replayCursorIndexConfirmed());
+    mode_->setText(replay ? QStringLiteral("REPLAY · 回放观测窗口") : hub_&&hub_->externalCanActive()?QStringLiteral("ZLG · 主机观测；物理负载未知"):QStringLiteral("测量统计 · CAN / UART 分源"));
+    QString scopeText, scopeDetail = QStringLiteral("统计仅含本面板自最近清空/定位重建后收到的事件，"
+        "不是整份记录或物理总线计数。按主机时间100ms分桶，速率分母为固定2/5/10秒；载荷速率不等于物理总线负载。"
+        "完整档案来源清单独立于本面板已观测来源，缺少统计行不代表档案中没有该来源。\n");
+    bool coverageWarning = false;
+    if (!replay) {
+        scopeText = QStringLiteral("统计仅本面板观测 · 载荷速率 ≠ 总线负载");
+        if (health_.displayDropped) {
+            scopeText += QStringLiteral(" · 有显示丢弃（系统累计）");
+            coverageWarning = true;
+        }
+        scopeDetail += QStringLiteral("已分发观测 %1 条，纳入 %2 条。系统累计丢弃不可直接归因当前窗口；显示丢弃可能影响本面板观测，不等于录制丢失。")
+            .arg(coverage.observed).arg(coverage.counted);
+    } else if (!coverage.archiveAvailable) {
+        scopeText = QStringLiteral("回放源不可用 · 统计覆盖未知 · 禁止发送");
+        scopeDetail += QStringLiteral("当前没有可验证的回放档案，不以空统计证明无事件。");
+        coverageWarning = true;
+    } else {
+        scopeText = QStringLiteral("观测 %1 / 前缀 %2 条 · ").arg(coverage.observed).arg(coverage.deliveredPrefix);
+        QStringList parts;
+        if (!coverage.prefixConsistent) parts << QStringLiteral("前缀计数未确认");
+        else if (coverage.unobservedPrefix) parts << QStringLiteral("累计非全档");
+        else if (snap.ignoredEvents) parts << QStringLiteral("累计来源受限");
+        if (!coverage.cursorConfirmed) parts << QStringLiteral("游标分发待确认");
+        if (coverage.windowLeftUncertain || !coverage.prefixConsistent) parts << QStringLiteral("窗覆盖未知");
+        if (coverage.sourceWindowLimited) parts << QStringLiteral("窗来源受限");
+        if (coverage.recordedWindowCovered) parts << QStringLiteral("档案窗无已知截断");
+        if (parts.isEmpty()) parts << QStringLiteral("仅已观测事件");
+        scopeText += parts.join(QStringLiteral(" · "));
+        coverageWarning = !coverage.cumulativePrefixCovered || !coverage.recordedWindowCovered;
+        scopeDetail += QStringLiteral("档案已分发前缀 %1 条；本面板收到 %2 条，纳入 %3 条。前缀按严格档案事件条数计，不是事件序号，也不是整档总量。\n")
+            .arg(coverage.deliveredPrefix).arg(coverage.observed).arg(coverage.counted);
+        if (coverage.prefixConsistent)
+            scopeDetail += QStringLiteral("此前未纳入本轮观测的前缀 %1 条（可能因打开/定位时的有界历史或手动清空）；来源上限另排除 %2 条。\n")
+                .arg(coverage.unobservedPrefix).arg(snap.ignoredEvents);
+        if (!coverage.cursorConfirmed)
+            scopeDetail += QStringLiteral("当前游标的档案前缀索引尚未确认到齐（例如达到本次回放分发批次上限）；不把推进游标等同于已送达全部事件。\n");
+        scopeDetail += QStringLiteral("最早已观测时间 %1；窗左边界 %2 ns。只有严格早于窗左界的已观测起点，才能排除未观测前缀与窗口交叠；相等时间不作完整保证。")
+            .arg(snap.firstObservedNs < 0 ? QStringLiteral("未知") : QString::number(snap.firstObservedNs) + QStringLiteral(" ns"))
+            .arg(snap.windowStartNs);
+        if (coverage.recordedWindowCovered)
+            scopeDetail += QStringLiteral(" 当前档案窗无已知前缀截断或来源遗漏；不代表原记录或物理总线无丢失。");
+    }
+    if (limits_->text() != scopeText) { limits_->setText(scopeText); limits_->setAccessibleName(scopeText); }
+    if (limits_->toolTip() != scopeDetail) limits_->setToolTip(scopeDetail);
+    const auto scopeTone = coverageWarning ? QStringLiteral("warning") : QString();
+    if (limits_->property("rdState").toString() != scopeTone) theme::setState(limits_, scopeTone);
     quint64 totalEvents = 0, totalPayload = 0;
     for (const auto &r : snap.rows) {
         totalEvents += r.window.rx + r.window.tx;
@@ -518,7 +610,8 @@ void ChannelStatsPanel::refresh() {
             cell(talkers_, row, c, values[c]);
         talkers_->item(row, 3)->setData(Qt::UserRole, proportion);
         talkers_->item(row, 3)->setToolTip(
-            QStringLiteral("该 ID 的观察事件 / 当前所选 CAN 通道窗口事件；不是总线占用时间。"));
+            QStringLiteral("该 ID 的观测事件 / 本面板观测的当前所选 CAN 通道窗口事件。"
+                           "窗覆盖不完整时不代表整档占比；ID样本限额下的≥仅相对于本面板观测分母。非总线占用时间。"));
         auto *item = talkers_->item(row, 0);
         item->setData(Qt::UserRole, t.channel);
         item->setData(Qt::UserRole + 1, t.id);
@@ -526,10 +619,17 @@ void ChannelStatsPanel::refresh() {
         ++row;
     }
     talkers_->setRowCount(row);
-    theme::setState(healthLabel_, health_.ingressDropped || health_.recordDropped ? "warning" : "");
+    const auto healthTone = health_.ingressDropped || health_.recordDropped || health_.displayDropped
+        ? QStringLiteral("warning") : QString();
+    if (healthLabel_->property("rdState").toString() != healthTone) theme::setState(healthLabel_, healthTone);
+    const QString lossScope = replay
+        ? (hub_ && hub_->replayConfig().value("recovery").isObject()
+               ? QStringLiteral("恢复前缀：原始丢失未知；以下为派生记录计数")
+               : QStringLiteral("原档声明丢弃（非当前回放统计丢弃）"))
+        : QStringLiteral("系统级累计（非当前统计窗）");
     healthLabel_->setText(
-        QStringLiteral("系统级计数（非统计窗）：入口丢弃 %1 · 显示丢弃 %2 · 历史淘汰 %3 · 记录丢弃 %4。Seq "
-                       "缺口仅表示本面板观测差异，不代表物理总线错误。%5%6")
+        lossScope + QStringLiteral("：入口丢弃 %1 · 显示丢弃 %2 · 当前历史淘汰 %3 · 记录丢弃 %4。Seq "
+                                   "缺口仅表示本面板观测差异，不代表物理总线错误。%5%6")
             .arg(health_.ingressDropped)
             .arg(health_.displayDropped)
             .arg(health_.historyEvicted)

@@ -1,3 +1,9 @@
+# RadarDesk 0.10.2-preview · Honest session and statistics evidence
+
+- The session catalog remembers the latest completed **strict replay-open attempt**, distinguishes a prior success/quick-summary match from a new full-file verification, and records an actual failed attempt as retryable instead of keeping a misleading success badge. Cancellation, stale workspace reads and hardware/recording gates do not create file failures.
+- Statistics distinguish the validated replay prefix from events actually observed by the analysis window, including bounded retained suffixes and unconfirmed cursor catch-up. Hotspot rankings describe observed events, not necessarily the whole archive.
+- [Session evidence](docs/SESSION_EVIDENCE.md) · [Statistics observation coverage](docs/STATS_OBSERVATION_COVERAGE.md). All prior data-first controls, archive sources and DBC reference checks remain available.
+
 # RadarDesk 0.10.1-preview · Data-first diagnostic readers and offline replay
 
 The four common independent readers put data first and move low-frequency commands into native tools. Use **View → Free canvas grid Tile (Ctrl+Shift+G)** or the bottom layout menu: a wide workspace gives Trace the full top row and three terminals below; a narrow workspace uses two rows with vertical scrolling when needed. Existing Focus, filters, source bindings, independent selections, raw evidence, and TX locks are retained. No saved project is tiled automatically. The replay strip adapts to its allocated width, and Signal Scope distinguishes the latest displayed RX observation from the selected historical event.

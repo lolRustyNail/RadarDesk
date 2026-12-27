@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.1 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.2 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -84,6 +84,7 @@ target_sources(RadarDesk PRIVATE app/dbc_provenance_regression.cpp app/dbc_prove
                                app/replay_source_audit.cpp app/replay_transport_regression.cpp app/replay_transport_regression.h)
 target_sources(RadarDesk PRIVATE app/terminal_density_audit.cpp app/terminal_density_audit.h app/terminal_view_test_helpers.h)
 target_sources(RadarDesk PRIVATE app/data_first_workspace_regression.cpp app/data_first_workspace_regression.h)
+target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_result_regression.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
 
@@ -160,6 +161,18 @@ if(BUILD_TESTING)
     set_tests_properties(trace_compact_view_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 40)
     set_tests_properties(trace_compact_view_hidpi_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 40)
 
+    add_test(NAME session_catalog_hidpi_tests COMMAND session_catalog_tests)
+    set_tests_properties(session_catalog_hidpi_tests PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
+
+    add_executable(stats_coverage_tests tests/stats_coverage_test.cpp)
+    target_link_libraries(stats_coverage_tests PRIVATE radardesk_ui)
+    add_test(NAME stats_coverage_tests COMMAND stats_coverage_tests)
+    add_test(NAME stats_coverage_hidpi_tests COMMAND stats_coverage_tests)
+    set_tests_properties(stats_coverage_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    set_tests_properties(stats_coverage_hidpi_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 60)
+
     # Re-run the exact acceptance panel workflow at a fractional device scale.
     # Keep the default test at the host's normal DPI too.
     add_test(NAME demo_story_panel_hidpi_tests COMMAND demo_story_panel_tests)
@@ -190,6 +203,8 @@ if(BUILD_TESTING)
     set_tests_properties(replay_transport_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
     add_test(NAME replay_transport_minimum_hidpi COMMAND RadarDesk --replay-transport-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(replay_transport_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_COMPACT_REPLAY=1" TIMEOUT 60)
+    add_test(NAME session_result_gui COMMAND RadarDesk --session-result-audit --window-size 1366x768 --theme light)
+    set_tests_properties(session_result_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
     add_test(NAME ui_audit_gui COMMAND RadarDesk --ui-audit --window-size 1366x768 --theme light)
     set_tests_properties(ui_audit_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_gui.log" TIMEOUT 180)
     add_test(NAME ui_audit_narrow COMMAND RadarDesk --ui-audit --window-size 960x640 --theme light)

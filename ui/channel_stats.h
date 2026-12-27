@@ -33,10 +33,25 @@ struct ChannelStatsSnapshot {
     QVector<ChannelStatsRow> rows;
     QVector<ChannelTalker> talkers;
     quint64 ignoredSources = 0, ignoredEvents = 0;
+    // Deduplicated valid events delivered to this model since its last reset,
+    // including events excluded solely by the bounded source table.
+    quint64 observedEvents = 0;
     bool idSampleLimited = false;
     double windowSeconds = 5;
-    qint64 latestNs = -1;
+    qint64 firstObservedNs = -1, latestNs = -1, latestIgnoredNs = -1, windowStartNs = 0;
 };
+
+// Observation coverage is about the recorded prefix and the existing model,
+// not physical loss, arbitrary global seq values, or raw history evictions.
+struct ChannelStatsCoverage {
+    quint64 observed = 0, counted = 0, deliveredPrefix = 0, unobservedPrefix = 0;
+    bool replay = false, archiveAvailable = false, cursorConfirmed = false, prefixConsistent = false;
+    bool windowLeftUncertain = false, sourceWindowLimited = false;
+    bool cumulativePrefixCovered = false, recordedWindowCovered = false;
+};
+ChannelStatsCoverage assessChannelStatsCoverage(const ChannelStatsSnapshot &, bool replay,
+                                                bool archiveAvailable, quint64 deliveredPrefix,
+                                                bool cursorConfirmed);
 
 // Counts in fixed 100-ms host monotonic bins; total counts are exact for all
 // accepted eventBatch events from retained sources. ID detail uses a separate
@@ -85,8 +100,8 @@ class ChannelStatsModel {
     QVector<Source> sources_;
     QHash<QString, int> sourceIndex_;
     std::deque<IdSample> samples_;
-    qint64 latestNs_ = -1, sampleLostNs_ = -1;
-    quint64 ignoredEvents_ = 0, lastSeenSeq_ = 0;
+    qint64 firstObservedNs_ = -1, latestNs_ = -1, latestIgnoredNs_ = -1, sampleLostNs_ = -1;
+    quint64 observedEvents_ = 0, ignoredEvents_ = 0, lastSeenSeq_ = 0;
 };
 
 class ChannelStatsPanel final : public QWidget {

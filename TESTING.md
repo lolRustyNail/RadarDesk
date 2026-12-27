@@ -1,3 +1,7 @@
+# Software verification — RadarDesk v0.10.2-preview
+
+The integrated v0.10.2-preview release candidate uses exact v0.10.1 release-candidate `5f672afe7829a18d617442cd4a50af4f5ba348ad` (tree `bbabbc32566f2702ff9901f883c20a21a8019f6d`), including the native replay transport badge measurement and two-direction non-overlap regression. The earlier independent session catalog and statistics coverage changes were validated separately, then recovered by verified patches and integrated. The preview suffix is retained across published product versions. Final combined verification results will be recorded only after actual runs of this source; hosted Windows/Linux CI still gates promotion. Prior-version evidence below refers to its own source tree, not to v0.10.2; in particular the two 120-second stress workloads under v0.10.1 are historical v0.10.1 measurements.
+
 # Software verification — RadarDesk v0.10.1-preview
 
 ## Integrated data-first readers, responsive replay and exact observations

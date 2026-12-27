@@ -172,6 +172,10 @@ class EventHub : public QObject {
     qint64 replayDurationNs() const;
     qint64 replayStartNs() const;
     qint64 replayPositionNs() const;
+    // Whether totalCount() is the verified record-count prefix at the current
+    // replay time. A bounded seek still publishes only its retained suffix;
+    // this flag never claims that all of that prefix reached an analysis view.
+    bool replayCursorIndexConfirmed() const;
     void setReplaySpeed(double);
     double replaySpeed() const;
     bool exportCsv(const QString &path, QString *error = nullptr) const;
@@ -234,6 +238,7 @@ class EventHub : public QObject {
     quint64 m_replayIndex = 0;
     bool m_mockAllowed = true; // legacy isolated tests; MainWindow explicitly selects mode
     bool m_replay = false, m_armed = false, m_playing = false;
+    bool m_replayCursorIndexConfirmed = false;
     double m_speed = 1.0;
     qint64 m_position = 0, m_duration = 0;
 };

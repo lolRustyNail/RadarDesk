@@ -13,6 +13,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLabel>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -88,6 +90,161 @@ const rd::SessionInfo *find(const QVector<rd::SessionInfo> &rows, const QString 
         if (QFileInfo(r.path).fileName() == name)
             return &r;
     return nullptr;
+}
+// Editing only this generated fixture body preserves the bounded quick
+// summary but invalidates the real schema-2 content checksum.
+bool replaceFixturePayload(const QString &path, const QByteArray &from, const QByteArray &to, bool keepTime) {
+    if (from.size() != to.size())
+        return false;
+    const QDateTime modified = QFileInfo(path).lastModified();
+    QFile f(path);
+    if (!f.open(QIODevice::ReadWrite))
+        return false;
+    const auto bytes = f.readAll();
+    const auto offset = bytes.indexOf(from);
+    if (offset < 0 || !f.seek(offset) || f.write(to) != to.size() || !f.flush())
+        return false;
+    const auto expected = keepTime ? modified : modified.addSecs(3);
+    if (!f.setFileTime(expected, QFileDevice::FileModificationTime))
+        return false;
+    f.close();
+    return QFileInfo(path).lastModified() == expected;
+}
+bool nativeClick(QWidget *w) {
+    if (!w || !w->isVisible() || !w->isEnabled())
+        return false;
+    const QPointF local(w->rect().center()), global(w->mapToGlobal(local));
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(w, &press);
+    QApplication::sendEvent(w, &release);
+    QApplication::processEvents();
+    return true;
+}
+bool equalsQuickSummary(const rd::SessionInfo &a, const rd::SessionInfo &b) {
+    return a.path == b.path && a.schema == b.schema && a.bytes == b.bytes &&
+           a.modifiedUtc == b.modifiedUtc && a.checksum == b.checksum && b.canAttemptReplay();
+}
+void testLastReplayEvidence() {
+    using namespace rd;
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    const auto mutablePath = tmp.filePath("mutable-valid.jsonl");
+    const auto original = complete();
+    CHECK(addFile(mutablePath, original));
+    SessionCatalog catalog;
+    QString why;
+    CHECK(catalog.setDirectory(tmp.path(), &why));
+    const auto before = SessionCatalog::inspect(mutablePath);
+    EventHub strict;
+    CHECK(strict.loadReplay(mutablePath, &why) && strict.replayMode() && !strict.txArmed());
+    CHECK(catalog.markValidated(mutablePath, &before));
+    auto evidence = catalog.sessions();
+    CHECK(evidence.size() == 1);
+    if (evidence.size() != 1)
+        return;
+    CHECK(evidence.first().replayOpened && evidence.first().replayFailure.isEmpty());
+    CHECK(sessionStatusText(evidence.first()).contains(QStringLiteral("曾成功回放")));
+    strict.leaveReplay();
+    CHECK(replaceFixturePayload(mutablePath, "AQI=", "AQM=", true));
+    const auto collision = SessionCatalog::inspect(mutablePath);
+    CHECK(equalsQuickSummary(before, collision)); // actual same quick identity
+    catalog.refresh();
+    // The quick scan has deliberately *not* inspected the whole body.
+    CHECK(catalog.sessions().first().replayOpened);
+    EventHub retry;
+    CHECK(!retry.loadReplay(mutablePath, &why) && why.contains("checksum", Qt::CaseInsensitive));
+    CHECK(!retry.replayMode() && !retry.txArmed());
+    CHECK(catalog.markReplayFailed(mutablePath, why, &collision));
+    evidence = catalog.sessions();
+    CHECK(!evidence.first().replayOpened && !evidence.first().replayFailure.isEmpty() &&
+          evidence.first().canAttemptReplay()); // failure isn't an automatic invalidation of retry
+    CHECK(sessionStatusText(evidence.first()).contains(QStringLiteral("可重试")) &&
+          !sessionStatusText(evidence.first()).contains(QStringLiteral("成功")));
+    CHECK(catalog.search("checksum").size() == 1);
+    catalog.refresh();
+    CHECK(catalog.sessions().first().replayFailure.contains("checksum", Qt::CaseInsensitive));
+    // A cancelled preparation isn't reported as a completed attempt.
+    const auto cancelled = EventHub::prepareReplay(mutablePath, &why, [] { return true; });
+    CHECK(!cancelled && catalog.sessions().first().replayFailure.contains("checksum", Qt::CaseInsensitive));
+    CHECK(replaceFixturePayload(mutablePath, "AQM=", "AQI=", false));
+    const auto repaired = SessionCatalog::inspect(mutablePath);
+    catalog.refresh();
+    CHECK(!catalog.sessions().first().replayOpened && catalog.sessions().first().replayFailure.isEmpty());
+    // An attempt result doesn't attach to a newer/different quick summary.
+    CHECK(!catalog.markValidated(mutablePath, &collision));
+    CHECK(!catalog.sessions().first().replayOpened);
+    CHECK(retry.loadReplay(mutablePath, &why) && catalog.markValidated(mutablePath, &repaired));
+    CHECK(catalog.sessions().first().replayOpened && catalog.sessions().first().replayFailure.isEmpty());
+    retry.leaveReplay();
+
+    // Native SessionManager row/button/filter workflow backed by the real
+    // strict loader. No direct fabricated "success" at the UI boundary.
+    SessionManager widget;
+    widget.resize(1100, 650);
+    widget.show();
+    if (qEnvironmentVariableIsSet("RADARDESK_EXPECT_HIDPI"))
+        CHECK(widget.devicePixelRatioF() > 1.1);
+    CHECK(widget.setDirectory(tmp.path()));
+    auto *search = widget.findChild<QLineEdit *>("sessionSearch");
+    auto *table = widget.findChild<QTableView *>("sessionTable");
+    auto *open = widget.findChild<QPushButton *>("sessionOpen");
+    auto *status = widget.findChild<QComboBox *>("sessionStatusFilter");
+    auto *detail = widget.findChild<QLabel *>("sessionDetail");
+    CHECK(search && table && open && status && detail);
+    if (!search || !table || !open || !status || !detail)
+        return;
+    EventHub realLoader;
+    int attempts = 0, successes = 0;
+    QObject::connect(&widget, &SessionManager::openRequested, [&](const QString &path) {
+        ++attempts;
+        const auto summary = SessionCatalog::inspect(path);
+        QString error;
+        if (realLoader.loadReplay(path, &error)) {
+            ++successes;
+            widget.markValidated(path, &summary);
+            realLoader.leaveReplay();
+        } else
+            widget.markReplayFailed(path, error, &summary);
+    });
+    search->setText("mutable-valid");
+    QApplication::processEvents();
+    table->selectRow(0);
+    QApplication::processEvents();
+    CHECK(attempts == 0 && nativeClick(open) && attempts == 1 && successes == 1);
+    table->selectRow(0);
+    CHECK(table->model()->index(0, 1).data().toString().contains(QStringLiteral("曾成功回放")) &&
+          detail->text().contains(QStringLiteral("不是全文重新校验")));
+    CHECK(replaceFixturePayload(mutablePath, "AQI=", "AQM=", true));
+    widget.refresh();
+    table->selectRow(0);
+    CHECK(open->isEnabled() && nativeClick(open) && attempts == 2 && successes == 1);
+    table->selectRow(0);
+    CHECK(table->model()->index(0, 1).data().toString().contains(QStringLiteral("上次回放失败")) &&
+          table->model()->index(0, 1).data(Qt::ForegroundRole).value<QColor>() == theme::color(theme::Tone::Warning) &&
+          detail->text().contains("checksum", Qt::CaseInsensitive) && open->isEnabled());
+    status->setCurrentIndex(status->findData(100)); // prior successes no longer includes this file
+    QApplication::processEvents();
+    CHECK(table->model()->rowCount() == 0 && !open->isEnabled());
+    status->setCurrentIndex(status->findData(102));
+    QApplication::processEvents();
+    CHECK(table->model()->rowCount() == 1);
+    table->selectRow(0);
+    CHECK(open->isEnabled() && nativeClick(open) && attempts == 3 && successes == 1);
+    CHECK(replaceFixturePayload(mutablePath, "AQM=", "AQI=", false));
+    widget.refresh();
+    CHECK(table->model()->rowCount() == 0);
+    status->setCurrentIndex(status->findData(-1));
+    QApplication::processEvents();
+    table->selectRow(0);
+    CHECK(table->model()->index(0, 1).data().toString().contains(QStringLiteral("未校验")));
+    CHECK(nativeClick(open) && attempts == 4 && successes == 2);
+    status->setCurrentIndex(status->findData(100));
+    QApplication::processEvents();
+    CHECK(table->model()->rowCount() == 1);
+    QFile proof(mutablePath);
+    CHECK(proof.open(QIODevice::ReadOnly) && proof.readAll() == original); // only our test edit changed the fixture
+    CHECK(!realLoader.replayMode() && !realLoader.txArmed() && !realLoader.externalCanActive());
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -276,6 +433,7 @@ int main(int argc, char **argv) {
     CHECK(rv && rv->replayOpened && rv->recoveredPrefix &&
           sessionStatusText(*rv).contains(QStringLiteral("恢复前缀")));
     CHECK(QFileInfo::exists(path("beta.jsonl")) && QFileInfo::exists(external.filePath("registered.jsonl")));
+    testLastReplayEvidence();
     qInfo().noquote() << "session catalog/widget checks:" << checks << "failures:" << failures;
     return failures ? 1 : 0;
 }

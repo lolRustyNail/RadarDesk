@@ -70,12 +70,13 @@ class SessionTableModel : public QAbstractTableModel {
             return {};
         const auto &s = rows[i.row()];
         if (role == Qt::ToolTipRole)
-            return s.path + QStringLiteral("\n") + sessionStatusText(s) + QStringLiteral("\n") + s.reason;
+            return s.path + QStringLiteral("\n") + sessionStatusText(s) + QStringLiteral("\n") + s.reason +
+                   (s.replayFailure.isEmpty() ? QString() : QStringLiteral("\n上次打开失败：") + s.replayFailure);
         if (role == Qt::TextAlignmentRole && (i.column() == Count || i.column() == Size))
             return int(Qt::AlignRight | Qt::AlignVCenter);
         if (role == Qt::ForegroundRole && i.column() == Status) {
             // A footer is evidence to inspect, not a verified success.
-            if (s.recoveredPrefix || s.status == SessionStatus::Incomplete)
+            if (!s.replayFailure.isEmpty() || s.recoveredPrefix || s.status == SessionStatus::Incomplete)
                 return theme::color(theme::Tone::Warning);
             if (s.status == SessionStatus::Invalid || s.status == SessionStatus::Unavailable ||
                 s.status == SessionStatus::LimitExceeded)
@@ -130,7 +131,9 @@ class SessionProxy : public QSortFilterProxyModel {
             return false;
         if (status == 101 && !s.recoveredPrefix)
             return false;
-        if (status >= 0 && status != 100 && status != 101 && status != int(s.status))
+        if (status == 102 && s.replayFailure.isEmpty())
+            return false;
+        if (status >= 0 && status != 100 && status != 101 && status != 102 && status != int(s.status))
             return false;
         return sessionMatches(s, text);
     }
@@ -231,7 +234,8 @@ SessionManager::SessionManager(QWidget *parent) : QWidget(parent) {
     m_statusFilter->setObjectName("sessionStatusFilter");
     m_statusFilter->addItem(QStringLiteral("全部状态"), -1);
     m_statusFilter->addItem(QStringLiteral("有完整尾部"), int(SessionStatus::FooterPresent));
-    m_statusFilter->addItem(QStringLiteral("已成功打开"), 100);
+    m_statusFilter->addItem(QStringLiteral("曾成功打开"), 100);
+    m_statusFilter->addItem(QStringLiteral("上次回放失败"), 102);
     m_statusFilter->addItem(QStringLiteral("恢复前缀"), 101);
     m_statusFilter->addItem(QStringLiteral("旧格式"), int(SessionStatus::Legacy));
     m_statusFilter->addItem(QStringLiteral("未完成 / 缺尾"), int(SessionStatus::Incomplete));
@@ -333,14 +337,21 @@ void SessionManager::setActiveSession(const QString &path, bool recording) {
         addSessionPath(path);
     refresh();
 }
-void SessionManager::markValidated(const QString &path) {
+void SessionManager::markValidated(const QString &path, const SessionInfo *before) {
     // Caller only invokes this after the real EventHub replay loader succeeded.
-    if (!addSessionPath(path))
-        return;
-    if (!m_catalog.markValidated(path)) {
-        feedback(QStringLiteral("会话状态已变化；无法标记已成功回放。"));
-        return;
-    }
+    QString ignored;
+    m_catalog.addSessionPath(path, &ignored);
+    const bool remembered = m_catalog.markValidated(path, before);
+    updateRows();
+    if (!remembered)
+        feedback(QStringLiteral("会话摘要变化或未登记；本次成功打开不附到当前目录行。"));
+}
+void SessionManager::markReplayFailed(const QString &path, const QString &reason, const SessionInfo *before) {
+    // An actual non-cancelled preparation/install failure supersedes earlier
+    // success. A retry remains available; IO failure isn't proof of corruption.
+    QString ignored;
+    m_catalog.addSessionPath(path, &ignored);
+    m_catalog.markReplayFailed(path, reason, before);
     updateRows();
 }
 void SessionManager::refresh() {
@@ -415,11 +426,14 @@ void SessionManager::updateSelection() {
             .arg(countText(s->displayDropped))
             .arg(countText(s->recordDropped))
             .arg(s->reason);
-    if (s->replayOpened)
+    if (!s->replayFailure.isEmpty())
+        detail += QStringLiteral("\n上次完整回放打开未成功：%1\n仍可显式重试；失败原因不一定是文件损坏。").arg(s->replayFailure);
+    else if (s->replayOpened)
         detail += s->recoveredPrefix
                       ? QStringLiteral("\n此派生前缀曾成功通过实际回放解析；这不证明原始会话完整。")
-                      : QStringLiteral(
-                            "\n此文件版本曾成功通过实际回放解析；刷新时按大小、修改时间和尾部指纹失效。");
+                      : QStringLiteral("\n曾通过实际回放解析；当前仅快速摘要一致，不是全文重新校验。");
+    if (s->replayOpened || !s->replayFailure.isEmpty())
+        detail += QStringLiteral("\n大小、修改时间、格式或尾部声明 SHA-256 变化时清除记忆；每次打开仍严格校验原始流。");
     if (!s->checksum.isEmpty())
         detail += QStringLiteral("\n尾部 SHA-256 声明：") + s->checksum;
     m_detail->setText(detail);

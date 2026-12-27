@@ -1,3 +1,9 @@
+# RadarDesk 0.10.2-preview — Session and statistics observation evidence
+
+- Last actual replay-open result is distinguishable from bounded catalog metadata. A strict failure supersedes a prior success while remaining explicitly retryable. No cancellation, stale request or recording/device gate is treated as evidence of a damaged file. Historical success is not a fresh full-file proof.
+- Statistics show the validated prefix versus the bounded observed sample coverage, disclose incomplete catch-up, and identify hotspot shares as observed. No change to archive validation, replay authorization or physical TX paths.
+- Added native exact-checksum session-result and 30k / byte-limited coverage regressions, with standard and fractional device scales. See [testing](TESTING.md); no physical device certification.
+
 # RadarDesk 0.10.1-preview — Data-first diagnostic workspace
 
 - Trace, CAN CLI/Log and UART put actual data first in native windows. All existing filters, follow/freeze, highlighting, binding, independent selection, raw navigation, export and authorization-gated send editors remain reachable. No raw stream or authorization changes.

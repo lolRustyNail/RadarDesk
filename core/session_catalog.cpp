@@ -147,13 +147,20 @@ QString firstMetadata(const QJsonObject &c, const QStringList &keys) {
 }
 } // namespace
 QString sessionStatusText(const SessionInfo &s) {
+    if (s.canAttemptReplay() && !s.replayFailure.isEmpty()) {
+        if (s.recoveredPrefix)
+            return QStringLiteral("恢复前缀 · 上次失败，可重试");
+        if (s.status == SessionStatus::Legacy)
+            return QStringLiteral("旧格式 · 上次失败，可重试");
+        return QStringLiteral("上次回放失败 · 可重试");
+    }
     switch (s.status) {
     case SessionStatus::FooterPresent:
         if (s.recoveredPrefix)
-            return s.replayOpened ? QStringLiteral("恢复前缀 · 已打开") : QStringLiteral("恢复前缀 · 未校验");
-        return s.replayOpened ? QStringLiteral("已成功回放 · 此版本") : QStringLiteral("有完整尾部 · 未校验");
+            return s.replayOpened ? QStringLiteral("恢复前缀 · 曾打开") : QStringLiteral("恢复前缀 · 未校验");
+        return s.replayOpened ? QStringLiteral("曾成功回放 · 摘要一致") : QStringLiteral("有完整尾部 · 未校验");
     case SessionStatus::Legacy:
-        return s.replayOpened ? QStringLiteral("旧格式 · 已打开") : QStringLiteral("旧格式 · 无 SHA 尾部");
+        return s.replayOpened ? QStringLiteral("旧格式 · 曾打开") : QStringLiteral("旧格式 · 无 SHA 尾部");
     case SessionStatus::Incomplete:
         return QStringLiteral("未完成 / 缺尾");
     case SessionStatus::Invalid:
@@ -183,7 +190,8 @@ bool sessionMatches(const SessionInfo &s, const QString &query) {
                                     QString::number(s.schema),
                                     sessionStatusText(s),
                                     s.createdUtc.toString(Qt::ISODate),
-                                    s.reason}
+                                    s.reason,
+                                    s.replayFailure}
                             .join(' ');
     for (const auto &term : terms)
         if (!hay.contains(term, Qt::CaseInsensitive))
@@ -350,13 +358,38 @@ bool SessionCatalog::addSessionPath(const QString &input, QString *error) {
     refresh();
     return true;
 }
-bool SessionCatalog::markValidated(const QString &input) {
+bool SessionCatalog::markValidated(const QString &input, const SessionInfo *before) {
+    return recordAttempt(input, QString(), before);
+}
+bool SessionCatalog::markReplayFailed(const QString &input, const QString &reason, const SessionInfo *before) {
+    QString problem = reason;
+    for (auto &c : problem)
+        if (QChar(c).category() == QChar::Other_Control)
+            c = ' ';
+    problem = problem.simplified().left(400);
+    if (problem.isEmpty())
+        problem = QStringLiteral("回放打开未完成（具体原因未知）");
+    return recordAttempt(input, problem, before);
+}
+bool SessionCatalog::recordAttempt(const QString &input, const QString &failure, const SessionInfo *before) {
     const auto s = inspect(input);
-    if (!s.canAttemptReplay())
+    const auto key = pathKey(s.path);
+    // Never attach a completed attempt to a visibly different file summary.
+    // Invalidate earlier evidence even if the replacement is unavailable.
+    m_attempts.remove(key);
+    if (before && (pathKey(before->path) != key || !before->canAttemptReplay() ||
+                   before->bytes != s.bytes || before->modifiedUtc != s.modifiedUtc ||
+                   before->schema != s.schema || before->checksum != s.checksum)) {
+        refresh();
         return false;
-    m_validated.insert(pathKey(s.path), Fingerprint{s.bytes, s.modifiedUtc, s.checksum});
+    }
+    if (!s.canAttemptReplay()) {
+        refresh();
+        return false;
+    }
+    m_attempts.insert(key, AttemptEvidence{s.bytes, s.modifiedUtc, s.checksum, s.schema, failure});
     refresh();
-    return true;
+    return m_attempts.contains(key);
 }
 void SessionCatalog::refresh() {
     m_rows.clear();
@@ -393,13 +426,14 @@ void SessionCatalog::refresh() {
     for (const auto &p : paths) {
         auto s = inspect(p);
         const auto key = pathKey(p);
-        const auto at = m_validated.constFind(key);
-        if (at != m_validated.cend()) {
+        const auto at = m_attempts.constFind(key);
+        if (at != m_attempts.cend()) {
             if (s.canAttemptReplay() && s.bytes == at->bytes && s.modifiedUtc == at->modified &&
-                s.checksum == at->checksum)
-                s.replayOpened = true;
-            else
-                m_validated.remove(key);
+                s.schema == at->schema && s.checksum == at->checksum) {
+                s.replayOpened = at->failure.isEmpty();
+                s.replayFailure = at->failure;
+            } else
+                m_attempts.remove(key);
         }
         m_rows.push_back(s);
     }
@@ -410,10 +444,10 @@ void SessionCatalog::refresh() {
             return da > db;
         return a.path < b.path;
     });
-    // Keep validation cache bounded to visible/explicitly registered paths only.
-    for (auto i = m_validated.begin(); i != m_validated.end();)
+    // Keep attempt evidence bounded to visible/explicitly registered paths only.
+    for (auto i = m_attempts.begin(); i != m_attempts.end();)
         if (!paths.contains(i.key()))
-            i = m_validated.erase(i);
+            i = m_attempts.erase(i);
         else
             ++i;
 }
