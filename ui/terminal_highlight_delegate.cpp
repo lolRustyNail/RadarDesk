@@ -8,6 +8,8 @@
 #include <QStyle>
 #include <QTextLayout>
 #include <QTextOption>
+#include <QScreen>
+#include <QFontMetrics>
 #include <algorithm>
 #include <cmath>
 
@@ -94,8 +96,70 @@ int horizontalMargin(const QStyleOptionViewItem &opt) {
 
 } // namespace
 
-TerminalHighlightDelegate::TerminalHighlightDelegate(QObject *parent) : QStyledItemDelegate(parent) {
+TerminalHighlightDelegate::TerminalHighlightDelegate(QObject *parent, bool cacheBoldWrap)
+    : QStyledItemDelegate(parent), cacheBoldWrap_(cacheBoldWrap) {
     engine_.setRules(TerminalHighlightEngine::defaults());
+    if (qApp) {
+        connect(qApp, &QGuiApplication::fontDatabaseChanged, this, &TerminalHighlightDelegate::clearWrapCache);
+        connect(qApp, &QGuiApplication::primaryScreenChanged, this,
+                [this](QScreen *) { clearWrapCache(); });
+    }
+}
+
+bool TerminalHighlightDelegate::ScreenMetrics::operator==(const ScreenMetrics &other) const {
+    return identity == other.identity && logicalX == other.logicalX && logicalY == other.logicalY &&
+           physicalX == other.physicalX && physicalY == other.physicalY && dpr == other.dpr;
+}
+bool TerminalHighlightDelegate::WrapContext::operator==(const WrapContext &other) const {
+    return width == other.width && alignment == other.alignment && direction == other.direction &&
+           features == other.features && elide == other.elide && logicalX == other.logicalX &&
+           logicalY == other.logicalY && physicalX == other.physicalX && physicalY == other.physicalY &&
+           dpr == other.dpr && fontDpi == other.fontDpi && applicationFontDpi == other.applicationFontDpi &&
+           styleIdentity == other.styleIdentity && primary == other.primary &&
+           widgetScreen == other.widgetScreen && conservative == other.conservative &&
+           conservative.resolveMask() == other.conservative.resolveMask() &&
+           applicationFont == other.applicationFont && applicationFont.resolveMask() == other.applicationFont.resolveMask() &&
+           locale == other.locale && defaultLocale == other.defaultLocale;
+}
+TerminalHighlightDelegate::WrapContext TerminalHighlightDelegate::wrapContext(
+    const QStyleOptionViewItem &opt, const QFont &conservative, int width, const QWidget *widget) {
+    const auto metrics = [](const QScreen *screen) {
+        ScreenMetrics result;
+        if (screen) {
+            result.identity = reinterpret_cast<quintptr>(screen);
+            result.logicalX = screen->logicalDotsPerInchX();
+            result.logicalY = screen->logicalDotsPerInchY();
+            result.physicalX = screen->physicalDotsPerInchX();
+            result.physicalY = screen->physicalDotsPerInchY();
+            result.dpr = screen->devicePixelRatio();
+        }
+        return result;
+    };
+    WrapContext result;
+    result.conservative = conservative;
+    result.applicationFont = QApplication::font();
+    // QFont equality alone need not compare its paint-device DPI. Metrics
+    // built from the exact fonts expose that DPI without changing the layout.
+    result.fontDpi = QFontMetricsF(conservative).fontDpi();
+    result.applicationFontDpi = QFontMetricsF(result.applicationFont).fontDpi();
+    result.locale = opt.locale;
+    result.defaultLocale = QLocale();
+    result.primary = metrics(QGuiApplication::primaryScreen());
+    result.width = width;
+    result.alignment = int(opt.displayAlignment & Qt::AlignHorizontal_Mask);
+    result.direction = int(opt.direction);
+    result.features = int(opt.features);
+    result.elide = int(opt.textElideMode);
+    result.styleIdentity = reinterpret_cast<quintptr>(itemStyle(opt));
+    if (widget) {
+        result.widgetScreen = metrics(widget->screen());
+        result.logicalX = widget->logicalDpiX();
+        result.logicalY = widget->logicalDpiY();
+        result.physicalX = widget->physicalDpiX();
+        result.physicalY = widget->physicalDpiY();
+        result.dpr = widget->devicePixelRatioF();
+    }
+    return result;
 }
 
 bool TerminalHighlightDelegate::setRules(const HighlightRules &rules, QString *error) {
@@ -107,6 +171,12 @@ bool TerminalHighlightDelegate::setRules(const HighlightRules &rules, QString *e
 
 void TerminalHighlightDelegate::clearCache() {
     cache_.clear();
+    clearWrapCache();
+}
+void TerminalHighlightDelegate::clearWrapCache() {
+    wrapCache_.clear();
+    wrapContext_.reset();
+    ++wrapEpoch_;
 }
 
 void TerminalHighlightDelegate::initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const {
@@ -222,8 +292,38 @@ QSize TerminalHighlightDelegate::sizeHint(const QStyleOptionViewItem &option, co
         width = base.width();
     QFont conservative = opt.font;
     conservative.setBold(true);
-    QTextLayout layout(opt.text, conservative);
-    const auto height = layoutText(layout, opt, qMax(1, width - 2 * horizontalMargin(opt)));
-    return QSize(base.width(), qMax(base.height(), int(std::ceil(height)) + 2));
+    const int innerWidth = qMax(1, width - 2 * horizontalMargin(opt));
+    const auto uncachedHeight = [&] {
+        QTextLayout layout(opt.text, conservative);
+        return int(std::ceil(layoutText(layout, opt, innerWidth))) + 2;
+    };
+    if (!cacheBoldWrap_)
+        return QSize(base.width(), qMax(base.height(), uncachedHeight()));
+
+    // QTextLayout's actual inputs are text, full bold QFont, final usable
+    // width, horizontal alignment, direction and our unchanged wrap mode.
+    // Also invalidate on screen/paint-device/locale/font/style context changes.
+    const auto *widget = opt.widget ? opt.widget : qobject_cast<const QWidget *>(parent());
+    const auto context = wrapContext(opt, conservative, innerWidth, widget);
+    if (!wrapContext_ || !(*wrapContext_ == context)) {
+        wrapCache_.clear();
+        wrapContext_ = context;
+        ++wrapEpoch_;
+    }
+    if (const auto *cached = wrapCache_.object(opt.text))
+        return QSize(base.width(), qMax(base.height(), *cached));
+
+    const auto epoch = wrapEpoch_;
+    const int extra = uncachedHeight();
+    // A font-database notification may clear this cache during layout. An
+    // epoch also covers a reentrant change back to an apparently equal key.
+    constexpr qsizetype overhead = 256;
+    const auto chargedChars = qMax(opt.text.size(), opt.text.capacity());
+    if (wrapEpoch_ == epoch && wrapContext_ && *wrapContext_ == context &&
+        chargedChars <= (wrapCache_.maxCost() - overhead) / qsizetype(sizeof(QChar))) {
+        const qsizetype cost = overhead + chargedChars * qsizetype(sizeof(QChar));
+        wrapCache_.insert(opt.text, new int(extra), cost);
+    }
+    return QSize(base.width(), qMax(base.height(), extra));
 }
 } // namespace rd

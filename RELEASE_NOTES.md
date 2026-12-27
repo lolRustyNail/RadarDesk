@@ -1,3 +1,8 @@
+# RadarDesk 0.10.5-preview — Exact native terminal wrap caching
+
+- Cache only the original conservative bold wrapping height for unchanged complete displayed text, with the actual font/device DPI, width, direction/alignment, style and font context. Always retain Qt's fresh base size hint; no fixed row height, skipped source events, disabled following, or changes to stored data, filters, selections, assembly and TX gates.
+- The independent native software experiment preserved strict capture/display/record/replay counts across four runs and improved GUI timer scheduling. Two additional native exact-geometry/three-Terminal rolling tests cover normal and 125% fractional DPI. [Details and limitations](docs/TERMINAL_WRAP_CACHE.md). Integrated local and Hosted Windows/Linux verification remain required before promotion.
+
 # RadarDesk 0.10.4-preview — Recoverable DBC configuration and atomic device preflight
 
 - Preserve unresolved, explicitly local project DBC identities without exposing an effective mapping or DBC-derived sends/watches. Per-channel Explorer and dictionary warnings, actual load-error detail and explicit recovery route. Existing valid channel and original bytes remain independent. Save As retains paths and refuses occupying a configured DBC identity, including through an existing local directory alias.

@@ -2823,7 +2823,12 @@ void TerminalPanel::resizeEvent(QResizeEvent *event) {
 }
 void TerminalPanel::changeEvent(QEvent *event) {
     QWidget::changeEvent(event);
-    if(event->type()==QEvent::FontChange||event->type()==QEvent::StyleChange||event->type()==QEvent::ParentChange)
+    const auto type = event->type();
+    if (highlightDelegate_ && (type == QEvent::FontChange || type == QEvent::ApplicationFontChange ||
+        type == QEvent::StyleChange || type == QEvent::ParentChange || type == QEvent::PaletteChange ||
+        type == QEvent::ScreenChangeInternal || type == QEvent::LayoutDirectionChange))
+        highlightDelegate_->clearWrapCache();
+    if (type == QEvent::FontChange || type == QEvent::StyleChange || type == QEvent::ParentChange)
         queueCompactPresentation();
 }
 void TerminalPanel::updateCompactCommandPresentation() {
@@ -3803,6 +3808,7 @@ void TerminalPanel::refreshTheme() {
     refreshToolIcons(this);
     refreshConfig();
     updateState();
+    highlightDelegate_->clearWrapCache();
     lines_->viewport()->update();
 }
 QJsonObject TerminalPanel::config() const {

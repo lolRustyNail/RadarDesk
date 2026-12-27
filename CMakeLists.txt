@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.4 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.5 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -150,6 +150,14 @@ if(BUILD_TESTING)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+
+    add_executable(terminal_wrap_cache_tests tests/terminal_wrap_cache_test.cpp)
+    target_link_libraries(terminal_wrap_cache_tests PRIVATE radardesk_ui)
+    add_test(NAME terminal_wrap_cache_tests COMMAND terminal_wrap_cache_tests)
+    add_test(NAME terminal_wrap_cache_hidpi_tests COMMAND terminal_wrap_cache_tests)
+    set_tests_properties(terminal_wrap_cache_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
+    set_tests_properties(terminal_wrap_cache_hidpi_tests PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 120)
 
     add_test(NAME signal_scope_hidpi_tests COMMAND signal_scope_tests)
     set_tests_properties(signal_scope_hidpi_tests PROPERTIES
