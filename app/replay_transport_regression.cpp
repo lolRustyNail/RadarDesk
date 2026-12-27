@@ -31,6 +31,9 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QGridLayout>
+#include <QFontInfo>
+#include <QAbstractButton>
 #include <functional>
 
 namespace rd {
@@ -170,30 +173,63 @@ bool transportGeometry(ReplayTransportStrip &bar, const QString &expectedDensity
     auto *badge = bar.findChild<QLabel *>("replayReadOnly");
     auto *time = bar.findChild<QLabel *>("replayTime");
     auto *more = bar.findChild<QToolButton *>("replayMore");
-    if (!badge || !time || !more || transportDensity(bar) != expectedDensity) return false;
+    if (!badge || !time || !more || transportDensity(bar) != expectedDensity) {
+        qWarning()<<"native replay geometry missing control or density"<<bool(badge)<<bool(time)<<bool(more)
+                  <<"actual/expected"<<transportDensity(bar)<<expectedDensity;
+        return false;
+    }
     const bool wide = expectedDensity == "wide", stacked = expectedDensity == "stacked";
     QList<QWidget *> items{badge, bar.playPause(), bar.positionSlider(), time, bar.speedBox()};
     if(wide) items.append({bar.previousMarker(),bar.nextMarker(),bar.exportButton()});
     else items.append(more);
+    bool allInside=true,nonOverlapping=true;
     for (auto *item : items) {
         if (!inside(&bar, item)) {
-            qWarning()<<"replay control clipped"<<item->objectName()<<item->geometry()<<bar.size();
-            return false;
+            qWarning()<<"replay control clipped"<<item->objectName()<<item->geometry()<<bar.size();allInside=false;
         }
     }
     for (qsizetype i = 0; i < items.size(); ++i)
         for (qsizetype j = i + 1; j < items.size(); ++j)
-            if (items[i]->geometry().intersects(items[j]->geometry())) return false;
+            if (items[i]->geometry().intersects(items[j]->geometry())) {
+                nonOverlapping=false;
+                qWarning()<<"native replay control overlap"<<items[i]->objectName()<<items[i]->geometry()
+                          <<items[j]->objectName()<<items[j]->geometry()
+                          <<"intersection"<<items[i]->geometry().intersected(items[j]->geometry());
+            }
     const auto sameRow=[](QWidget *a,QWidget *b){return a->geometry().top()<b->geometry().bottom()&&b->geometry().top()<a->geometry().bottom();};
     const bool firstRow=sameRow(badge,bar.playPause())&&sameRow(badge,bar.positionSlider());
     const bool secondRow=sameRow(time,bar.speedBox())&&(wide||sameRow(time,more));
-    const bool arrangement=stacked ? (bar.positionSlider()->geometry().bottom()<time->geometry().top() && firstRow&&secondRow)
-                                   : (sameRow(bar.positionSlider(),time) && firstRow&&secondRow);
-    return arrangement && bar.positionSlider()->width()>=90 &&
-           badge->text()==(wide?QStringLiteral("REPLAY · 只读"):QStringLiteral("只读")) &&
-           badge->fontMetrics().horizontalAdvance(badge->text())<=badge->contentsRect().width() &&
-           time->fontMetrics().horizontalAdvance(time->text())<=time->width() &&
-           (wide ? more->isHidden() : bar.previousMarker()->isHidden()&&bar.nextMarker()->isHidden()&&bar.exportButton()->isHidden());
+    const bool separated=bar.positionSlider()->geometry().bottom()<time->geometry().top();
+    const bool sliderTimeSameRow=sameRow(bar.positionSlider(),time);
+    const bool arrangement=stacked ? (separated && firstRow&&secondRow)
+                                   : (sliderTimeSameRow && firstRow&&secondRow);
+    const bool sliderUsable=bar.positionSlider()->width()>=90;
+    const bool badgeExact=badge->text()==(wide?QStringLiteral("REPLAY · 只读"):QStringLiteral("只读"));
+    const bool badgeFits=badge->fontMetrics().horizontalAdvance(badge->text())<=badge->contentsRect().width();
+    const bool timeFits=time->fontMetrics().horizontalAdvance(time->text())<=time->width();
+    const bool lowFrequency=wide ? more->isHidden() : bar.previousMarker()->isHidden()&&bar.nextMarker()->isHidden()&&bar.exportButton()->isHidden();
+    const bool pass=allInside&&nonOverlapping&&arrangement&&sliderUsable&&badgeExact&&badgeFits&&timeFits&&lowFrequency;
+    if(!pass){
+        qWarning()<<"native replay geometry gate"<<"Qt"<<qVersion()<<"bar"<<bar.geometry()<<bar.minimumSizeHint()
+                  <<"density"<<expectedDensity<<"inside"<<allInside<<"nonOverlapping"<<nonOverlapping
+                  <<"arrangement"<<arrangement<<"first/second row"<<firstRow<<secondRow<<"separated/same row"<<separated<<sliderTimeSameRow
+                  <<"sliderUsable"<<sliderUsable<<"badgeExact/Fits"<<badgeExact<<badgeFits<<"timeFits"<<timeFits<<"lowFrequency"<<lowFrequency;
+        if(auto *grid=qobject_cast<QGridLayout*>(bar.layout()))
+            qWarning()<<"native replay grid sizehint/minimum/geometry/margins/spacings"<<grid->sizeHint()<<grid->minimumSize()<<grid->geometry()
+                      <<grid->contentsMargins()<<grid->horizontalSpacing()<<grid->verticalSpacing();
+        for(auto *item:items){
+            QString displayed;
+            if(auto *l=qobject_cast<QLabel*>(item)){displayed=l->text();qWarning()<<"native replay label"<<l->objectName()<<"margin/indent/frame"<<l->margin()<<l->indent()<<l->frameWidth();}
+            else if(auto *button=qobject_cast<QAbstractButton*>(item))displayed=button->text();
+            else if(auto *combo=qobject_cast<QComboBox*>(item))displayed=combo->currentText();
+            const auto font=QFontInfo(item->font());
+            qWarning()<<"native replay control"<<item->objectName()<<"geometry/content"<<item->geometry()<<item->contentsRect()
+                      <<"hints"<<item->sizeHint()<<item->minimumSizeHint()<<"limits"<<item->minimumSize()<<item->maximumSize()
+                      <<"text/advance"<<displayed<<item->fontMetrics().horizontalAdvance(displayed)
+                      <<"font/pt/px/bold"<<font.family()<<font.pointSizeF()<<font.pixelSize()<<font.bold();
+        }
+    }
+    return pass;
 }
 // A host may legitimately have a larger native central minimum width (e.g.
 // different Qt/font metrics). If a real side splitter cannot narrow the
@@ -369,8 +405,13 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
             settle(180);
             qInfo()<<"Actual restored dock geometry"<<projectRect<<project->geometry()<<watchRect<<watchDock->geometry()
                    <<barRect<<bar->geometry()<<originalDensity<<transportDensity(*bar);
-            return restored&&project->isVisible()&&watchDock->isVisible()&&project->geometry()==projectRect&&
-                watchDock->geometry()==watchRect&&bar->geometry()==barRect&&transportGeometry(*bar,originalDensity)&&unchanged();
+            const bool visible=project->isVisible()&&watchDock->isVisible();
+            const bool sameGeometry=project->geometry()==projectRect&&watchDock->geometry()==watchRect&&bar->geometry()==barRect;
+            const bool sameTransport=transportGeometry(*bar,originalDensity),sameEvidence=unchanged();
+            if(!restored||!visible||!sameGeometry||!sameTransport||!sameEvidence)
+                qWarning()<<"native replay restore gate"<<"state"<<restored<<"visible"<<visible<<"geometry"<<sameGeometry
+                          <<"transport"<<sameTransport<<"evidence"<<sameEvidence;
+            return restored&&visible&&sameGeometry&&sameTransport&&sameEvidence;
         };
         // Resize genuine native splitters at the same 900x520 outer window.
         // This exercises a stacked toolbar even on hosts whose original two
