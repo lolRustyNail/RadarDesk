@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMdiSubWindow>
@@ -36,9 +37,9 @@ void settle(int ms = 0) {
 QByteArray bytes(const QString &path) {
     QFile f(path); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
 }
-void mouse(QWidget *w, QEvent::Type type, const QPoint &p) {
+void mouse(QWidget *w, QEvent::Type type, const QPoint &p, Qt::KeyboardModifiers mods = Qt::NoModifier) {
     QMouseEvent event(type, QPointF(p), QPointF(w->mapToGlobal(p)), Qt::LeftButton,
-                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, mods);
     QApplication::sendEvent(w, &event);
 }
 bool click(QWidget *w, const QPoint &p) {
@@ -149,6 +150,43 @@ int runBookmarkWindowRegression(MainWindow &w) {
                "tree double-click raises original renamed second Trace, exact row, no inspector/duplicate or sibling selection change")) return 1;
     if (!check(doubleBookmark(w,target) && canvas->activeControl()==second && canvas->window(second)==original &&
                canvas->controlIds().size()==3,"repeating on visible origin reuses the same native window")) return 1;
+
+    // Ctrl+click only changes Explorer selection. Do not seek or run Delete on an old keyboard cursor.
+    auto *tree = w.findChild<QTreeWidget *>("projectTree");
+    w.showWorkspaceView(first);
+    settle(60);
+    if (!check(tree && clickSeq(tableFor(first), other) && w.selectedSeq() == other && tree->currentItem() &&
+                   tree->currentItem()->isSelected() &&
+                   tree->currentItem()->data(0, Qt::UserRole).toString() == "mark:" + QString::number(target),
+               "choose another raw event while the previous Explorer bookmark remains selected"))
+        return 1;
+    tree->scrollToItem(tree->currentItem());
+    settle();
+    const auto pt = tree->visualItemRect(tree->currentItem()).intersected(tree->viewport()->rect()).center();
+    mouse(tree->viewport(), QEvent::MouseButtonPress, pt, Qt::ControlModifier);
+    mouse(tree->viewport(), QEvent::MouseButtonRelease, pt, Qt::ControlModifier);
+    settle(60);
+    if (!check(tree->selectedItems().isEmpty() && w.selectedSeq() == other &&
+                   canvas->activeControl() == first &&
+                   w.renameWorkspaceView(first, "Trace A retained", &why) &&
+                   tree->selectedItems().isEmpty() && tree->currentItem() &&
+                   tree->currentItem()->data(0, Qt::UserRole).toString() == "mark:" + QString::number(target),
+               "deselecting a bookmark does not seek/switch windows; label refresh preserves unselected "
+               "keyboard cursor"))
+        return 1;
+    tree->setFocus(Qt::OtherFocusReason);
+    settle();
+    QKeyEvent del(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(tree, &del);
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(tree, &release);
+    settle();
+    if (!check(
+            tree->selectedItems().isEmpty() && w.selectedSeq() == other && doubleBookmark(w, target) &&
+                tree->currentItem() && tree->currentItem()->isSelected() && w.selectedSeq() == target &&
+                canvas->activeControl() == second,
+            "Delete on a deselected bookmark is inert; normal click still restores exact source and event"))
+        return 1;
 
     // A UART row is not a CAN frame. Its bookmark must raise the exact
     // terminal rather than just moving a shared invisible cursor.

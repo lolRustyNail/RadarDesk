@@ -56,20 +56,22 @@ bool nodePosition(QTreeWidget *tree, const QString &key, QPoint *pos) {
     *pos = bounds.center();
     return true;
 }
-bool pick(QTreeWidget *tree, const QString &key) {
+bool pick(QTreeWidget *tree, const QString &key, bool deselect = false) {
     QPoint pos;
     if (!nodePosition(tree, key, &pos))
         return false;
     auto *v = tree->viewport();
+    const auto mods = deselect ? Qt::ControlModifier : Qt::NoModifier;
     const auto global = v->mapToGlobal(pos);
     QMouseEvent press(QEvent::MouseButtonPress, QPointF(pos), QPointF(global), Qt::LeftButton, Qt::LeftButton,
-                      Qt::NoModifier);
+                      mods);
     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(pos), QPointF(global), Qt::LeftButton,
-                        Qt::NoButton, Qt::NoModifier);
+                        Qt::NoButton, mods);
     QApplication::sendEvent(v, &press);
     QApplication::sendEvent(v, &release);
     settle();
-    return tree->selectedItems().size() == 1 && tree->currentItem() && tree->currentItem() == item(tree, key);
+    return tree->selectedItems().size() == (deselect ? 0 : 1) && tree->currentItem() &&
+           tree->currentItem() == item(tree, key);
 }
 enum class MenuUse { Choose, Cancel, Disabled, Absent };
 bool context(QTreeWidget *tree, const QString &key, const QString &ch, MenuUse use, const QString &shot = {},
@@ -209,6 +211,15 @@ int runEndpointNavigationAudit(MainWindow &w, const QString &shots) {
                k0 = "endpoint:" + ep0, k1 = "endpoint:" + ep1;
     if (!check(pick(tree, k1), "click the actual CAN1 row, not its display label"))
         return 1;
+    const auto *before = item(tree, k1);
+    if (!before || !before->isSelected())
+        return 1;
+    QString renameError;
+    if (!check(w.renameWorkspaceDevice(id, "ZLG 200U (offline)", &renameError) &&
+                   tree->currentItem() == item(tree, k1) && tree->selectedItems().size() == 1 &&
+                   tree->currentItem()->isSelected(),
+               "a genuinely selected stable CAN1 endpoint remains selected across a label rebuild"))
+        return 1;
     manage->trigger();
     settle();
     auto *combo = w.findChild<QComboBox *>("dbcChannel");
@@ -233,7 +244,43 @@ int runEndpointNavigationAudit(MainWindow &w, const QString &shots) {
                "selecting CAN0 targets CAN0 and preserves its CAN1 sibling's map"))
         return 1;
     combo->setCurrentText("CAN1");
-    tree->clearSelection();
+    if (!check(pick(tree, k0) && pick(tree, k0, true),
+               "Ctrl+click CAN0 leaves keyboard focus there but explicitly deselects the row"))
+        return 1;
+    auto *generic = w.findChild<QAction *>("workspaceViewAction_trace");
+    if (!generic)
+        return 1;
+    generic->trigger();
+    settle();
+    const auto firstTrace = w.workspaceRegistry().view("trace");
+    if (!check(tree->selectedItems().isEmpty() && tree->currentItem() == item(tree, k0) && firstTrace &&
+                   firstTrace->binding.isEmpty() && safe(),
+               "actual top CAN RX rebuilds the tree but cannot reselect/bind a deselected endpoint"))
+        return 1;
+    bool unexpected = false;
+    QTimer modalGuard;
+    modalGuard.setInterval(40);
+    QObject::connect(&modalGuard, &QTimer::timeout, &modalGuard, [&] {
+        if (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            unexpected = true;
+            d->reject();
+        }
+    });
+    modalGuard.start();
+    for (const char *name :
+         {"workspaceRenameSelection", "workspaceEditSelection", "workspaceRemoveSelection"}) {
+        auto *a = w.findChild<QAction *>(name);
+        if (!a)
+            return 1;
+        a->trigger();
+    }
+    modalGuard.stop();
+    settle();
+    if (!check(!unexpected && w.workspaceRegistry().devices().size() == 1 &&
+                   w.workspaceRegistry().view("trace")->binding.isEmpty() &&
+                   tree->selectedItems().isEmpty() && safe(),
+               "keyboard edit/rename/delete on the old unselected focus opens no dialog or device"))
+        return 1;
     manage->trigger();
     settle();
     check(combo->currentText() == "CAN1",

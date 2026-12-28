@@ -53,6 +53,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QItemSelectionModel>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -139,6 +140,15 @@ QString displayDevice(const DeviceProfile &d) {
     if (d.kind == DeviceKind::Serial)
         return QStringLiteral("%1 · %2").arg(d.label, d.port);
     return d.label + QStringLiteral(" · 规划");
+}
+QTreeWidgetItem *explicitTreeSelection(QTreeWidget *tree) {
+    if (!tree || !tree->isVisible())
+        return nullptr;
+    auto *item = tree->currentItem();
+    return item && item->isSelected() && tree->selectedItems().size() == 1 && !item->isHidden() &&
+                   tree->visualItemRect(item).intersects(tree->viewport()->rect())
+               ? item
+               : nullptr;
 }
 QString warnText(const QString &error) {
     return error.isEmpty() ? QStringLiteral("操作未完成") : error;
@@ -287,11 +297,8 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         // Only this user command carries the Explorer's explicit, visible selection.
         // Other DBC entry points, replay readers and the dictionary's own tab retain their context.
         QString channel;
-        if (!hub_->replayMode() && tree_ && tree_->isVisible()) {
-            const auto selected = tree_->selectedItems();
-            auto *item = tree_->currentItem();
-            if (selected.size() == 1 && item == selected.front() && !item->isHidden() &&
-                tree_->visualItemRect(item).intersects(tree_->viewport()->rect())) {
+        if (!hub_->replayMode()) {
+            if (const auto *item = explicitTreeSelection(tree_)) {
                 const auto key = item->data(0, Qt::UserRole).toString();
                 if (key.startsWith("endpoint:")) {
                     const auto ep = registry_.endpoint(key.mid(9));
@@ -624,8 +631,10 @@ void MainWindow::chooseWorkspaceDevice() {
     if(dialog.exec()==QDialog::Accepted) showWorkspaceDevice(created);
 }
 QString MainWindow::workspaceTreeDeviceId() const {
-    if(!tree_||!tree_->currentItem())return {};
-    const auto key=tree_->currentItem()->data(0,Qt::UserRole).toString();
+    const auto *item = explicitTreeSelection(tree_);
+    if (!item)
+        return {};
+    const auto key = item->data(0, Qt::UserRole).toString();
     if(key.startsWith("device:"))return key.mid(7);
     if(key.startsWith("endpoint:"))if(const auto ep=registry_.endpoint(key.mid(9)))return ep->deviceId;
     return {};
@@ -737,8 +746,10 @@ bool MainWindow::renameWorkspaceView(const QString &id,const QString &label,QStr
     updateWorkspaceTree();syncActivityRail();return true;
 }
 void MainWindow::renameWorkspaceTreeSelection() {
-    if(!tree_||!tree_->currentItem())return;
-    const auto key=tree_->currentItem()->data(0,Qt::UserRole).toString();
+    const auto *item = explicitTreeSelection(tree_);
+    if (!item)
+        return;
+    const auto key = item->data(0, Qt::UserRole).toString();
     const auto deviceId=workspaceTreeDeviceId();
     QString id,title;bool device=false;
     if(const auto profile=registry_.device(deviceId)){id=profile->id;title=profile->label;device=true;}
@@ -751,11 +762,12 @@ void MainWindow::renameWorkspaceTreeSelection() {
     if(!(device?renameWorkspaceDevice(id,name,&e):renameWorkspaceView(id,name,&e)))QMessageBox::warning(this,QStringLiteral("无法重命名"),warnText(e));
 }
 void MainWindow::removeWorkspaceTreeSelection() {
-    if(!tree_||!tree_->currentItem())return;
-    const auto key=tree_->currentItem()->data(0,Qt::UserRole).toString();
-    if(key.startsWith("mark:")){
-        if(tree_->currentItem()->isSelected() && !tree_->currentItem()->isHidden())
-            removeCurrentBookmark(key.mid(5).toULongLong());
+    const auto *item = explicitTreeSelection(tree_);
+    if (!item)
+        return;
+    const auto key = item->data(0, Qt::UserRole).toString();
+    if (key.startsWith("mark:")) {
+        removeCurrentBookmark(key.mid(5).toULongLong());
         return;
     }
     const auto id=workspaceTreeDeviceId();
@@ -1510,18 +1522,39 @@ void MainWindow::updateWorkspaceTree() {
       projectSearch_->text()+QString::number(int(theme::currentAppearance()));
     if(signature==workspaceTreeSignature_)return;
     workspaceTreeSignature_=signature;
-    QString selected=tree_->currentItem()?tree_->currentItem()->data(0,Qt::UserRole).toString():QString();
+    // Qt's current item is the keyboard cursor. Ctrl+click may leave it on an explicitly
+    // deselected row; rebuilding labels must not turn that cursor into a selected command target.
+    const QString current =
+        tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QString();
+    QSet<QString> selected;
+    for (const auto *item : tree_->selectedItems())
+        selected.insert(item->data(0, Qt::UserRole).toString());
     QSet<QString> collapsed;
-    for(QTreeWidgetItemIterator it(tree_);*it;++it)if((*it)->childCount()&&!(*it)->isExpanded())collapsed.insert((*it)->data(0,Qt::UserRole).toString());
+    for (QTreeWidgetItemIterator it(tree_); *it; ++it)
+        if ((*it)->childCount() && !(*it)->isExpanded())
+            collapsed.insert((*it)->data(0, Qt::UserRole).toString());
     QSignalBlocker block(tree_);tree_->clear();
-    auto make=[&](QTreeWidgetItem *parent,const QString &label,const QString &key,const QString &glyph,theme::Tone tone=theme::Tone::Neutral){
+    auto make = [&](QTreeWidgetItem *parent, const QString &label, const QString &key, const QString &glyph,
+                    theme::Tone tone = theme::Tone::Neutral) {
         auto *item=parent?new QTreeWidgetItem(parent,QStringList{label}):new QTreeWidgetItem(tree_,QStringList{label});
-        item->setData(0,Qt::UserRole,key);item->setIcon(0,theme::icon(glyph,tone));item->setToolTip(0,label);
-        if(key.startsWith("group:")){auto f=item->font(0);f.setBold(true);item->setFont(0,f);}
-        if(key==selected)tree_->setCurrentItem(item);
+        item->setData(0,Qt::UserRole,key);
+        item->setIcon(0, theme::icon(glyph, tone));
+        item->setToolTip(0, label);
+        if(key.startsWith("group:")){
+            auto f = item->font(0);
+            f.setBold(true);
+            item->setFont(0, f);
+        }
+        if(key==current)
+            tree_->setCurrentItem(item, 0, QItemSelectionModel::NoUpdate);
+        if(selected.contains(key))
+            item->setSelected(true);
         return item;
     };
-    auto *root=make(nullptr,projectPath_.isEmpty()?QStringLiteral("未命名工程"):QFileInfo(projectPath_).completeBaseName(),"group:project","project");
+    auto *root = make(nullptr,
+                      projectPath_.isEmpty() ? QStringLiteral("未命名工程")
+                                             : QFileInfo(projectPath_).completeBaseName(),
+                      "group:project", "project");
     auto *devices=make(root,QStringLiteral("物理设备  %1").arg(registry_.devices().size()),"group:devices","connect");
     for(const auto &d:registry_.devices()){
         bool online=false;

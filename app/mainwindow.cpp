@@ -1459,7 +1459,11 @@ void MainWindow::buildTree() {
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
         const QString act = item->data(0, Qt::UserRole).toString();
         if (deviceFirst_) {
-            if (act == "add-device") chooseWorkspaceDevice();
+            // Ctrl+click may emit itemClicked when it deselects the row; that is not activation.
+            if (!item->isSelected())
+                return;
+            if (act == "add-device")
+                chooseWorkspaceDevice();
             else if (act == "add-view") chooseWorkspaceView();
             else if (act.startsWith("device:")) showWorkspaceDevice(act.mid(7));
             else if (act.startsWith("endpoint:")) {
