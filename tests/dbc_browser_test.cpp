@@ -142,7 +142,10 @@ int main(int argc, char **argv) {
         option.text = table->model()->headerData(pair.second, Qt::Horizontal).toString();
         option.sortIndicator = QStyleOptionHeader::SortDown;
         const int need = header->style()->sizeFromContents(QStyle::CT_HeaderSection, &option, {}, header).width();
-        check(header->sectionSize(pair.second) >= need && table->horizontalScrollBar()->maximum() > 0,
+        // Even if the current splitter leaves spare space, a subsequent resize
+        // must not be allowed to contract the native section below its caption.
+        check(header->minimumSectionSize() >= need && header->sectionSize(pair.second) >= need &&
+                  table->horizontalScrollBar()->maximum() > 0,
               "narrow DBC column fits its complete styled heading and sorting arrow; overflow scrolls");
         table->setMaximumWidth(oldMax);
     }
