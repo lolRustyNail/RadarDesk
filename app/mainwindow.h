@@ -249,7 +249,7 @@ class MainWindow final : public QMainWindow {
     void resetWorkspaceViewBinding(ManagedView &);
     void sendWorkspaceUart(const QString &id);
     void chooseOpenProject();
-    void chooseSaveProject(bool as = false);
+    bool chooseSaveProject(bool as = false, QWidget *dialogParent = nullptr);
     void replaceWorkspaceRegistry(const WorkspaceRegistry &);
     bool validateWorkspaceRegistry(const WorkspaceRegistry &, QString *error) const;
     void openLegacyDemo();
@@ -363,7 +363,13 @@ class MainWindow final : public QMainWindow {
         quint64 scene = 0;
         QString viewId; // optional, stable workspace instance; never a title/channel
         bool viewRemoved = false; // a removed ID must not resolve to a later, unrelated instance
+        QByteArray fileSha256;    // 32 original-byte digest bytes; empty for legacy/unfinalized references
     };
+    enum class BookmarkFileState { Other, Exact, Replaced, Legacy, MovedCopy, LegacyOther };
+    BookmarkFileState bookmarkFileState(const Bookmark &) const;
+    bool bookmarkActive(const Bookmark &) const;
+    bool hasBookmarkSourceReview() const;
+    void showBookmarkSourceReview();
     QVector<Bookmark> bookmarks_;
     QString selectedEventView_, observingEventView_;
     QString bookmarkViewFor(const QWidget *widget) const;
@@ -374,7 +380,8 @@ class MainWindow final : public QMainWindow {
     QString markSession_, openingReplayPath_;
     QString liveRecordPath_, sessionUiPath_, referencedRecordPath_;
     quint64 recordStartSeq_ = 0, recordEndSeq_ = 0, recordScene_ = 0;
-    bool sessionUiRecording_ = false, wasRecording_ = false;
+    bool sessionUiRecording_ = false;
+    QByteArray appliedRecordingIdentity_;
     bool faultExportPending_ = false;
     quint64 sceneGeneration_ = 1;
     int logCount_ = 1, consoleCount_ = 1;

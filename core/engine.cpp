@@ -3,6 +3,7 @@
 #include "core/asc_import.h"
 #include <QDateTime>
 #include <QFileInfo>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
@@ -417,6 +418,7 @@ struct EventHub::Recorder {
     std::thread thread;
     QQueue<RawEvent> queue;
     QString path, error;
+    QByteArray completeSha256; // written on successful footer flush; exposed after worker join only
     bool physical = false, activeMode = false, limitReached = false;
     qint64 maxFileBytes = 0;
     quint64 maxEvents = 0, lastRecordedSeq = 0;
@@ -448,7 +450,8 @@ struct EventHub::Recorder {
         wake.notify_all();
         if (!ok)
             return;
-        QCryptographicHash checksum(QCryptographicHash::Sha256);
+        QCryptographicHash checksum(QCryptographicHash::Sha256), whole(QCryptographicHash::Sha256);
+        whole.addData(head);
         constexpr qint64 footerReserve = 4096;
         qint64 writtenBytes = head.size();
         QHash<QString, QPair<quint64, quint64>> sourceOrder;
@@ -499,6 +502,7 @@ struct EventHub::Recorder {
                 return;
             }
             checksum.addData(block);
+            whole.addData(block);
             writtenBytes += block.size();
             writtenEvents += blockCount;
             {
@@ -539,6 +543,9 @@ struct EventHub::Recorder {
         if (out.write(tail) != tail.size() || !out.flush()) {
             std::lock_guard<std::mutex> lock(mutex);
             error = out.errorString();
+        } else {
+            whole.addData(tail);
+            completeSha256 = whole.result();
         }
         out.close();
     }
@@ -1253,6 +1260,8 @@ bool EventHub::startRecordingBounded(const QString &path, const QJsonObject &con
                   maxFileBytes, maxEvents))
         return false;
     m_lastRecordedSequence = 0;
+    m_finishedRecordingPath.clear();
+    m_finishedRecordingSha256.clear();
     m_recorder = std::move(r);
     emit stateChanged();
     return true;
@@ -1276,12 +1285,23 @@ void EventHub::stopRecording() {
     recordCounters();
     const QString err = m_recorder->error;
     const bool limit = m_recorder->limitReached;
+    if (err.isEmpty() && m_recorder->completeSha256.size() == 32) {
+        m_finishedRecordingPath = QFileInfo(m_recorder->path).absoluteFilePath();
+        m_finishedRecordingSha256 = m_recorder->completeSha256;
+    }
     m_recorder.reset();
     if (!err.isEmpty())
         emit notice("Recording stopped: " + err);
     else if (limit)
         emit notice("Recording reached the verified file/event budget; complete footer written, later events not recorded");
     emit stateChanged();
+}
+QByteArray EventHub::finishedRecordingSha256(const QString &path) const {
+    if (path.isEmpty() || m_finishedRecordingPath.isEmpty())
+        return {};
+    const auto local = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    // Do not attribute a finished capture to a case-only alias (some volumes distinguish it).
+    return local == m_finishedRecordingPath ? m_finishedRecordingSha256 : QByteArray{};
 }
 void EventHub::checkRecorder() {
     if (m_recorder && !m_recorder->active())
@@ -1521,11 +1541,12 @@ struct ReplaySourceCollector {
 struct EventHub::ReplayArchive {
     struct Block {
         qint64 offset = 0, bytes = 0, firstNs = 0, lastNs = 0;
-        quint64 firstIndex = 0;
+        quint64 firstIndex = 0, firstSeq = 0, lastSeq = 0;
         int count = 0;
         QByteArray digest;
     };
     QString path;
+    QByteArray sha256; // complete original bytes, including metadata, BOM and line endings
     // ASC is a bounded, read-only external dialect. Retain immutable parsed rows, but recheck
     // the indexed original byte ranges before later playback, seeks and whole-archive searches.
     QVector<RawEvent> ascRows;
@@ -1726,6 +1747,8 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
             block.offset = result.rows[first].begin;
             block.bytes =
                 (stop < result.rows.size() ? result.rows[stop].begin : a->footerOffset) - block.offset;
+            block.firstSeq = result.rows[first].event.seq;
+            block.lastSeq = result.rows[stop - 1].event.seq;
             block.firstNs = result.rows[first].event.monoNs;
             block.lastNs = result.rows[stop - 1].event.monoNs;
             block.digest = QCryptographicHash::hash(QByteArrayView(bytes).sliced(block.offset, block.bytes),
@@ -1753,6 +1776,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
             fail(error, QStringLiteral("ASC 打开已取消"));
             return {};
         }
+        a->sha256 = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
         if (progress)
             progress(a->size, a->size);
         return a;
@@ -1778,7 +1802,9 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
     QHash<QString, QPair<quint64, quint64>> sourceOrder;
     quint64 prev = 0;
     qint64 prevTime = -1;
-    QCryptographicHash checksum(QCryptographicHash::Sha256), blockHash(QCryptographicHash::Sha256);
+    QCryptographicHash checksum(QCryptographicHash::Sha256), blockHash(QCryptographicHash::Sha256),
+        whole(QCryptographicHash::Sha256);
+    whole.addData(a->header);
     ReplayArchive::Block block;
     QQueue<RawEvent> tail;
     auto finishBlock = [&] {
@@ -1798,6 +1824,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         }
         const qint64 offset = f.pos();
         const QByteArray line = f.readLine(MaxTraceLine);
+        whole.addData(line);
         if (!line.endsWith('\n') || line.size() >= MaxTraceLine || f.pos() > a->size) {
             fail(error, "Incomplete or oversized trace record");
             return {};
@@ -1840,12 +1867,14 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
             block.offset = offset;
             block.firstIndex = a->count;
             block.firstNs = e.monoNs;
+            block.firstSeq = e.seq;
             if (progress)
                 progress(offset, a->size);
         }
         block.bytes += line.size();
         ++block.count;
         block.lastNs = e.monoNs;
+        block.lastSeq = e.seq;
         blockHash.addData(line);
         if (a->schema == 2)
             checksum.addData(line);
@@ -1873,6 +1902,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         return {};
     a->sources = sources.finish();
     a->tail = std::move(tail);
+    a->sha256 = whole.result();
     if (progress)
         progress(a->size, a->size);
     return a;
@@ -1882,6 +1912,33 @@ ReplaySources EventHub::replaySources() const {
 }
 EventHub::ReplayArchivePtr EventHub::replayArchive() const {
     return m_replayArchive;
+}
+QString EventHub::replayFilePath(const ReplayArchivePtr &a) {
+    return a ? a->path : QString{};
+}
+QByteArray EventHub::replayFileSha256(const ReplayArchivePtr &a) {
+    return a ? a->sha256 : QByteArray{};
+}
+bool EventHub::inspectReplayEvent(const ReplayArchivePtr &a, quint64 seq, qint64 ns, RawEvent *row,
+                                  QString *error) {
+    if (error)
+        error->clear();
+    if (!a || !row || !seq || ns < 0)
+        return fail(error, QStringLiteral("没有可核验的原始事件"));
+    const auto it = std::lower_bound(a->blocks.cbegin(), a->blocks.cend(), seq,
+                                     [](const auto &b, quint64 target) { return b.lastSeq < target; });
+    if (it == a->blocks.cend() || seq < it->firstSeq || ns < it->firstNs || ns > it->lastNs)
+        return fail(error, QStringLiteral("当前记录不存在这个原始序号与纳秒时标"));
+    QFile f;
+    QVector<RawEvent> rows;
+    if (!a->open(f, error) || !a->readBlock(f, int(it - a->blocks.cbegin()), rows, error))
+        return false;
+    for (const auto &r : rows)
+        if (r.seq == seq && r.monoNs == ns) {
+            *row = r;
+            return true;
+        }
+    return fail(error, QStringLiteral("当前记录不存在这个原始序号与纳秒时标"));
 }
 quint64 EventHub::replayArchiveEventCount() const {
     return m_replayArchive ? m_replayArchive->count : 0;

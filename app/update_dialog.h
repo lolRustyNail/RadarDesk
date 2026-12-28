@@ -13,6 +13,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
@@ -38,8 +39,9 @@ inline std::unique_ptr<PendingInstall> pendingInstall;
 
 class UpdateDialog final : public QDialog {
 public:
-    explicit UpdateDialog(QWidget *parent,std::function<bool()> idle,std::unique_ptr<Transport> transport={},bool autoCheck=true)
-        :QDialog(parent),idle_(std::move(idle)),fetch_(transport?std::move(transport):std::make_unique<Fetch>()){
+    explicit UpdateDialog(QWidget *parent,std::function<bool()> idle,std::function<bool(QWidget *)> saveProject,
+                          std::unique_ptr<Transport> transport={},bool autoCheck=true)
+        :QDialog(parent),idle_(std::move(idle)),saveProject_(std::move(saveProject)),fetch_(transport?std::move(transport):std::make_unique<Fetch>()){
         setWindowTitle(QStringLiteral("RadarDesk · 软件更新"));resize(540,390);
         auto *layout=new QVBoxLayout(this);
         state_=new QLabel(QStringLiteral("当前版本：%1").arg(qApp->applicationVersion()),this);
@@ -49,14 +51,28 @@ public:
         layout->addWidget(releases_,0,Qt::AlignLeft);
         connect(releases_,&QPushButton::clicked,this,[]{QDesktopServices::openUrl(QUrl(ReleasePage));});
         notes_=new QPlainTextEdit(this);notes_->setObjectName("updateNotes");notes_->setReadOnly(true);notes_->setPlaceholderText(QStringLiteral("发布说明（纯文本）"));layout->addWidget(notes_);
+        auto *transfer=new QHBoxLayout;
+        progress_=new QProgressBar(this);progress_->setObjectName("updateProgress");
+        // The byte/percentage label above already provides the exact value.
+        // Keep the themed fill visually clean instead of painting a second
+        // potentially low-contrast number across two progress colors.
+        progress_->setTextVisible(false);progress_->setAccessibleName(QStringLiteral("更新下载进度"));
+        cancelRequest_=new QPushButton(QStringLiteral("取消本次请求"),this);cancelRequest_->setObjectName("updateCancelRequest");cancelRequest_->setAutoDefault(false);
+        transfer->addWidget(progress_,1);transfer->addWidget(cancelRequest_);layout->addLayout(transfer);
+        progress_->hide();cancelRequest_->hide();
         auto *row=new QHBoxLayout;check_=new QPushButton(QStringLiteral("检查更新"),this);download_=new QPushButton(QStringLiteral("下载并校验"),this);
-        install_=new QPushButton(QStringLiteral("关闭并安装"),this);auto *close=new QPushButton(QStringLiteral("取消 / 关闭"),this);
+        install_=new QPushButton(QStringLiteral("关闭并安装"),this);auto *close=new QPushButton(QStringLiteral("关闭窗口"),this);
+        close->setToolTip(QStringLiteral("关闭将取消当前请求，并删除尚未交接给安装器的暂存安装包。"));
         check_->setObjectName("updateCheck");download_->setObjectName("updateDownload");install_->setObjectName("updateInstall");close->setObjectName("updateCancel");
         for(auto *b:{check_,download_,install_,close}){b->setAutoDefault(false);row->addWidget(b);}layout->addLayout(row);
         download_->setEnabled(false);install_->setEnabled(false);
         connect(check_,&QPushButton::clicked,this,[this]{checkNow();});
         connect(download_,&QPushButton::clicked,this,[this]{downloadNow();});
         connect(install_,&QPushButton::clicked,this,[this]{confirmInstall();});
+        connect(cancelRequest_,&QPushButton::clicked,this,[this]{
+            if(!fetch_->busy())return;
+            cancelledRequest_=true;fetch_->cancel(QStringLiteral("已取消此次请求，可重新检查或下载"));
+        });
         connect(close,&QPushButton::clicked,this,&QDialog::reject);
         // Only the user's explicit opening of this dialog starts a manual query.
         if(autoCheck)QTimer::singleShot(0,this,[this]{if(isVisible())checkNow();});
@@ -69,9 +85,14 @@ public:
 protected:
     void reject() override { closing_=true;fetch_->cancel();QDialog::reject(); }
 private:
-    std::function<bool()> idle_;std::unique_ptr<Transport> fetch_;QLabel *state_;QPlainTextEdit *notes_;QPushButton *check_,*download_,*install_,*releases_;
-    std::optional<Release> release_;std::unique_ptr<QTemporaryDir> folder_;bool ready_=false,accepted_=false,closing_=false;
-    void busy(bool b){check_->setEnabled(!b);download_->setEnabled(!b&&release_.has_value()&&!ready_);install_->setEnabled(!b&&ready_);}
+    std::function<bool()> idle_;std::function<bool(QWidget *)> saveProject_;
+    std::unique_ptr<Transport> fetch_;QLabel *state_;QPlainTextEdit *notes_;QPushButton *check_,*download_,*install_,*releases_,*cancelRequest_;QProgressBar *progress_;
+    std::optional<Release> release_;std::unique_ptr<QTemporaryDir> folder_;bool ready_=false,accepted_=false,closing_=false,cancelledRequest_=false;
+    void busy(bool b){
+        check_->setEnabled(!b);download_->setEnabled(!b&&release_.has_value()&&!ready_);install_->setEnabled(!b&&ready_);
+        progress_->setVisible(b);cancelRequest_->setVisible(b);
+        if(b){progress_->setRange(0,0);cancelledRequest_=false;}
+    }
     void failed(const QString &e){ready_=false;folder_.reset();if(closing_)return;state_->setText(QStringLiteral("更新未完成：%1。当前安装未修改。").arg(e));busy(false);}
     void checkNow(){
         if(fetch_->busy())return;
@@ -79,7 +100,7 @@ private:
         releases_->hide();
         fetch_->metadata(qApp->applicationVersion(),[this](Check result){
             if(closing_)return;
-            if(!result.parsed){releases_->show();failed(result.error);return;}
+            if(!result.parsed){if(!cancelledRequest_)releases_->show();failed(result.error);return;}
             if(result.advisory){
                 const auto &notice=*result.advisory;
                 const QString status=notice.newer?QStringLiteral("公开发布记录中列出较新版本 %1（仅提示，待核验）").arg(notice.newer->text)
@@ -103,21 +124,39 @@ private:
             folder_=std::make_unique<QTemporaryDir>(QDir::tempPath()+QStringLiteral("/RadarDesk-update-XXXXXX"));
             if(!folder_->isValid()){failed(QStringLiteral("无法建立独立临时目录"));return;}
             const auto target=folder_->filePath(r.installer.name);state_->setText(QStringLiteral("正在下载安装包并流式校验（可取消）…"));
-            fetch_->installer(r,target,[this](bool success,QByteArray,QString err){
+            fetch_->installer(r,target,[this,r](bool success,QByteArray,QString err){
                 if(!success){failed(err);return;}ready_=true;
-                state_->setText(QStringLiteral("安装包已完成长度与 SHA-256 验证（不是数字签名）。仅在无活动采集、录制、回放、发送授权时可安装。请先保存当前工程；不要跳过 Windows 安全提示。"));
+                state_->setText(QStringLiteral("%1 安装包已完成长度与 SHA-256 验证（不是数字签名）。安装前可保存当前工程。新版独立安装，保留旧版本；安装后请从新版快捷方式启动。不要跳过 Windows 安全提示。").arg(r.ver.text));
                 busy(false);if(!idle_())state_->setText(state_->text()+QStringLiteral(" 当前工作台忙，请关闭测量或其它工作台，再试关闭并安装。"));
             },[this](qint64 n,qint64 total){
-                if(total>0&&state_)state_->setText(QStringLiteral("正在下载并校验：%1 / %2 MiB（%3%），可取消。")
-                    .arg(double(n)/(1024*1024),0,'f',1).arg(double(total)/(1024*1024),0,'f',1).arg(100*n/total));
+                if(total>0&&state_){
+                    const auto percent=int(qBound(qint64(0),100*n/total,qint64(100)));
+                    progress_->setRange(0,100);progress_->setValue(percent);
+                    state_->setText(QStringLiteral("正在下载并校验：%1 / %2 MiB（%3%），可取消。")
+                        .arg(double(n)/(1024*1024),0,'f',1).arg(double(total)/(1024*1024),0,'f',1).arg(percent));
+                }
             });
         });
     }
     void confirmInstall(){
         if(!ready_||fetch_->busy()||!folder_||!release_)return;
         if(!idle_()){QMessageBox::warning(this,QStringLiteral("工作台仍在使用"),QStringLiteral("请返回主界面停止采集、录制、回放或授权并保存工程。不会强制关闭或启动安装。"));return;}
-        if(QMessageBox::question(this,QStringLiteral("确认退出并安装"),QStringLiteral("安装器已做来源、长度与 SHA-256 校验，但不是数字签名认证。请确认当前工程已保存。关闭 RadarDesk 并启动安装器？安装完成由安装器显示。"),QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-        if(!idle_()){state_->setText(QStringLiteral("工作台已变为活动状态，未安装。"));return;}
+        QMessageBox confirm(QMessageBox::Question,QStringLiteral("确认退出并安装"),
+            QStringLiteral("安装器已做来源、长度与 SHA-256 校验，但不是数字签名认证。要先保存当前工程吗？\n安装完成由安装器显示，旧版本不会被覆盖。"),
+            QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
+        confirm.button(QMessageBox::Save)->setText(QStringLiteral("保存工程并退出"));
+        confirm.button(QMessageBox::Discard)->setText(QStringLiteral("不保存并退出"));
+        confirm.button(QMessageBox::Cancel)->setText(QStringLiteral("取消"));
+        confirm.button(QMessageBox::Save)->setEnabled(bool(saveProject_));
+        confirm.setDefaultButton(QMessageBox::Cancel);confirm.setEscapeButton(QMessageBox::Cancel);
+        const int choice=confirm.exec();
+        if(choice!=QMessageBox::Save&&choice!=QMessageBox::Discard)return;
+        if(closing_||!idle_()){state_->setText(QStringLiteral("工作台已变为活动状态，未安装。"));return;}
+        if(choice==QMessageBox::Save&&(!saveProject_||!saveProject_(this))){
+            state_->setText(QStringLiteral("工程未保存，程序未退出。已校验的安装包仍保留，可再试关闭并安装。"));
+            return;
+        }
+        if(closing_||!idle_()){state_->setText(QStringLiteral("工作台已变为活动状态，未安装。"));return;}
         accepted_=true;QDialog::accept();
     }
 };

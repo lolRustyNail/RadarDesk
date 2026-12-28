@@ -1220,6 +1220,12 @@ void MainWindow::buildMenusAndToolbar() {
     playAction->setShortcut(QKeySequence("Ctrl+Shift+P"));
     auto *marker = session->addAction(QStringLiteral("添加事件书签"), this, &MainWindow::mark);
     marker->setShortcut(Qt::Key_F8);
+    auto *review =
+        session->addAction(QStringLiteral("核对书签来源…"), this, &MainWindow::showBookmarkSourceReview);
+    review->setObjectName("reviewBookmarkSources");
+    connect(session, &QMenu::aboutToShow, this, [this, review] {
+        review->setEnabled(hub_->replayMode() && bool(hub_->replayArchive()) && !bookmarks_.isEmpty());
+    });
     auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
     help->addAction(QStringLiteral("关于 RadarDesk"), this, [this] {
         QMessageBox::information(
@@ -1437,6 +1443,10 @@ void MainWindow::buildTree() {
     // single-click route. Resolving the same marker twice is idempotent.
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
         const auto key = item->data(0, Qt::UserRole).toString();
+        if(key==QStringLiteral("review:bookmarks") && item->isSelected()) {
+            showBookmarkSourceReview();
+            return;
+        }
         if (key.startsWith("mark:")) {
             goMarker(key.mid(5).toULongLong());
             if (deviceFirst_ && tree_->currentItem() &&
@@ -1470,6 +1480,8 @@ void MainWindow::buildTree() {
                 dbcBrowser_->setChannel(act.mid(4));
             } else if (act.startsWith("view:")) showWorkspaceView(act.mid(5));
             else if (act.startsWith("custom:")) applyNamedWorkspace(act.mid(7));
+            else if (act == "review:bookmarks")
+                showBookmarkSourceReview();
             else if (act.startsWith("mark:")) {
                 // The device-first itemClicked guard above also covers a Ctrl-deselected bookmark.
                 goMarker(act.mid(5).toULongLong());
@@ -1489,6 +1501,10 @@ void MainWindow::buildTree() {
                 QString error;
                 if(!openReplayAt(referencedRecordPath_,&error))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
             }
+            return;
+        }
+        if (act == "review:bookmarks") {
+            showBookmarkSourceReview();
             return;
         }
         if (act == "trace")
@@ -1702,6 +1718,8 @@ void MainWindow::updateTree() {
                                                                        : QStringLiteral(" · 最近文件")));
     else
         item(session, QStringLiteral("当前未写入文件"));
+    if (hasBookmarkSourceReview())
+        item(session, QStringLiteral("待核对书签 · 查看来源…"), "review:bookmarks");
     for (auto m : markers_) {
         auto *row =
             item(session,
@@ -2360,7 +2378,7 @@ void MainWindow::activateBookmarks() {
     const auto file = openingReplayPath_.isEmpty() ? recordPath_ : openingReplayPath_;
     QVector<Bookmark> active;
     for (const auto &mark : bookmarks_) {
-        if (hub_->replayMode() ? (!file.isEmpty() && mark.file == file) : (mark.scene == sceneGeneration_))
+        if (bookmarkActive(mark))
             active.append(mark);
     }
     std::sort(active.begin(), active.end(), [](const Bookmark &a, const Bookmark &b) {
@@ -2394,9 +2412,7 @@ void MainWindow::removeCurrentBookmark(quint64 seq) {
     if (!seq || !markerTimes_.contains(seq) || !openingReplayPath_.isEmpty()) return;
     const auto time = markerTimes_.value(seq);
     const auto removed = bookmarks_.removeIf([&](const Bookmark &mark) {
-        const bool current = hub_->replayMode()
-            ? !recordPath_.isEmpty() && mark.file == recordPath_
-            : mark.scene == sceneGeneration_;
+        const bool current = bookmarkActive(mark);
         return current && mark.seq == seq && mark.monoNs == time;
     });
     if (!removed) return;
@@ -2442,7 +2458,7 @@ bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label,
         return false;
     QString file;
     if (hub_->replayMode())
-        file = recordPath_;
+        file = EventHub::replayFilePath(hub_->replayArchive());
     else if (recordScene_ == sceneGeneration_ && !liveRecordPath_.isEmpty() && seq >= recordStartSeq_ &&
              (hub_->recording() || (recordEndSeq_ >= recordStartSeq_ && seq <= recordEndSeq_)))
         file = liveRecordPath_;
@@ -2450,14 +2466,15 @@ bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label,
     for (auto &existing : bookmarks_) {
         if (existing.seq != seq || existing.monoNs != monoNs)
             continue;
-        const bool same = hub_->replayMode() ? (!file.isEmpty() && existing.file == file)
-                                             : (existing.scene == sceneGeneration_);
+        const bool same = bookmarkActive(existing);
         if (!same)
             continue;
         if (existing.label != normalizedLabel && !existing.label.contains(normalizedLabel))
             existing.label = (existing.label + QStringLiteral(" / ") + normalizedLabel).left(128);
         if (existing.file.isEmpty() && !file.isEmpty())
             existing.file = file;
+        if (!file.isEmpty() && existing.fileSha256.isEmpty() && !hub_->replayMode())
+            existing.fileSha256 = hub_->finishedRecordingSha256(file);
         // One marker per exact event. A fresh explicit manual mark can
         // retarget it; an overlapping passive subscription cannot steal it.
         if (!viewId.isEmpty() && (manual || (existing.viewId.isEmpty() && !existing.viewRemoved))) {
@@ -2473,8 +2490,10 @@ bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label,
         statusBar()->showMessage(QStringLiteral("书签上限 500；请保存/另建项目或删除书签"), 3500);
         return false;
     }
-    bookmarks_.append(
-        Bookmark{seq, monoNs, file, normalizedLabel, hub_->replayMode() ? 0 : sceneGeneration_, viewId, false});
+    const auto content = hub_->replayMode() ? EventHub::replayFileSha256(hub_->replayArchive())
+                                            : hub_->finishedRecordingSha256(file);
+    bookmarks_.append(Bookmark{seq, monoNs, file, normalizedLabel, hub_->replayMode() ? 0 : sceneGeneration_,
+                               viewId, false, content});
     activateBookmarks();
     updateTree();
     updateTimeline();
@@ -2641,10 +2660,20 @@ void MainWindow::syncSessionUi() {
     if (!sessions_)
         return;
     const bool recording = hub_->recording();
-    if (wasRecording_ && !recording && recordScene_ == sceneGeneration_) {
-        recordEndSeq_ = hub_->health().lastRecordedSequence;
+    // The bounded writer may stop accepting while its final footer is still being written.
+    // Reconcile once, only after the writer has joined; never hash the file on the UI thread.
+    if (!recording && recordScene_ == sceneGeneration_ && !liveRecordPath_.isEmpty() &&
+        appliedRecordingIdentity_.isEmpty()) {
+        const auto digest = hub_->finishedRecordingSha256(liveRecordPath_);
+        if (digest.size() == 32) {
+            appliedRecordingIdentity_ = digest;
+            recordEndSeq_ = hub_->health().lastRecordedSequence;
+            for (auto &m : bookmarks_)
+                if (m.fileSha256.isEmpty() && m.scene == recordScene_ && m.file == liveRecordPath_ &&
+                    m.seq >= recordStartSeq_ && m.seq <= recordEndSeq_)
+                    m.fileSha256 = digest;
+        }
     }
-    wasRecording_ = recording;
     if (sessionUiPath_ != recordPath_ || sessionUiRecording_ != recording) {
         sessionUiPath_ = recordPath_;
         sessionUiRecording_ = recording;
@@ -2685,6 +2714,7 @@ bool MainWindow::startRecordingAt(const QString &path, QString *error) {
         return false;
     }
     const auto events = hub_->snapshot();
+    appliedRecordingIdentity_.clear();
     liveRecordPath_ = normalized;
     recordScene_ = sceneGeneration_;
     recordStartSeq_ = events.isEmpty() ? 1 : events.last().seq + 1;
@@ -2863,7 +2893,7 @@ void MainWindow::addUpdateAction(QMenu *help) {
         // The stack-child dialog must end before closing its parent.
         std::unique_ptr<updates::PendingInstall> install;
         {
-            updates::UpdateDialog dialog(this, idle);
+            updates::UpdateDialog dialog(this, idle, [this](QWidget *parent){return chooseSaveProject(false,parent);});
             if (dialog.exec() == QDialog::Accepted) install = dialog.take();
         }
         if (!install) return;
@@ -3336,6 +3366,8 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
         if (m.file.isEmpty()) continue;
         QJsonObject mark{{"seq", QString::number(m.seq)}, {"monoNs", QString::number(m.monoNs)},
                          {"file", portableRef(m.file)}, {"label", m.label}};
+        if (m.fileSha256.size() == 32)
+            mark["recordSha256"] = QString::fromLatin1(m.fileSha256.toHex());
         if (!m.viewId.isEmpty()) mark["sourceView"] = m.viewId;
         if (m.viewRemoved) mark["sourceViewRemoved"] = true;
         marks.append(mark);
@@ -3441,6 +3473,19 @@ bool MainWindow::openProject(const QString &path, QString *error) {
     }
     if (deviceFirst_ && !validateWorkspaceRegistry(incoming,error)) return false;
     const auto inputObject=doc.object();
+    if (version >= 3)
+        for (const auto &entry : inputObject.value("bookmarksV3").toArray()) {
+            const auto m = entry.toObject();
+            if (!m.contains("recordSha256"))
+                continue;
+            const auto v = m.value("recordSha256");
+            const auto hex = v.toString().toLatin1();
+            if (!v.isString() || hex.size() != 64 || QByteArray::fromHex(hex).toHex() != hex.toLower()) {
+                if (error)
+                    *error = QStringLiteral("工程书签的原始记录 SHA-256 无效；没有载入工程或降级为旧书签。");
+                return false;
+            }
+        }
     if(deviceFirst_&&version==5){
         const auto reject=[&](const QString &text){if(error)*error=text;return false;};
         if(inputObject.contains("workspacePresentation")&&
@@ -3663,8 +3708,9 @@ bool MainWindow::openProject(const QString &path, QString *error) {
                 const auto id = m["sourceView"].toString();
                 const bool missing = m["sourceViewRemoved"].toBool() ||
                                      (!id.isEmpty() && !isBookmarkView(id));
-                bookmarks_.append(Bookmark{seq, ns, file, m["label"].toString().left(128), 0,
-                                           isBookmarkView(id) ? id : QString(), missing});
+                bookmarks_.append(Bookmark{
+                    seq, ns, file, m["label"].toString().left(128), 0, isBookmarkView(id) ? id : QString(),
+                    missing, QByteArray::fromHex(m.value("recordSha256").toString().toLatin1())});
             }
         }
     } else {
@@ -3677,7 +3723,8 @@ bool MainWindow::openProject(const QString &path, QString *error) {
             const auto seq = v.toString().toULongLong(&seqOk);
             const auto ns = times[v.toString()].toString().toLongLong(&timeOk);
             if (seqOk && seq && timeOk && ns >= 0 && !legacyFile.isEmpty())
-                bookmarks_.append(Bookmark{seq, ns, legacyFile, QStringLiteral("旧版书签"), 0, {}, false});
+                bookmarks_.append(
+                    Bookmark{seq, ns, legacyFile, QStringLiteral("旧版书签"), 0, {}, false, {}});
         }
     }
     referencedRecordPath_ = localReference(o["recordPath"].toString());
@@ -3995,7 +4042,7 @@ void MainWindow::goMarker(quint64 seq) {
     bool originRemoved = false;
     if (deviceFirst_ && markerTimes_.contains(seq)) {
         for (const auto &mark : bookmarks_) {
-            const bool current = hub_->replayMode() ? mark.file == recordPath_ : mark.scene == sceneGeneration_;
+            const bool current = bookmarkActive(mark);
             if (current && mark.seq == seq && mark.monoNs == markerTimes_.value(seq)) {
                 origin = mark.viewId;
                 originRemoved = mark.viewRemoved || (!origin.isEmpty() && !isBookmarkView(origin));

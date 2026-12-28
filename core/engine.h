@@ -186,6 +186,14 @@ class EventHub : public QObject {
                                           ReplayCancel = {}, ReplayProgress = {});
     bool installPreparedReplay(const ReplayArchivePtr &, QString *error = nullptr);
     ReplayArchivePtr replayArchive() const;
+    // Full original file bytes; cached only after validation. Not publisher authentication.
+    static QString replayFilePath(const ReplayArchivePtr &archive);
+    static QByteArray replayFileSha256(const ReplayArchivePtr &archive);
+    // Read at most one validated index block; no cursor, selection, recording or transport mutation.
+    static bool inspectReplayEvent(const ReplayArchivePtr &, quint64 seq, qint64 ns, RawEvent *row,
+                                   QString *error = nullptr);
+    // Empty until the writer has closed a complete file; no disk access on query.
+    QByteArray finishedRecordingSha256(const QString &path) const;
     ReplaySources replaySources() const;
     static PreparedSeekPtr prepareReplaySeek(const ReplayArchivePtr &, qint64 relativeNs,
                                              QString *error = nullptr, ReplayCancel = {}, ReplayProgress = {});
@@ -260,6 +268,8 @@ class EventHub : public QObject {
     QElapsedTimer m_replayWall;
     QQueue<RawEvent> m_tx, m_pending, m_history;
     ReplayArchivePtr m_replayArchive;
+    QString m_finishedRecordingPath;
+    QByteArray m_finishedRecordingSha256;
     QJsonObject m_replayConfig;
     QHash<QString, quint64> m_sourceSeq;
     struct ExternalSource {

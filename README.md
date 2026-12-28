@@ -1,3 +1,9 @@
+# RadarDesk 0.10.15-preview · Source-verified bookmarks, update workflow and compact settings
+
+- Persist each bookmark's exact original record SHA-256, portable path, sequence and nanosecond timestamp. If bytes have been replaced at the same path, the old bookmark is not reactivated; a renamed or copied same-content file and legacy paths without a known digest require explicit source review before linking. Supported ASC and native JSONL inputs stay unmodified; only an explicitly saved project persists an intentional association.
+- Update progress is readable and individually cancellable; before closing for installation choose Save project, Discard, or Cancel (default). A rejected/cancelled save leaves the workbench open and verified temporary installer available for retry. The idle-state recheck, exact asset digest/path verification, single-use handoff and normal-close requirements remain in force. No automatic install, hardware access or real TX was performed in validation.
+- Settings content scrolls at narrow high-DPI window sizes, keeping safety notices and OK/Cancel reachable. Font and appearance preferences do not change hardware gates. See [bookmark source review](docs/BOOKMARK_PROVENANCE.md), [updates](docs/UPDATE_WORKFLOW.md), and [testing](TESTING.md).
+
 # RadarDesk 0.10.14-preview · Exact receive navigation, read-only ASC and independent TX receipts
 
 - Open an exact physical CAN endpoint's receive reader from Explorer, or explicitly select its visible endpoint then choose DBC. Existing independent readers and DBC mappings are not silently rebound. Deselect, project renewal and archive transitions preserve the intended identity; bookmark selection is archive-specific.

@@ -1,3 +1,9 @@
+# RadarDesk 0.10.15-preview — Persisted bookmark provenance and clearer update / settings controls
+
+- Persist original file SHA-256 alongside bookmark path, sequence and nanosecond time. Reject same-path replacements; explicitly review matching-content moved files and unresolved older projects before associating. Native and supported ASC records remain read-only. Source protection prevents project Save from overwriting even inactive bookmark-only record paths.
+- Readable update transfer status/progress, cancellable current request, and explicit Save project / Discard / Cancel before normal exit-to-install. Failed or cancelled save leaves the verified temporary package and running workbench untouched. No automatic install; validated asset metadata and idle-state checks remain fail-closed.
+- Scrollable small high-DPI settings retains complete safety notice and actions; theme/font preference edits never authorize physical TX or connect hardware.
+
 # RadarDesk 0.10.14-preview — Exact endpoint and read-only file analysis
 
 - Exact endpoint navigation and archive-qualified bookmark selections; explicit DBC channel selection and native RX row-to-signal/scope inspection retain source identity and existing independent windows.
