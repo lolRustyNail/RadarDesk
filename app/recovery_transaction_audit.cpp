@@ -21,6 +21,8 @@ enum class Case { Save, Cancel, Collision, ReplaceAtPicker, Switch, Close, Delet
 struct Seen {
     bool source=false, target=false, progress=false, responsive=false, privateTarget=false, acted=false,
          success=false, warning=false, updateBlocked=false;
+    bool timeout=false;
+    QString notice;
     int ticks=0;
 };
 bool writeInterrupted(const QString &path,int count) {
@@ -39,9 +41,23 @@ Seen exercise(MainWindow *w,Case op,const QString &source,const QString &target,
         if(a->text().contains(QStringLiteral("恢复中断记录"))) {action=a;break;}
     if(!action || !action->isEnabled())return seen;
     QPointer<MainWindow> owner(w);
-    QTimer poll;poll.setInterval(5);
+    QTimer poll, watchdog;poll.setInterval(5);
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog,&QTimer::timeout,&watchdog,[&]{
+        seen.timeout=true;
+        qWarning()<<"RECOVERY_UI_TIMEOUT"<<int(op)<<"paths"<<seen.source<<seen.target<<"action"<<seen.acted
+                  <<"progress"<<seen.ticks<<"modal"<<(QApplication::activeModalWidget()?QApplication::activeModalWidget()->windowTitle():QString());
+        if (auto *d=qobject_cast<QDialog*>(QApplication::activeModalWidget())) d->reject();
+        for(auto *top:QApplication::topLevelWidgets())
+            if(top->isVisible()&&top->objectName()=="recoverPrefixProgress")
+                if(auto *b=top->findChild<QPushButton*>("cancelRecoverPrefix")) b->click();
+    });
+    watchdog.start(20000);
+    qInfo()<<"RECOVERY_UI_BEGIN"<<int(op);
     QObject::connect(&poll,&QTimer::timeout,&poll,[&]{
         if(auto *m=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){
+            seen.notice=m->windowTitle()+": "+m->text();
+            qInfo().noquote()<<"RECOVERY_UI_DIALOG"<<int(op)<<seen.notice;
             if(m->windowTitle()==QStringLiteral("恢复前缀已写入独立文件")){
                 seen.success=m->text().contains(QStringLiteral("有效连续前缀"))&&
                              m->text().contains(QStringLiteral("遗失数据未知"));
@@ -88,7 +104,9 @@ Seen exercise(MainWindow *w,Case op,const QString &source,const QString &target,
         default: break;
         }
     });
-    poll.start();action->trigger();poll.stop();return seen;
+    poll.start();action->trigger();poll.stop();watchdog.stop();
+    qInfo()<<"RECOVERY_UI_END"<<int(op)<<seen.source<<seen.target<<seen.progress<<seen.acted<<seen.success<<seen.warning<<"ticks"<<seen.ticks<<"timeout"<<seen.timeout<<"target"<<QFileInfo(target).isFile()<<QFileInfo(target).size();
+    return seen;
 }
 } // namespace
 int runRecoveryTransactionAudit(MainWindow &w) {
@@ -108,13 +126,16 @@ int runRecoveryTransactionAudit(MainWindow &w) {
         QPointer<MainWindow> other;
         if(op==Case::Close||op==Case::Delete){other=new MainWindow(nullptr,false,true);other->show();}
         const auto saw=exercise(other ? other.data() : &w,op,src,dst,complete);
-        check(saw.source&&saw.target,"actual source and new-destination pickers");
+        check(saw.source&&saw.target&&!saw.timeout,"actual source and new-destination pickers (no watchdog)");
         if(op!=Case::ReplaceAtPicker)
             check(saw.progress&&saw.privateTarget&&saw.responsive&&saw.updateBlocked&&saw.ticks>=2,"responsive nonmodal workbench, no visible partial output or installer handoff");
         check(saw.acted,"real intervention reached");
         if(op==Case::Save){
             QString why;EventHub replay;
-            check(saw.success&&!saw.warning&&replay.loadReplay(dst,&why)&&replay.totalCount()==33017&&!replay.txArmed(),"completed full prefix admits strict offline replay");
+            const bool opened=replay.loadReplay(dst,&why);
+            if(!saw.success||saw.warning||!opened||replay.totalCount()!=33017)
+                qCritical().noquote()<<"RECOVERY_UI_OPEN_DIAGNOSTIC"<<saw.notice<<"loader"<<why<<"rows"<<replay.totalCount()<<"files"<<QDir(dir.path()).entryList(QDir::Files);
+            check(saw.success&&!saw.warning&&opened&&replay.totalCount()==33017&&!replay.txArmed(),"completed full prefix admits strict offline replay");
         }else if(op==Case::Collision){
             QFile f(dst);check(!saw.success&&saw.warning&&f.open(QIODevice::ReadOnly)&&f.readAll()=="other","concurrent target protected");
         }else{
