@@ -1,3 +1,15 @@
+# Software verification — RadarDesk v0.10.8-preview candidate
+
+Integrated against exact previously published main `668728b1973bc8e9c15e76a20807113a58171a35` (v0.10.7-preview). Three independent candidate heads were verified before this integration:
+
+| Candidate and exact head | Independent native CI | Independent CTest (Linux / Windows) |
+| --- | --- | --- |
+| Original bookmark window restoration, `63c387b089843a4d1f165d37a697518dcbfbe165` | [52223422277](https://github.com/lolRustyNail/RadarDesk/actions/runs/52223422277) | 91/91 · 90/90 |
+| Logical CAN DBC entry points, `465b371d535cee208961123d50162f30d0c88de7` | [52225428789](https://github.com/lolRustyNail/RadarDesk/actions/runs/52225428789) | 92/92 · 91/91 |
+| Explorer selection and focus frame, `523bdd3beb0eb494376c144db66a914059733e32` | [52229732874](https://github.com/lolRustyNail/RadarDesk/actions/runs/52229732874) | 90/90 · 89/89 |
+
+All three independent runs also completed their native Windows portable/package/install/uninstall gates; candidate branches skipped release. The bookmark and DBC branches shared five files, but their line-edit intervals relative to the common base were disjoint; merge preserved both edits, the separate Explorer change and every prior CTest registration. The only new CTest registrations are `bookmark_window_gui`, `dbc_channel_entry_gui` and `dbc_channel_entry_hidpi`; Explorer frame geometry and rendered border checks extend the four existing UI audits. Expected integrated suites: Linux 93, Windows 92. Independent results do not prove the integrated build. This exact 0.10.8 candidate must pass native Linux and Windows, all packaging/installation and release-policy gates; publication may occur only via authorized, verified main CI. No real device, vehicle bus or live cross-version updater installation is claimed.
+
 # Software verification — RadarDesk v0.10.7-preview
 
 ## 200U bundled runtime and installer directory/desktop changes

@@ -1,3 +1,10 @@
+# RadarDesk 0.10.8-preview · Bookmark navigation, DBC mappings and Explorer polish
+
+- Double-click a bookmark to reveal the original analysis-window instance and locate its exact raw event. Existing filters/bindings remain intact; missing/deleted source windows or evicted events are not substituted. Window identity persists with recording-associated bookmarks; old projects retain event-only navigation.
+- Right-click a CAN0/CAN1 endpoint to import, replace or repair that logical channel's DBC. Mapping status is visible in the Explorer; the dictionary offers the same operation directly, including via Device → DBC database management in an offline project. A canceled or invalid input does not replace a valid definition.
+- The Explorer retains a consistent one-pixel frame around its viewport when selection, hover or focus changes.
+- This preview retains the reviewed bundled ZLG 200U runtime, separate driver/VC++ 2013 x64 prerequisites, directory chooser, version-specific shortcuts and explicitly confirmed updater workflow. [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases) · [Installer](WINDOWS-INSTALL.md) · [Testing](TESTING.md).
+
 # RadarDesk 0.10.7-preview · Bundled ZLG 200U and configurable Windows installation
 
 - Integrated Codex's reviewed UI cleanup: concise offline controls, distinct instrument icons and labels, clearer empty/replay states, and compact Trace/terminal telemetry without hiding nonzero errors. The ZLG bundled SDK check and explicit hardware/TX gates remain intact.

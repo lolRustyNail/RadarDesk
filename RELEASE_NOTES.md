@@ -1,3 +1,10 @@
+# RadarDesk 0.10.8-preview — Bookmark restoration, channel DBC management and Explorer frame
+
+- Bookmarks now retain the exact originating analysis-window instance and native tree activation reopens hidden windows without duplicating them. Exact event identity, view filters and physical/replay bindings are respected; missing events and deleted source windows are not replaced by other data. Backward-compatible project metadata keeps existing bookmarks usable.
+- Each CAN0/CAN1 endpoint provides a channel-specific DBC import/replace/repair context action and shows mapping status. DBC dictionary import operates on the selected logical channel, and Device → DBC database management works offline. File-menu import is removed. Failed replacement/cancellation preserves the prior valid mapping; project recovery and recording-start definition provenance remain independent.
+- Stable Explorer frame spacing in selected, hovered, focused and unfocused states, including narrow and high-DPI layouts.
+- No changes to real-device/TX permissions, bundled SDK, update trust policy or version-isolated installer behavior. [Upgrade and installation](WINDOWS-INSTALL.md) · [Testing](TESTING.md).
+
 # RadarDesk 0.10.7-preview — Bundled ZLG 200U and configurable installation
 
 - Integrated Codex workspace cleanup: distinct instrument icons, streamlined offline controls and empty/replay presentation, concise Trace/terminal zero-state counters, explicit nonzero error visibility. Combined CAN device panel retains automatic bundled SDK discovery, advanced-path reset and explicit listen-only/active-bench safety state.

@@ -3,6 +3,10 @@
 #include "app/mainwindow.h"
 #include "app/terminal_view_test_helpers.h"
 #include "ui/free_workspace_canvas.h"
+#include "ui/theme.h"
+#include <QtMath>
+#include <QImage>
+#include <QPixmap>
 #include "ui/device_workspace_widgets.h"
 #include <QAction>
 #include <QAbstractItemView>
@@ -294,6 +298,98 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     check(tree&&inside(&w,tree)&&treeEntry("add-device")&&treeEntry("add-view")&&
           welcomeDevice&&!welcomeDevice->isVisible()&&welcomeView&&!welcomeView->isVisible()&&demo&&inside(&w,demo),
           "visible tree owns both creation routes; welcome offers a real standalone offline demo without duplicate add buttons");
+    // Use the actual Explorer and its platform-rendered pixels rather than a
+    // QSS string assertion or a mock tree. Check both edges at every physical
+    // pixel down the selected row, not just a pixel above/below the highlight.
+    if (tree && projectDock && treeEntry("group:devices") && treeEntry("group:views")) {
+        const int savedWidth = projectDock->width();
+        int narrowWidth = 0;
+        for (const int requested : {194, 300}) {
+            w.resizeDocks({projectDock}, {requested}, Qt::Horizontal);
+            settle(70);
+            if (!narrowWidth) narrowWidth = tree->width();
+            else check(tree->width() > narrowWidth + 20, "Explorer audit exercised distinct narrow and wide dock allocations");
+            tree->setFocus(Qt::MouseFocusReason);
+            clickEntry("group:devices");
+            const auto row = tree->visualItemRect(treeEntry("group:devices"));
+            const auto hoverRow = tree->visualItemRect(treeEntry("group:views"));
+            check(tree->hasFocus() && tree->currentItem() == treeEntry("group:devices") &&
+                  treeEntry("group:devices")->isSelected(), "mouse selected the requested native Explorer item");
+            const auto focusedViewport = mapped(tree, tree->viewport());
+            const auto inspectPixels = [&](bool focused, const QString &state) {
+                const auto &t = theme::tokens();
+                const auto image = tree->grab().toImage();
+                const qreal dpr = image.devicePixelRatio();
+                const auto vp = mapped(tree, tree->viewport());
+                const int top = qCeil((vp.y() + row.top() + 1) * dpr);
+                const int bottom = qFloor((vp.y() + row.bottom() - 1) * dpr);
+                const int ref = qBound(0, qFloor((vp.y() + vp.height() - 3) * dpr), image.height() - 1);
+                const QColor expected = focused ? t.focus : t.line;
+                bool both = !image.isNull() && top >= 0 && top <= bottom && bottom < image.height();
+                QString diagnostic;
+                if (both) {
+                    for (const int edge : {0, image.width() - 1}) {
+                        const auto blank = image.pixelColor(edge, ref);
+                        // At fractional scaling the outer physical pixel may
+                        // blend with the adjoining surface. Its colour must
+                        // still match the frame above/below the selected row.
+                        // e.g. 294 logical px at 125% ends at 367.5
+                        // physical px: Qt blends half the very last pixel
+                        // with the tree surface. Predict that coverage;
+                        // do not relax the per-row equality check below.
+                        const qreal coverage = qBound(qreal(0), tree->width() * dpr - edge, qreal(1));
+                        const auto blend = [coverage](int ink, int paper) {
+                            return qRound(ink * coverage + paper * (1 - coverage));
+                        };
+                        const QColor antialiased(blend(expected.red(), t.surface.red()),
+                                                 blend(expected.green(), t.surface.green()),
+                                                 blend(expected.blue(), t.surface.blue()));
+                        const auto difference = [&blank](const QColor &target) {
+                            return qMax(qAbs(blank.red() - target.red()), qMax(qAbs(blank.green() - target.green()),
+                                                                                qAbs(blank.blue() - target.blue())));
+                        };
+                        const int err = qMin(difference(expected), difference(antialiased));
+                        bool continuous = err <= 3;
+                        for (int y = top; y <= bottom; ++y)
+                            continuous &= image.pixelColor(edge, y) == blank;
+                        both &= continuous;
+                        diagnostic += QStringLiteral(" x%1 ref=%2 row=%3 err=%4").arg(edge).arg(blank.name(),
+                            image.pixelColor(edge, (top + bottom) / 2).name()).arg(err);
+                    }
+                }
+                int fill = 0;
+                if (top >= 0 && bottom < image.height() && top <= bottom) {
+                    // Count real selection fill in the row without relying on
+                    // any font, text width, indent, or native pixel alignment.
+                    for (int x = 2; x < image.width() - 2; ++x) {
+                        const auto color = image.pixelColor(x, (top + bottom) / 2);
+                        fill += color == t.selection || color == t.selectionInactive;
+                    }
+                }
+                report(QStringLiteral("Explorer %1 DPR %2 width %3 vp=%4 fill=%5 expected=%6%7")
+                       .arg(state).arg(dpr).arg(tree->width()).arg(rectText(vp)).arg(fill)
+                       .arg(expected.name(), diagnostic));
+                check(vp.left() >= 1 && vp.right() <= tree->width()-2 && both && fill >= 8 &&
+                      vp == focusedViewport,
+                      QStringLiteral("Explorer %1: both sides of real mouse-selected row keep the visible frame, selection fill and stable viewport").arg(state));
+            };
+            inspectPixels(true, "selected/focus");
+            if (hoverRow.isValid()) {
+                mouse(tree->viewport(), QEvent::MouseMove, tree->viewport()->mapToGlobal(hoverRow.center()),
+                      Qt::NoButton, Qt::NoButton);
+                settle();
+                inspectPixels(true, "selected/pointer-moved");
+            }
+            if (requested == 300) shot("00-explorer-selected-frame");
+            layouts->setFocus(Qt::TabFocusReason);
+            settle();
+            check(!tree->hasFocus() && tree->currentItem() == treeEntry("group:devices"),
+                  "moving keyboard focus away retains the same selected resource-tree row");
+            inspectPixels(false, "selected/unfocused");
+        }
+        w.resizeDocks({projectDock}, {savedWidth}, Qt::Horizontal);
+        settle(50);
+    } else check(false, "actual visible project Explorer is required for border regression");
     check(useCreationDialog("addWorkspaceDeviceDialog",false,[&]{clickEntry("add-device");})&&w.workspaceRegistry().devices().isEmpty()&&idle(w),
           "click real tree Add Device and cancel native dialog: zero devices, no opens or TX");
     check(useCreationDialog("addWorkspaceViewDialog",true,[&]{clickEntry("add-view");}),"click real tree Add Control and confirm default Trace");

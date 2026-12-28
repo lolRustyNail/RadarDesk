@@ -232,6 +232,11 @@ QTreeView::item:hover,QListView::item:hover { background:@hover@; }
 QTreeView:focus,QListView:focus,QTableView:focus { border:1px solid @focus@; }
 )QSS") + QStringLiteral(R"QSS(QTreeView::item:selected,QListView::item:selected,QTableView::item:selected { background:@selection@; color:@selectionText@; }
 QTreeView::item:selected:!active,QListView::item:selected:!active,QTableView::item:selected:!active { background:@selectionInactive@; color:@selectionInactiveText@; }
+/* The selection and hover backgrounds are painted by the child viewport.
+   Reserve the same frame space in every state; changing only its colour
+   on focus keeps full-row fills strictly inside both sides of the tree. */
+QTreeWidget#projectTree { border:1px solid @line@; }
+QTreeWidget#projectTree:focus { border-color:@focus@; }
 QTableView { gridline-color:@grid@; }
 QTableView::item { padding:1px 4px; }
 QHeaderView { background:@chrome@; color:@secondary@; border:0; }

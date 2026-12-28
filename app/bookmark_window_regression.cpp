@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MIT
+#include "app/bookmark_window_regression.h"
+#include "app/mainwindow.h"
+#include "ui/free_workspace_canvas.h"
+#include "ui/trace_terminal.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QCryptographicHash>
+#include <QDebug>
+#include <QDockWidget>
+#include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMdiSubWindow>
+#include <QMouseEvent>
+#include <QStatusBar>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTableView>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+
+namespace rd {
+namespace {
+void settle(int ms = 0) {
+    if (ms) { QEventLoop loop; QTimer::singleShot(ms, &loop, &QEventLoop::quit); loop.exec(); }
+    QApplication::processEvents();
+}
+QByteArray bytes(const QString &path) {
+    QFile f(path); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+void mouse(QWidget *w, QEvent::Type type, const QPoint &p) {
+    QMouseEvent event(type, QPointF(p), QPointF(w->mapToGlobal(p)), Qt::LeftButton,
+                      type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(w, &event);
+}
+bool click(QWidget *w, const QPoint &p) {
+    if (!w || !w->isVisible() || !w->rect().contains(p)) return false;
+    mouse(w,QEvent::MouseButtonPress,p); mouse(w,QEvent::MouseButtonRelease,p); settle();
+    return true;
+}
+bool clickSeq(QTableView *table, quint64 seq) {
+    if (!table) return false;
+    for (int row=0; row<table->model()->rowCount(); ++row) {
+        const auto idx = table->model()->index(row,0);
+        if (idx.data(Qt::UserRole+1).toULongLong() != seq) continue;
+        table->scrollTo(idx); settle();
+        return click(table->viewport(),table->visualRect(idx).center());
+    }
+    return false;
+}
+bool markFromUi(MainWindow &w) {
+    auto *action=w.findChild<QAction *>("workspaceBookmarkAction");
+    if (!action || !action->isEnabled()) return false;
+    for (auto *button:w.findChildren<QToolButton *>())
+        if (button->defaultAction()==action && button->isVisible())
+            return click(button,button->rect().center());
+    // The same action is used by the overflow menu and F8.
+    action->trigger(); settle(); return true;
+}
+bool doubleBookmark(MainWindow &w, quint64 seq) {
+    auto *tree=w.findChild<QTreeWidget *>("projectTree");
+    if (!tree || !tree->isVisible()) return false;
+    auto locate=[&]() -> QTreeWidgetItem * {
+        for (QTreeWidgetItemIterator it(tree);*it;++it)
+            if ((*it)->data(0,Qt::UserRole).toString()=="mark:"+QString::number(seq)) return *it;
+        return nullptr;
+    };
+    auto *item=locate(); if (!item) return false;
+    for (auto *p=item->parent();p;p=p->parent()) p->setExpanded(true);
+    tree->scrollToItem(item); settle();
+    const auto pt=tree->visualItemRect(item).center();
+    if (!tree->viewport()->rect().contains(pt) || tree->itemAt(pt)!=item) return false;
+    // Real click, then Qt's second press (double-click) and release.
+    // Never hold an item pointer across the first action: revealing a hidden
+    // view can synchronously rebuild the explorer.
+    mouse(tree->viewport(),QEvent::MouseButtonPress,pt);
+    mouse(tree->viewport(),QEvent::MouseButtonRelease,pt);
+    mouse(tree->viewport(),QEvent::MouseButtonDblClick,pt);
+    mouse(tree->viewport(),QEvent::MouseButtonRelease,pt);
+    settle(60);
+    return true;
+}
+bool closeTab(MainWindow &w,const QString &id) {
+    auto *tabs=w.findChild<QTabWidget *>("primaryTabs");
+    auto *pane=w.findChild<QWidget *>("workspacePane_"+id);
+    if (!tabs || !pane) return false;
+    const int idx=tabs->indexOf(pane); if(idx<0) return false;
+    auto *bar=tabs->tabBar();
+    auto *button=bar->tabButton(idx,QTabBar::RightSide);
+    if (!button) button=bar->tabButton(idx,QTabBar::LeftSide);
+    return button && click(button,button->rect().center()) && !w.workspaceViewVisible(id);
+}
+}
+int runBookmarkWindowRegression(MainWindow &w) {
+    int checked=0;
+    auto check=[&](bool ok,const QString &label) {
+        ++checked; qInfo().noquote()<<(ok?"PASS":"FAIL")<<label; return ok;
+    };
+    QTemporaryDir dir; QString why;
+    if (!check(dir.isValid() && w.deviceWorkspaceMode() && w.workspaceFreeLayout(),"clean default device workspace")) return 1;
+    const auto archive=dir.filePath("synthetic.jsonl"), project=dir.filePath("windows.rdp");
+    const QString first="trace", second="lab-second", uart="lab-uart";
+    EventHub fixture;
+    if (!fixture.startRecording(archive,&why)) return 1;
+    for (int i=0;i<4;++i) {
+        RawEvent e;
+        if (i==2) { e.serial=true; e.channel="COM7"; e.data="UART test only\n"; }
+        else { e.channel="CAN0";e.can.id=0x321;e.can.data=QByteArray(1,char(i)); }
+        fixture.injectMock(e);
+        settle(8);
+    }
+    settle(80); fixture.stopRecording();
+    const auto digest=QCryptographicHash::hash(bytes(archive),QCryptographicHash::Sha256);
+    if (!check(w.addWorkspaceView(ViewKind::Trace,first,"Trace A",nullptr,&why) &&
+               w.addWorkspaceView(ViewKind::Trace,second,"Trace B",nullptr,&why) &&
+               w.addWorkspaceView(ViewKind::Uart,uart,"UART reader",nullptr,&why) &&
+               w.openReplayAt(archive,&why) && w.hub()->snapshot().size()==4 &&
+               w.bindWorkspaceView(first,"replay:CAN0",&why) && w.bindWorkspaceView(second,"replay:CAN0",&why) &&
+               w.bindWorkspaceView(uart,"replay:COM7",&why), "two same-channel traces and UART on strict synthetic read-only replay: "+why)) return 1;
+    const auto events=w.hub()->snapshot();
+    const auto target=events.at(0).seq, other=events.at(1).seq, serial=events.at(2).seq;
+    const auto tableFor=[&](const QString &id) -> QTableView * {
+        auto *pane=w.findChild<QWidget *>("workspacePane_"+id);
+        return pane ? pane->findChild<QTableView *>("traceTable") : nullptr;
+    };
+    auto selectedOn=[&](const QString &id) -> quint64 {
+        auto *t=tableFor(id); return t ? t->currentIndex().data(Qt::UserRole+1).toULongLong() : 0;
+    };
+    auto *canvas=w.workspaceFreeCanvas(); w.showWorkspaceView(second); settle(100);
+    if (!check(clickSeq(tableFor(second),target) && w.selectedSeq()==target && markFromUi(w),
+               "select exact raw row in second Trace and use native bookmark action")) return 1;
+    const auto *original=canvas->window(second); const auto geometry=original->geometry();
+    if (!check(w.renameWorkspaceView(second,"Renamed trace B",&why),"rename same stable instance")) return 1;
+    canvas->window(second)->close(); settle(50);
+    w.showWorkspaceView(first); settle(30);
+    if (!check(!w.workspaceViewVisible(second) && clickSeq(tableFor(first),other) && w.selectedSeq()==other,
+               "native close hides original; independent first Trace selects another same-ID frame")) return 1;
+    if (!check(doubleBookmark(w,target) && w.workspaceViewVisible(second) && canvas->activeControl()==second &&
+               canvas->window(second)==original && original->geometry()==geometry && canvas->controlIds().size()==3 &&
+               selectedOn(second)==target && selectedOn(first)==other && w.selectedSeq()==target,
+               "tree double-click raises original renamed second Trace, exact row, no inspector/duplicate or sibling selection change")) return 1;
+    if (!check(doubleBookmark(w,target) && canvas->activeControl()==second && canvas->window(second)==original &&
+               canvas->controlIds().size()==3,"repeating on visible origin reuses the same native window")) return 1;
+
+    // A UART row is not a CAN frame. Its bookmark must raise the exact
+    // terminal rather than just moving a shared invisible cursor.
+    w.showWorkspaceView(uart); settle(100);
+    auto *uartPane=w.findChild<QWidget *>("workspacePane_"+uart);
+    auto *lines=uartPane ? uartPane->findChild<QListWidget *>("terminalLines") : nullptr;
+    auto *terminal=uartPane ? uartPane->findChild<TerminalPanel *>() : nullptr;
+    QListWidgetItem *line=nullptr;
+    if(lines)for(int i=0;i<lines->count();++i) {
+        const auto evidence=lines->item(i)->data(Qt::UserRole+3).value<TerminalLine>();
+        if(evidence.fragmentSeqs.contains(serial)||evidence.lastSeq==serial){line=lines->item(i);break;}
+    }
+    if (!check(line && click(lines->viewport(),lines->visualItemRect(line).center()) &&
+               w.selectedSeq()==serial && markFromUi(w),"select and bookmark actual UART line")) return 1;
+    canvas->window(uart)->close(); settle(30);
+    w.showWorkspaceView(first); settle(30);
+    TerminalLine exact;
+    if (!check(clickSeq(tableFor(first),other) && doubleBookmark(w,serial) && canvas->activeControl()==uart &&
+               w.workspaceViewVisible(uart) && w.selectedSeq()==serial && terminal->currentLine(&exact) &&
+               (exact.fragmentSeqs.contains(serial)||exact.lastSeq==serial),"closed UART reopens on its exact fragment without opening CAN Trace or inspector")) return 1;
+
+    w.setWorkspaceFreeLayout(false); w.showWorkspaceView(second); settle(100);
+    if (!check(closeTab(w,second) && w.saveProject(project,&why),"native tab close; save project with hidden origin")) return 1;
+    w.hub()->leaveReplay(); settle(50);
+    if (!check(w.openProject(project,&why) && !w.workspaceViewVisible(second) && !w.hub()->replayMode() &&
+               w.openReplayAt(archive,&why) && w.bindWorkspaceView(first,"replay:CAN0",&why) &&
+               w.bindWorkspaceView(second,"replay:CAN0",&why),"reopen project then explicitly reopen verified archive and source")) return 1;
+    if (!check(doubleBookmark(w,target) && !w.workspaceFreeLayout() && w.workspaceViewVisible(second) &&
+               w.findChild<QTabWidget *>("primaryTabs")->currentWidget()==w.findChild<QWidget *>("workspacePane_"+second) &&
+               selectedOn(second)==target && w.workspaceRegistry().views().size()==3,
+               "source-window association survives save/load and restores correct closed dock-mode tab")) return 1;
+
+    // A changed filter may hide the exact event. Do not reset it, open the
+    // other trace, or select a neighbour that has the same ID.
+    auto *filter=w.findChild<QWidget *>("workspacePane_"+second)->findChild<QLineEdit *>("traceIdFilter");
+    if(!filter)return 1;
+    filter->setText("0x222");settle(320);
+    if (!check(closeTab(w,second) && doubleBookmark(w,target) && w.workspaceViewVisible(second) &&
+               filter->text()=="0x222" && selectedOn(second)==0 && w.selectedSeq()==target &&
+               w.statusBar()->currentMessage().contains(QStringLiteral("未选择替代事件")),
+               "incompatible local filter preserved; exact shared event, no false local selection")) return 1;
+    if (!check(w.removeWorkspaceView(second) && w.addWorkspaceView(ViewKind::Trace,second,"different window",nullptr,&why) &&
+               w.bindWorkspaceView(second,"replay:CAN0",&why) && closeTab(w,second) && doubleBookmark(w,target) &&
+               !w.workspaceViewVisible(second) && w.statusBar()->currentMessage().contains(QStringLiteral("来源窗口已删除")),
+               "explicit removal plus ID reuse never resurrects unrelated replacement")) return 1;
+    if (!check(!w.hub()->txArmed() && !w.hub()->externalCanActive() && !w.hub()->isMockRunning() &&
+               w.hub()->replayMode() && QCryptographicHash::hash(bytes(archive),QCryptographicHash::Sha256)==digest,
+               "original recording unchanged, no physical or TX activity")) return 1;
+    qInfo()<<"RADARDESK BOOKMARK WINDOW PASS"<<checked;
+    return 0;
+}
+}

@@ -357,8 +357,15 @@ class MainWindow final : public QMainWindow {
         qint64 monoNs = 0;
         QString file, label;
         quint64 scene = 0;
+        QString viewId; // optional, stable workspace instance; never a title/channel
+        bool viewRemoved = false; // a removed ID must not resolve to a later, unrelated instance
     };
     QVector<Bookmark> bookmarks_;
+    QString selectedEventView_, observingEventView_;
+    QString bookmarkViewFor(const QWidget *widget) const;
+    bool isBookmarkView(const QString &id) const;
+    void markFrom(const QWidget *widget);
+    void forgetBookmarkView(const QString &id);
     qint64 replayBaseNs_ = 0;
     QString markSession_, openingReplayPath_;
     QString liveRecordPath_, sessionUiPath_, referencedRecordPath_;
@@ -412,7 +419,7 @@ class MainWindow final : public QMainWindow {
     void addUpdateAction(QMenu *help);
     bool canSearchReplayArchive() const;
     void searchReplayArchive();
-    void chooseDbc();
+    void chooseDbcForChannel(const QString &channel);
     void buildHealthDock();
     void buildWatchDock();
     void buildReplayControls(QVBoxLayout *layout, QWidget *parent);
@@ -431,7 +438,7 @@ class MainWindow final : public QMainWindow {
     void chooseRecoverTrace();
     void syncSessionUi();
     void activateBookmarks();
-    bool addBookmark(quint64 seq, qint64 monoNs, const QString &label);
+    bool addBookmark(quint64 seq, qint64 monoNs, const QString &label, const QString &viewId = {}, bool manual = false);
     void addAutoBookmark(const TriggerHit &);
     QJsonObject recordingMetadata() const;
     void treeMenu(const QPoint &pos);

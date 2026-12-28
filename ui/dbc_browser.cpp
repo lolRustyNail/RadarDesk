@@ -249,6 +249,11 @@ DbcBrowser::DbcBrowser(QWidget *parent) : QWidget(parent) {
     channel_->addItems({QStringLiteral("CAN0"), QStringLiteral("CAN1")});
     channel_->setToolTip(QStringLiteral("切换独立通道的 DBC 映射，不发送报文"));
     head->addWidget(channel_);
+    import_ = new QPushButton(this);
+    import_->setObjectName("dbcImportForChannel");
+    import_->setToolTip(QStringLiteral("选择本地 DBC，仅应用到当前工程逻辑 CAN 通道，不连接硬件"));
+    head->addWidget(import_);
+    connect(import_, &QPushButton::clicked, this, [this] { emit importRequested(channel_->currentText()); });
     mappingInfo_ = smallInfo(this);
     mappingInfo_->setObjectName(QStringLiteral("dbcMappingStatus"));
     mappingInfo_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
@@ -517,11 +522,15 @@ void DbcBrowser::refreshProvenance() {
     theme::setState(provenanceInfo_, comparison == DbcStartComparison::SameDefinition ||
                                      comparison == DbcStartComparison::BothUnmapped ? "success" : "warning");
 }
+void DbcBrowser::setImportAllowed(bool allowed) { import_->setVisible(allowed); }
 void DbcBrowser::refreshMessages() {
     refreshProvenance();
     const auto &map = mappings_[currentChannel()];
     const QString label = map.label.isEmpty() ? QStringLiteral("DBC 快照") : map.label;
     const bool failed = !map.mapped && !map.problem.isEmpty();
+    import_->setText(failed ? QStringLiteral("重新关联…")
+                            : map.mapped ? QStringLiteral("更换 DBC…") : QStringLiteral("导入 DBC…"));
+    import_->setAccessibleName(channel_->currentText() + QStringLiteral(" · ") + import_->text());
     if (failed) {
         mappingInfo_->setText(QStringLiteral("映射加载失败") +
                               (map.label.isEmpty() ? QString() : QStringLiteral(" · ") + map.label));
