@@ -412,7 +412,7 @@ class MainWindow final : public QMainWindow {
     void addUpdateAction(QMenu *help);
     bool canSearchReplayArchive() const;
     void searchReplayArchive();
-    void chooseDbc();
+    void chooseDbcForChannel(const QString &channel);
     void buildHealthDock();
     void buildWatchDock();
     void buildReplayControls(QVBoxLayout *layout, QWidget *parent);

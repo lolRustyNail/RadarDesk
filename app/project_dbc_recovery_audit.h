@@ -4,5 +4,6 @@
 
 namespace rd {
 class MainWindow;
+int runDbcChannelUiAudit(MainWindow &);
 int runProjectDbcRecoveryAudit(MainWindow &, const QString &screens = {});
 }

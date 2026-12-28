@@ -21,12 +21,14 @@ class DbcBrowser : public QWidget {
   public:
     explicit DbcBrowser(QWidget *parent = nullptr);
     void refreshTheme();
+    void setImportAllowed(bool allowed);
     void setDatabase(const QString &channel, const DbcDatabase *db, const QString &label = QString(),
                      const QString &problem = QString());
     void setChannel(const QString &channel);
     // Read-only recording-start metadata; never loads a path or changes mappings.
     void setReplayProvenance(bool replay, const DbcStartMappings &mappings = {});
   signals:
+    void importRequested(const QString &channel);
     void watchRequested(const QString &channel, quint32 id, bool extended, const QString &signal);
 
   private:
@@ -50,7 +52,7 @@ class DbcBrowser : public QWidget {
     QLabel *mappingInfo_, *messageInfo_, *signalInfo_, *details_, *provenanceInfo_;
     bool replayProvenance_ = false;
     DbcStartMappings startMappings_{};
-    QPushButton *watch_;
+    QPushButton *watch_, *import_;
     QToolButton *columns_;
     QLabel *contextTitle_;
     bool fullFields_ = false;

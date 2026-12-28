@@ -262,7 +262,6 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *openProject=file->addAction(QStringLiteral("打开工程…"),this,&MainWindow::chooseOpenProject);openProject->setShortcut(QKeySequence::Open);
     auto *saveProjectAction=file->addAction(QStringLiteral("保存工程"),this,[this]{chooseSaveProject();});saveProjectAction->setShortcut(QKeySequence::Save);
     file->addAction(QStringLiteral("另存为…"),this,[this]{chooseSaveProject(true);})->setShortcut(QKeySequence::SaveAs);
-    auto *importDbc=file->addAction(QStringLiteral("导入 DBC…"),this,&MainWindow::chooseDbc);
     file->addSeparator();file->addAction(QStringLiteral("退出"),this,&QWidget::close);
 
     auto *dev=menuBar()->addMenu(QStringLiteral("设备"));
@@ -284,6 +283,9 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         const auto id=workspaceTreeDeviceId();
         if(!id.isEmpty())chooseEditWorkspaceDevice(id);else statusBar()->showMessage(QStringLiteral("请先在设备树选择一个设备"),3000);
     });
+    dev->addSeparator();
+    auto *manageDbc=dev->addAction(QStringLiteral("DBC 数据库管理"),this,&MainWindow::showDbcBrowser);
+    manageDbc->setObjectName("manageDbcMappings");
     auto *viewsMenu=menuBar()->addMenu(QStringLiteral("控件"));
     viewMenu_=viewsMenu;
     auto *addView=viewsMenu->addAction(theme::icon("grid"),QStringLiteral("添加控件…"),this,&MainWindow::chooseWorkspaceView);
@@ -375,7 +377,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         if(a&&a->icon().isNull())theme::decorate(a,icon,a->text());
     };
     decorateCommand(newProject,"new");decorateCommand(openProject,"folder");decorateCommand(saveProjectAction,"save");
-    decorateCommand(importDbc,"database");decorateCommand(configureDevice,"settings");decorateCommand(editDevice,"settings");
+    decorateCommand(manageDbc,"database");decorateCommand(configureDevice,"settings");decorateCommand(editDevice,"settings");
     decorateCommand(preferences,"settings");decorateCommand(inspect,"inspector");decorateCommand(appearance,"theme");
     decorateCommand(classicRailAction_,"layout");decorateCommand(recover,"session");decorateCommand(exportCsv,"export");
     decorateCommand(demo,"check");
@@ -1396,14 +1398,17 @@ void MainWindow::updateWorkspaceTree() {
     if(serialPanel_) active+=serialPanel_->activeSources().join(",");
 #endif
     QString replayBindings;for(const auto &p:registry_.views())replayBindings+=replayViewBindings_.value(p.id)+"|"+(workspaceViewVisible(p.id,true)?"V":"H")+(workspaceControlCompact(p.id)?"C":"N");
-    QJsonObject failedDbc;
+    QJsonObject failedDbc, mappedDbc;
     for (const auto &channel : {QStringLiteral("CAN0"), QStringLiteral("CAN1")}) {
         const auto problem = tx_->dbcLoadError(channel);
+        const auto mapped = tx_->dbcPathForChannel(channel);
+        if (!mapped.isEmpty()) mappedDbc[channel] = mapped;
         if (!problem.isEmpty())
             failedDbc[channel] = QJsonObject{{"path", tx_->configuredDbcPath(channel)}, {"error", problem}};
     }
     const QString signature=QString::fromUtf8(QJsonDocument(registry_.toJson()).toJson(QJsonDocument::Compact))+
       QString::fromUtf8(QJsonDocument(failedDbc).toJson(QJsonDocument::Compact))+
+      QString::fromUtf8(QJsonDocument(mappedDbc).toJson(QJsonDocument::Compact))+
       active+replayBindings+projectPath_+referencedRecordPath_+recordPath_+QString::number(hub_->recording())+QString::number(hub_->replayMode())+QString::number(bool(hub_->replayArchive()))+QString::number(markerLabels_.size())+namedLayouts_.keys().join("|")+
       projectSearch_->text()+QString::number(int(theme::currentAppearance()));
     if(signature==workspaceTreeSignature_)return;
@@ -1435,7 +1440,21 @@ void MainWindow::updateWorkspaceTree() {
         node->setToolTip(0,displayDevice(d)+state);node->setData(0,Qt::AccessibleTextRole,displayDevice(d)+state);
         for(const auto &ep:registry_.endpoints())if(ep.deviceId==d.id){
             const bool up=online&&(d.kind==DeviceKind::Serial||hub_->externalCanChannels().contains(ep.channel));
-            make(node,endpointName(ep)+(up?QStringLiteral(" · 已连接"):QStringLiteral(" · 未连接")),"endpoint:"+ep.id,"connect",up?theme::Tone::Success:theme::Tone::Muted);
+            QString label=endpointName(ep)+(up?QStringLiteral(" · 已连接"):QStringLiteral(" · 未连接"));
+            QString detail=label;
+            if(ep.kind==DeviceKind::Zlg200U){
+                const auto mapped=mappedDbc.value(ep.channel).toString();
+                const bool failed=failedDbc.contains(ep.channel);
+                if(failed)label+=QStringLiteral(" · DBC 待修复");
+                else if(!mapped.isEmpty())label+=QStringLiteral(" · ")+QFileInfo(mapped).fileName();
+                detail+=QStringLiteral("\n工程逻辑通道 %1 的 DBC：").arg(ep.channel)+
+                        (failed?tx_->configuredDbcPath(ep.channel)+QStringLiteral("（映射加载失败）"):
+                         mapped.isEmpty()?QStringLiteral("未映射"):mapped)+
+                        QStringLiteral("\n右键可选择或更换 DBC，同名逻辑通道共用映射。");
+            }
+            auto *item=make(node,label,"endpoint:"+ep.id,"connect",up?theme::Tone::Success:theme::Tone::Muted);
+            item->setToolTip(0,QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace('\n',QStringLiteral("<br>"))));
+            item->setData(0,Qt::AccessibleTextRole,detail);
         }
     }
     make(devices,QStringLiteral("添加物理设备"),"add-device","add",theme::Tone::Primary);
@@ -1523,11 +1542,24 @@ void MainWindow::workspaceTreeMenu(const QPoint &pos) {
         QString id=key.mid(7);
         if(key.startsWith("endpoint:")){auto ep=registry_.endpoint(key.mid(9));if(!ep)return;id=ep->deviceId;}
         if(!registry_.device(id))return;
+        const auto endpoint = key.startsWith("endpoint:") ? registry_.endpoint(key.mid(9)) : std::optional<EndpointProfile>{};
+        QAction *dbcAction = nullptr;
+        if(endpoint && endpoint->kind == DeviceKind::Zlg200U &&
+           (endpoint->channel == QStringLiteral("CAN0") || endpoint->channel == QStringLiteral("CAN1"))) {
+            const auto ch = endpoint->channel;
+            const auto op = !tx_->dbcLoadError(ch).isEmpty() ? QStringLiteral("重新关联 DBC…") :
+                            tx_->configuredDbcPath(ch).isEmpty() ? QStringLiteral("导入 DBC…") : QStringLiteral("更换 DBC…");
+            dbcAction = menu.addAction(theme::icon("database"), ch + QStringLiteral(" · ") + op);
+            dbcAction->setObjectName("endpointImportDbc");
+            menu.addSeparator();
+        }
         auto *cfg=menu.addAction(QStringLiteral("打开设备配置"));
         auto *edit=menu.addAction(QStringLiteral("编辑名称 / 物理标识…"));
         auto *remove=menu.addAction(QStringLiteral("移除设备配置（解除相关绑定）"));
         auto *selected=menu.exec(tree_->viewport()->mapToGlobal(pos));
-        if(selected==cfg)showWorkspaceDevice(id);
+        if(dbcAction && selected==dbcAction) {
+            if(registry_.endpoint(endpoint->id)) chooseDbcForChannel(endpoint->channel);
+        }else if(selected==cfg)showWorkspaceDevice(id);
         else if(selected==edit)chooseEditWorkspaceDevice(id);
         else if(selected==remove){
             const auto d=registry_.device(id);

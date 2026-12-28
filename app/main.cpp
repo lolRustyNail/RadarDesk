@@ -147,6 +147,8 @@ int main(int argc, char **argv) {
     parser.addOption(archiveFindAudit);
     QCommandLineOption projectDbcRecoveryAudit("project-dbc-recovery-audit", "Verify actual offline project DBC recovery and Save As without activating missing mappings.");
     parser.addOption(projectDbcRecoveryAudit);
+    QCommandLineOption dbcChannelUiAudit("dbc-channel-ui-audit", "Check channel-context DBC imports in the native offline workbench.");
+    parser.addOption(dbcChannelUiAudit);
     QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
     parser.addOption(freeWorkspaceRegression);
     QCommandLineOption uiAudit("ui-audit", "Run actual native UI accessibility, compact toolbar and free-canvas viewport audit; no hardware.");
@@ -204,7 +206,7 @@ int main(int argc, char **argv) {
 #endif
     const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
-                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit);
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -265,6 +267,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
     if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
+    if(parser.isSet(dbcChannelUiAudit))return rd::runDbcChannelUiAudit(w);
     if(parser.isSet(projectDbcRecoveryAudit))return rd::runProjectDbcRecoveryAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));

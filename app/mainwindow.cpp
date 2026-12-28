@@ -543,6 +543,8 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     scope_->setObjectName("signalScopePage");
     tabs_->addTab(scope_, theme::icon("scope"), QStringLiteral("信号趋势"));
     dbcBrowser_ = new DbcBrowser(tabs_);
+    dbcBrowser_->setImportAllowed(!acceptanceOnly_);
+    connect(dbcBrowser_, &DbcBrowser::importRequested, this, &MainWindow::chooseDbcForChannel);
     dbcBrowser_->setObjectName("dbcBrowserPage");
     tabs_->addTab(dbcBrowser_, theme::icon("database"), QStringLiteral("DBC 字典"));
     stats_ = new ChannelStatsPanel(hub_, tabs_);
@@ -1120,10 +1122,10 @@ void MainWindow::buildMenusAndToolbar() {
     });
     saveAs->setShortcut(QKeySequence::SaveAs);
     file->addSeparator();
-    file->addAction(QStringLiteral("导入 DBC…"), this, &MainWindow::chooseDbc);
-    file->addSeparator();
     file->addAction(QStringLiteral("退出"), this, &QWidget::close);
     auto *dev = menuBar()->addMenu(QStringLiteral("设备"));
+    auto *manageDbc = dev->addAction(theme::icon("database"), QStringLiteral("DBC 数据库管理"), this, &MainWindow::showDbcBrowser);
+    manageDbc->setObjectName("manageDbcMappings");
     dev->addAction(QStringLiteral("启动 Mock 采集"), hub_, &EventHub::startMock);
     dev->addAction(QStringLiteral("停止 Mock 采集"), hub_, &EventHub::stopMock);
     dev->addAction(QStringLiteral("重新注入演示事件"), hub_, &EventHub::seedDemo);
@@ -3067,27 +3069,32 @@ void MainWindow::chooseRecoverTrace() {
     if (answer == QMessageBox::Yes && !openReplayAt(normalized, &error))
         QMessageBox::warning(this, QStringLiteral("无法回放"), error);
 }
-void MainWindow::chooseDbc() {
-    bool ok = false;
-    const QString ch = QInputDialog::getItem(this, QStringLiteral("选择 DBC 映射通道"),
-                                             QStringLiteral("导入后只作用于此逻辑 CAN 通道"),
-                                             {"CAN0", "CAN1"}, 0, false, &ok);
-    if (!ok)
+void MainWindow::chooseDbcForChannel(const QString &channel) {
+    if (acceptanceOnly_ || (channel != QStringLiteral("CAN0") && channel != QStringLiteral("CAN1")))
         return;
-    const auto p = QFileDialog::getOpenFileName(this, QStringLiteral("导入 DBC · ") + ch, {},
-                                                QStringLiteral("CAN database (*.dbc);;所有文件 (*)"));
-    if (p.isEmpty())
+    // Both entry points identify a logical project channel, not a unique adapter.
+    const QString ch = channel;
+    const QString current = tx_->configuredDbcPath(ch);
+    const QString initial = current.isEmpty() ? QString() : QFileInfo(current).absolutePath();
+    const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("选择 DBC · 工程通道 ") + ch, initial,
+        QStringLiteral("CAN database (*.dbc);;所有文件 (*)"), nullptr,
+        qApp->property("radarTestMode").toBool() ? QFileDialog::Options(QFileDialog::DontUseNativeDialog)
+                                               : QFileDialog::Options());
+    if (path.isEmpty())
         return;
     stopTx();
-    QString err;
-    if (!tx_->loadDbc(ch, p, &err)) {
-        QMessageBox::warning(this, QStringLiteral("DBC 导入失败"), err);
+    QString error;
+    if (!tx_->loadDbc(ch, path, &error)) {
+        // TxPanel parses a candidate before replacing the current channel mapping.
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("DBC 导入失败 · ") + ch, error, QMessageBox::Ok, this);
+        box.setTextFormat(Qt::PlainText);
+        box.exec();
         return;
     }
-    if (ch == "CAN0")
-        dbcPath_ = p;
-    if(deviceFirst_)showDbcBrowser();else showTx();
-    updateTree();
+    // dbcMappingChanged refreshes Trace, provenance, watches and the tree.
+    dbcBrowser_->setChannel(ch);
+    showDbcBrowser();
+    statusBar()->showMessage(QStringLiteral("%1 已映射 %2").arg(ch, QFileInfo(path).fileName()), 4000);
 }
 bool MainWindow::saveProject(const QString &path, QString *error) {
     if (error)
