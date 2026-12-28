@@ -322,6 +322,48 @@ FunctionEnd
 !insertmacro DefineFingerprint ""
 !insertmacro DefineFingerprint "un."
 
+
+; NSIS 3.10 validates /D= before .onInit, discards it from $CMDLINE,
+; and silently substitutes InstallDir for an invalid destination. This
+; installer must instead reject the actual path supplied. Read the original
+; process command line and preserve the documented last, unquoted /D= value.
+Function ReadRequestedBase
+  StrCpy $BaseDir "$LOCALAPPDATA\Programs"
+  System::Call 'kernel32::GetCommandLineW()p .r1'
+  StrCmp $1 0 invalid
+  System::Call 'kernel32::lstrlenW(p r1)i .r2'
+  IntCmp $2 ${NSIS_MAX_STRLEN} invalid +1 invalid
+  System::Call 'kernel32::lstrcpynW(w .r0,p r1,i ${NSIS_MAX_STRLEN})p'
+  StrCpy $2 0
+  StrCpy $3 0
+  scan:
+    StrCpy $4 $0 1 $2
+    StrCmp $4 "" done
+    StrCmp $4 '"' quoted
+    StrCmp $3 0 0 next
+    StrCpy $4 $0 4 $2
+    StrCmp $4 " /D=" selected
+    Goto next
+  quoted:
+    IntOp $3 $3 ^ 1
+  next:
+    IntOp $2 $2 + 1
+    Goto scan
+  selected:
+    IntOp $2 $2 + 4
+    StrCpy $BaseDir $0 "" $2
+    ; A CLI request must be checked as supplied, not fixed via an
+    ; interactive page nor silently redirected into a default folder.
+    Call ValidateSelection
+    StrCmp $PathError "" done
+  invalid:
+    IfSilent +2
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(OptionsInvalid)"
+    SetErrorLevel 3
+    Abort
+  done:
+FunctionEnd
+
 Function .onInit
   SetShellVarContext current
   SetRegView 64
@@ -342,7 +384,7 @@ Function .onInit
   Pop $0
   StrCmp $1 0 already_installed
   StrCmp $0 183 already_installed
-  StrCpy $BaseDir $INSTDIR
+  Call ReadRequestedBase
   StrCpy $WantDesktop ${BST_CHECKED}
   ${GetParameters} $0
   ClearErrors

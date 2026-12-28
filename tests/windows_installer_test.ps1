@@ -76,10 +76,14 @@ function Start-Probe([string]$Exe,[string]$Arguments,[string]$Label,[bool]$Redir
 function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit,[string]$Arguments = '/S') {
     # Explicit silent switch ONLY for hosted automation; interactive default
     # installer continues to require the user to initiate installation.
+    Write-Host "Setup probe: label=$Label; arguments=[$Arguments]; expectedExit=$ExpectedExit"
     $proc = Start-Probe $Exe $Arguments $Label $false
     try {
         if (!$proc.WaitForExit(120000)) { throw "Installer probe timed out: $Label" }
-        if ($proc.ExitCode -ne $ExpectedExit) { throw "Installer probe $Label exit $($proc.ExitCode), expected $ExpectedExit" }
+        if ($proc.ExitCode -ne $ExpectedExit) {
+            if (Test-Path -LiteralPath $reg) { Write-Host ("Observed registered install location: " + (Get-ItemProperty -LiteralPath $reg).InstallLocation) }
+            throw "Installer probe $Label exit $($proc.ExitCode), expected $ExpectedExit"
+        }
     } finally {
         if (!$proc.HasExited) { $proc.Kill(); $null = $proc.WaitForExit(5000) }
         $proc.Dispose()
@@ -291,9 +295,16 @@ $sibling = Join-Path $customRoot 'notes from owner.txt'
 
 foreach ($pair in @(
     @{ Label='reject-root'; Base=[IO.Path]::GetPathRoot($customRoot) },
-    @{ Label='reject-system'; Base=(Join-Path $env:windir 'RadarDesk installer test') }
+    @{ Label='reject-system'; Base=(Join-Path $env:windir 'RadarDesk installer test') },
+    @{ Label='reject-empty-base'; Base='' },
+    @{ Label='reject-drive-relative'; Base=([IO.Path]::GetPathRoot($customRoot).TrimEnd('\') + 'relative') },
+    @{ Label='reject-noncanonical'; Base=($customRoot + '\..\another') },
+    @{ Label='reject-unc'; Base='\\localhost\RadarDeskProbeShare\apps' }
 )) {
     Run-Setup $setup $pair.Label 3 ('/S /D=' + $pair.Base)
+    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop)) {
+        throw "Illegal destination $($pair.Label) wrote to the default or registered locations."
+    }
 }
 $occupiedRoot = Join-Path $Scratch 'occupied'
 $occupied = Join-Path (Join-Path $occupiedRoot 'RadarDesk') $version
