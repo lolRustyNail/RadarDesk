@@ -364,10 +364,21 @@ if ([IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or (Test-Path -Li
 # Explicit opt-out never touches an existing link. Both registration and
 # the independent Start menu shortcut use the exact custom version folder.
 Run-Setup $setup 'custom-install-no-desktop' 0 ('/S /NODESKTOP /D=' + $customRoot)
-if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $custom -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $customExe -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).WorkingDirectory -ine $custom -or
-    !(Test-Path -LiteralPath $customMarker) -or [IO.File]::ReadAllText($desktop) -cne 'unrelated fixture') {
+$customEntry=Get-ItemProperty -LiteralPath $reg
+$customLink=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$customState=[ordered]@{
+    InstallLocationMatches = $customEntry.InstallLocation -ieq $custom
+    TargetMatches = $customLink.TargetPath -ieq $customExe
+    WorkingDirectoryMatches = $customLink.WorkingDirectory -ieq $custom
+    MarkerExists = Test-Path -LiteralPath $customMarker -PathType Leaf
+    DesktopFixturePreserved = (Test-Path -LiteralPath $desktop -PathType Leaf) -and [IO.File]::ReadAllText($desktop) -ceq 'unrelated fixture'
+    DesktopUnregistered = [string]::IsNullOrEmpty($customEntry.DesktopShortcutHash) -and [string]::IsNullOrEmpty($customEntry.DesktopShortcutPath)
+}
+Write-Host ("Custom install checks: " + ($customState | ConvertTo-Json -Compress))
+Write-Host "Custom install expected=[$custom] registry=[$($customEntry.InstallLocation)]"
+Write-Host "Custom shortcut expected=[$customExe] target=[$($customLink.TargetPath)] workingDirectory=[$($customLink.WorkingDirectory)]"
+Write-Host "Custom marker=[$customMarker] desktop fixture exists=$(Test-Path -LiteralPath $desktop -PathType Leaf)"
+if ($customState.Values -contains $false) {
     throw 'Custom install registration, shortcut, marker or desktop opt-out mismatch.'
 }
 Run-Setup $setup 'custom-repeat' 3 ('/S /D=' + (Join-Path $Scratch 'alt root'))

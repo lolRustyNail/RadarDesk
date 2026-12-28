@@ -377,6 +377,7 @@ FunctionEnd
 ; process command line and preserve the documented last, unquoted /D= value.
 Function ReadRequestedBase
   StrCpy $BaseDir "$LOCALAPPDATA\Programs"
+  StrCpy $WantDesktop ${BST_CHECKED}
   System::Call 'kernel32::GetCommandLineW()p .r1'
   StrCmp $1 0 invalid
   System::Call 'kernel32::lstrlenW(p r1)i .r2'
@@ -391,6 +392,16 @@ Function ReadRequestedBase
     StrCmp $3 0 0 next
     StrCpy $4 $0 4 $2
     StrCmp $4 " /D=" selected
+    ; Parse the exact complete switch before the last /D= value. Never let
+    ; text inside the requested directory accidentally toggle this option.
+    StrCpy $4 $0 11 $2
+    StrCmp $4 " /NODESKTOP" 0 next
+    IntOp $5 $2 + 11
+    StrCpy $4 $0 1 $5
+    StrCmp $4 "" disable_desktop
+    StrCmp $4 " " disable_desktop next
+  disable_desktop:
+    StrCpy $WantDesktop ${BST_UNCHECKED}
     Goto next
   quoted:
     IntOp $3 $3 ^ 1
@@ -433,12 +444,6 @@ Function .onInit
   StrCmp $1 0 already_installed
   StrCmp $0 183 already_installed
   Call ReadRequestedBase
-  StrCpy $WantDesktop ${BST_CHECKED}
-  ${GetParameters} $0
-  ClearErrors
-  ${GetOptions} $0 "/NODESKTOP" $1
-  IfErrors +2
-  StrCpy $WantDesktop ${BST_UNCHECKED}
   ; Reject even a partial pre-existing registration, not only a nonempty
   ; InstallLocation value. A different base cannot replace this version.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000001,w "${RD_KEY}",i 0,i 0x101,*p .r1)i .r0'
