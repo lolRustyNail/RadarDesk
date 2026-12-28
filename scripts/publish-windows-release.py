@@ -233,16 +233,42 @@ def require_release(data, release_id, tag, commit, draft):
             "Release is not the exact expected preview draft/commit")
 
 
-def assets_match(items, expected, tag):
+def draft_download_slug(data, tag):
+    # GitHub intentionally uses a temporary untagged-* slug before publication
+    # (cli/cli#11589). Only derive this slug from the already identity-checked
+    # draft's own exact same-repository HTML URL, never from an asset URL.
+    prefix = f"https://github.com/{REPO}/releases/tag/"
+    url = data.get("html_url")
+    require(type(url) is str and url.startswith(prefix), "Unexpected draft release URL")
+    slug = url[len(prefix):]
+    require(slug == tag or re.fullmatch(r"untagged-[a-f0-9]{20}", slug),
+            "Unexpected draft release URL slug")
+    return slug
+
+
+def assets_match(items, expected, tag, draft_slug=None):
     if type(items) is not list or len(items) != len(expected):
         return False
+    if draft_slug is not None and draft_slug != tag and not re.fullmatch(r"untagged-[a-f0-9]{20}", draft_slug):
+        return False
     result = {}
+    ids = set()
     for item in items:
+        if type(item) is not dict:
+            return False
         name = item.get("name")
-        if type(name) is not str or name in result or item.get("state") != "uploaded" or type(item.get("size")) is not int:
+        asset_id = item.get("id")
+        if (type(name) is not str or name not in expected or name in result
+                or item.get("state") != "uploaded" or type(item.get("size")) is not int
+                or type(asset_id) is not int or asset_id <= 0 or asset_id in ids
+                or item.get("url") != f"https://api.github.com/repos/{REPO}/releases/assets/{asset_id}"):
             return False
-        if item.get("browser_download_url") != f"https://github.com/{REPO}/releases/download/{tag}/{name}":
+        # The exact public version URL is mandatory AFTER publication. During
+        # draft verification allow only the identity-bound temporary slug.
+        slugs = {tag} if draft_slug is None else {tag, draft_slug}
+        if item.get("browser_download_url") not in {f"https://github.com/{REPO}/releases/download/{slug}/{name}" for slug in slugs}:
             return False
+        ids.add(asset_id)
         result[name] = (item["size"], item.get("digest"))
     return result == expected
 
@@ -261,17 +287,21 @@ def publish_verified(api, version, commit, files, notes=SAFETY_NOTES, sleep=time
     drafts = matching_releases(api, tag)
     require(len(drafts) == 1 and type(drafts[0].get("id")) is int, "Cannot identify unique new draft")
     release_id = drafts[0]["id"]
-    require_release(api.release(release_id), release_id, tag, commit, True)
+    draft = api.release(release_id)
+    require_release(draft, release_id, tag, commit, True)
+    draft_slug = draft_download_slug(draft, tag)
     verified = False
     for _ in range(8):
-        if assets_match(api.assets(release_id), expected, tag):
+        if assets_match(api.assets(release_id), expected, tag, draft_slug):
             verified = True
             break
         sleep(3)
-    require(verified, "Draft asset sizes/digests do not match; not publishing")
+    require(verified, "Draft asset identity, URLs, sizes or digests do not match; not publishing")
     # Re-read the exact draft and assets immediately before publication.
-    require_release(api.release(release_id), release_id, tag, commit, True)
-    require(assets_match(api.assets(release_id), expected, tag), "Verified draft assets changed; not publishing")
+    draft = api.release(release_id)
+    require_release(draft, release_id, tag, commit, True)
+    require(draft_download_slug(draft, tag) == draft_slug, "Draft URL changed; not publishing")
+    require(assets_match(api.assets(release_id), expected, tag, draft_slug), "Verified draft assets changed; not publishing")
     existing = api.tagged_commit(tag)
     require(existing is None or existing == commit, "Tag changed during draft preparation; not publishing")
     require(api.current_main() == commit, "Main advanced during draft verification; not publishing")
@@ -280,8 +310,10 @@ def publish_verified(api, version, commit, files, notes=SAFETY_NOTES, sleep=time
     # request; never retry a write or attempt to repair an existing release.
     for _ in range(8):
         try:
-            require_release(api.release(release_id), release_id, tag, commit, False)
-            if assets_match(api.assets(release_id), expected, tag) and api.tagged_commit(tag) == commit:
+            public = api.release(release_id)
+            require_release(public, release_id, tag, commit, False)
+            if (public.get("html_url") == f"https://github.com/{REPO}/releases/tag/{tag}"
+                    and assets_match(api.assets(release_id), expected, tag) and api.tagged_commit(tag) == commit):
                 print(f"Published verified preview {tag}: {commit}")
                 return True
         except RuntimeError:

@@ -1,13 +1,13 @@
 # RadarDesk 0.10.6-preview — Windows 安装与可验证的应用内更新
 
-**Windows 安装版：** 当 main 成功 Actions 运行提供 RadarDesk-windows-x64-installer 时，详见 [安装与卸载说明](WINDOWS-INSTALL.md)。免安装便携包继续独立提供。
+**Windows x64 下载：** [0.10.6-preview 已验证发布](https://github.com/lolRustyNail/RadarDesk/releases/tag/v0.10.6-preview)，附约 59.3 MiB 的 Setup.exe、65.7 MiB 的完整绿色 ZIP 及精确更新清单。[安装与卸载说明](WINDOWS-INSTALL.md)。
 
 **Windows 免配置便携包：** 当 main 的成功 Actions 运行包含 RadarDesk-windows-x64-portable 时，下载完整 ZIP，解压后直接双击 RadarDesk.exe；不需要安装 Qt SDK 或配置环境变量。详见 [便携包说明](WINDOWS-PORTABLE.md)。原 EXE-only 下载方式仍保留。
 
 - Windows x64 可选完整免配置便携 ZIP 或当前用户版本独立安装包，旧版本及工程、配置保留。
 - 在帮助菜单检查固定公开 GitHub 仓库的正式预览发布。安装版低频查询新版提示；下载、正常退出空闲工作台及启动安装器仍需用户明确确认，不自动安装、不提权、不操作实体设备或 TX。
 - 严格检查版本、下载地址、文件大小与 SHA-256，校验值不是发布者签名。仅可信 main 新版本同时通过 Linux/Windows、实际便携包与安装/卸载验证后才自动发布至 GitHub Releases。
-- 0.10.6 整合 Linux Release 全量实际 90/90（383.06 秒），更新端定向 3/3（60 断言，模拟网络无真实联网或安装执行）；真实 Windows Schannel、便携包/安装器、正式发布及联网升级仍待验收。[更新机制](docs/UPDATE_WORKFLOW.md) · [验证](TESTING.md)。
+- 0.10.6 整合 Linux Release 全量实际 90/90（383.06 秒），更新端定向 3/3（60 断言）；正式发布对应 main 的 Linux 90/90、Windows 89/89、Schannel、绿色包启动、真实安装/启动/卸载保留数据均通过，三项公开发布资产均已重新下载并独立核验 SHA-256。真实联网跨版本升级及实体硬件仍待验收；标准构建未启用可选 ZLG SDK 专用适配器。[更新机制](docs/UPDATE_WORKFLOW.md) · [验证](TESTING.md)。
 
 # RadarDesk 0.10.5-preview — 更流畅的原生终端跟随
 

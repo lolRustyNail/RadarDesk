@@ -13,6 +13,8 @@ PUBLISH = runpy.run_path(str(Path(__file__).resolve().parent.parent / "scripts" 
 VERSION = "0.10.6-preview"
 COMMIT = "a" * 40
 TAG = "v" + VERSION
+DRAFT_SLUG = "untagged-0c0bc0e29f3e9de273c5"
+REPO = "lolRustyNail/RadarDesk"
 
 
 def digest(content):
@@ -41,20 +43,37 @@ class FakeApi:
 
     def create_draft(self, tag, version, commit, files, notes):
         self.created += 1
-        self.draft = {"id": 123, "tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": True}
+        slug = tag if self.failure == "tagged-draft" else DRAFT_SLUG
+        self.draft = {"id": 123, "tag_name": tag, "target_commitish": commit, "draft": True, "prerelease": True,
+                      "html_url": f"https://github.com/{REPO}/releases/tag/{slug}"}
         if self.failure == "wrong-commit":
             self.draft["target_commitish"] = "b" * 40
+        if self.failure == "wrong-draft-url":
+            self.draft["html_url"] = f"https://example.invalid/{REPO}/releases/tag/{slug}"
+        if self.failure == "wrong-draft-slug":
+            self.draft["html_url"] += "?unexpected=1"
         self.uploads = [{"name": p.name, "state": "uploaded", "size": p.stat().st_size,
+                         "id": 900 + i, "url": f"https://api.github.com/repos/{REPO}/releases/assets/{900 + i}",
                          "digest": "sha256:" + digest(p.read_bytes()),
-                         "browser_download_url": f"https://github.com/lolRustyNail/RadarDesk/releases/download/{tag}/{p.name}"} for p in files]
+                         "browser_download_url": f"https://github.com/{REPO}/releases/download/{slug}/{p.name}"} for i, p in enumerate(files)]
         if self.failure == "bad-digest":
             self.uploads[0]["digest"] = "sha256:" + "0" * 64
+        if self.failure == "missing-digest":
+            self.uploads[0]["digest"] = None
         if self.failure == "wrong-url":
             self.uploads[0]["browser_download_url"] = "https://example.invalid/package"
+        if self.failure == "other-draft-url":
+            self.uploads[0]["browser_download_url"] = self.uploads[0]["browser_download_url"].replace(slug, "untagged-" + "b" * 20)
+        if self.failure == "wrong-api-url":
+            self.uploads[0]["url"] = "https://api.github.com/repos/unrelated/repo/releases/assets/900"
+        if self.failure == "not-uploaded":
+            self.uploads[0]["state"] = "starter"
         if self.failure == "duplicate":
             self.uploads[0]["name"] = self.uploads[1]["name"]
 
     def release(self, release_id):
+        if self.failure == "changed-draft" and self.reads:
+            self.draft["html_url"] = f"https://github.com/{REPO}/releases/tag/untagged-{'c' * 20}"
         return self.draft.copy()
 
     def assets(self, release_id):
@@ -72,6 +91,10 @@ class FakeApi:
         self.published += 1
         self.draft["draft"] = False
         self.tag = COMMIT
+        self.draft["html_url"] = f"https://github.com/{REPO}/releases/tag/{TAG}"
+        if self.failure != "stale-public-url":
+            for item in self.uploads:
+                item["browser_download_url"] = f"https://github.com/{REPO}/releases/download/{TAG}/{item['name']}"
         return self.draft.copy()
 
 
@@ -146,13 +169,22 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual((api.created, api.published), (1, 1))
             self.assertFalse(PUBLISH["publish_verified"](api, VERSION, COMMIT, files, sleep=lambda _: None))
             self.assertEqual((api.created, api.published), (1, 1))
-            for failure in ("wrong-commit", "bad-digest", "wrong-url", "duplicate", "changed-assets", "tag-race", "main-race"):
+            api = FakeApi("tagged-draft")
+            self.assertTrue(PUBLISH["publish_verified"](api, VERSION, COMMIT, files, sleep=lambda _: None))
+            self.assertEqual((api.created, api.published), (1, 1))
+            for failure in ("wrong-commit", "wrong-draft-url", "wrong-draft-slug", "bad-digest", "missing-digest",
+                            "wrong-url", "other-draft-url", "wrong-api-url", "not-uploaded", "duplicate", "changed-assets",
+                            "changed-draft", "tag-race", "main-race"):
                 with self.subTest(failure=failure):
                     api = FakeApi(failure)
                     with self.assertRaises(RuntimeError):
                         PUBLISH["publish_verified"](api, VERSION, COMMIT, files, sleep=lambda _: None)
                     self.assertEqual((api.created, api.published), (1, 0))
                     self.assertTrue(api.draft["draft"])
+            api = FakeApi("stale-public-url")
+            with self.assertRaisesRegex(RuntimeError, "final read-only metadata"):
+                PUBLISH["publish_verified"](api, VERSION, COMMIT, files, sleep=lambda _: None)
+            self.assertEqual((api.created, api.published), (1, 1))  # No second write on uncertainty.
             api = FakeApi()
             api.tag = "d" * 40
             self.assertFalse(PUBLISH["publish_verified"](api, VERSION, COMMIT, files, sleep=lambda _: None))

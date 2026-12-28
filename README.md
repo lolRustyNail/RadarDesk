@@ -1,13 +1,13 @@
 # RadarDesk 0.10.6-preview · Windows installation and verified application updates
 
-**Installer option:** when a successful main Actions run includes the RadarDesk-windows-x64-installer artifact, see [Windows installer instructions](WINDOWS-INSTALL.md). The portable ZIP remains separately available.
+**Windows x64 downloads:** [verified 0.10.6-preview Release](https://github.com/lolRustyNail/RadarDesk/releases/tag/v0.10.6-preview) includes a 59.3 MiB Setup.exe, 65.7 MiB full portable ZIP and exact update manifest. See [Windows installer instructions](WINDOWS-INSTALL.md).
 
 **Portable Windows option:** when a successful main Actions run includes RadarDesk-windows-x64-portable, download the complete ZIP and run the adjacent RadarDesk.exe directly; no Qt SDK or environment setup. See [Windows portable instructions](WINDOWS-PORTABLE.md). The EXE-only instructions below remain separate.
 
 - Windows x64 can use the separate no-SDK portable ZIP or per-user version-isolated setup. Previous versions and user projects/settings are preserved.
 - The Help menu checks the fixed public RadarDesk GitHub Releases repository. An installed preview performs a low-frequency availability check; downloading, shutting down the idle workbench and running the installer require explicit user action. No automatic installation, elevation, physical device operation or TX change.
 - Update metadata, the manifest and installer have strict version, URL, size and SHA-256 checks; checksums are not publisher signatures. Only a new exact trusted main version with both platform and real distribution gates green is eligible for automatic GitHub publication.
-- The integrated fresh Linux Release build passed **90/90 CTest (383.06 s)** and the three focused updater tests passed **3/3 (60 actual assertions)**, with mocked/no-network transport and no installer execution. The Windows Schannel/package/install, publication and real-network upgrade tests remain to be verified. [Update workflow](docs/UPDATE_WORKFLOW.md) · [Verification](TESTING.md).
+- The integrated fresh Linux Release build passed **90/90 CTest (383.06 s)** and the three focused updater tests passed **3/3 (60 actual assertions)**. The exact released main run passed Linux **90/90**, Windows **89/89**, native Schannel, portable startup, real install/startup/uninstall preservation; all three published files were downloaded and SHA-256 verified independently. Real-network cross-version installation and physical vendor hardware are not certified; the standard build has the optional ZLG SDK adapter disabled. [Update workflow](docs/UPDATE_WORKFLOW.md) · [Verification](TESTING.md).
 
 # RadarDesk 0.10.5-preview · Smoother native terminal following
 
