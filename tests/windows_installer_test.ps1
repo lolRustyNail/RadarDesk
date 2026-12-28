@@ -84,12 +84,28 @@ function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit) {
         $proc.Dispose()
     }
 }
-function Run-App([string]$Args,[string]$Label,[int]$Timeout) {
-    $proc = Start-Probe (Join-Path $installed 'RadarDesk.exe') $Args $Label $true
+function Run-App([string]$Arguments,[string]$Label,[int]$Timeout) {
+    # $Args is PowerShell's automatic unbound-argument array. A parameter with
+    # that name can lose the intended CLI switch and leave the GUI running.
+    # Keep the exact version/TLS/workspace checks; diagnose the real invocation.
+    if ([string]::IsNullOrWhiteSpace($Arguments) -or !$Arguments.StartsWith('--')) {
+        throw "Missing intended installed application probe arguments: $Label"
+    }
+    Write-Host "Starting installed EXE probe $Label with arguments: $Arguments"
+    $proc = Start-Probe (Join-Path $installed 'RadarDesk.exe') $Arguments $Label $true
     try {
         $outTask=$proc.StandardOutput.ReadToEndAsync()
         $errTask=$proc.StandardError.ReadToEndAsync()
-        if (!$proc.WaitForExit($Timeout)) { throw "Installed EXE probe timed out: $Label" }
+        if (!$proc.WaitForExit($Timeout)) {
+            $proc.Refresh()
+            Write-Host "Installed probe timeout: arguments=$Arguments; mainWindow=$($proc.MainWindowTitle); pid=$($proc.Id)"
+            $proc.Kill(); $null = $proc.WaitForExit(5000)
+            if ($proc.HasExited) {
+                Write-Host "Probe stdout: $($outTask.GetAwaiter().GetResult())"
+                Write-Host "Probe stderr: $($errTask.GetAwaiter().GetResult())"
+            }
+            throw "Installed EXE probe timed out: $Label"
+        }
         $out=$outTask.GetAwaiter().GetResult().Trim()
         $err=$errTask.GetAwaiter().GetResult().Trim()
         if ($proc.ExitCode -ne 0) { throw "Installed EXE $Label exited $($proc.ExitCode): $out `n$err" }
