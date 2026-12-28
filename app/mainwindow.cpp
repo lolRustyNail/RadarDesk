@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "core/asc_import.h"
 #include "app/mainwindow.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
@@ -253,8 +254,8 @@ class TimelineWidget final : public QWidget {
         setMinimumHeight(122);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setObjectName("timelineWidget");
-        setToolTip(
-            QStringLiteral("按 PC 到达时间定位事件，不代表硬件同步或因果；时间轴保留最近的轻量事件索引"));
+        setToolTip(QStringLiteral(
+            "按记录时标定位：ASC 用外部文件时标，原生记录用 PC 到达时间；均不代表硬件同步或因果。"));
         redraw_.setInterval(100);
         connect(&redraw_, &QTimer::timeout, this, [this] {
             if (dirty_) {
@@ -339,7 +340,9 @@ class TimelineWidget final : public QWidget {
         p.setFont(font());
         p.setPen(pal.secondary);
         p.drawText(QRect(140, 6, width() - 155, 18), Qt::AlignRight | Qt::AlignVCenter,
-                   QStringLiteral("PC 到达时间 · Log 轨按接收订阅 · ≤ 8,000 · 点击定位"));
+                   (property("externalAscTime").toBool() ? QStringLiteral("ASC 文件时间")
+                                                         : QStringLiteral("PC 到达时间")) +
+                       QStringLiteral(" · Log 轨按接收订阅 · ≤ 8,000 · 点击定位"));
         const int x0 = 94, x1 = qMax(102, width() - 16), tw = x1 - x0, y0 = 32, dy = 24;
         if (ticks_.isEmpty()) {
             p.drawText(QRect(x0, 30, tw, 64), Qt::AlignCenter, QStringLiteral("等待事件或打开离线记录"));
@@ -688,8 +691,8 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     auto *nearbyButton =
         new QPushButton(theme::icon("search"), QStringLiteral("查找附近 CAN · ±500ms"), props);
     nearbyButton->setObjectName("inspectorNearbyCan");
-    nearbyButton->setToolTip(
-        QStringLiteral("仅按实际 PC 到达时标列出邻近原始 CAN 事件；不是同一帧、设备同步或因果。"));
+    nearbyButton->setToolTip(QStringLiteral(
+        "按文件记录时标列出邻近原始 CAN 事件；非同帧或因果。ASC 是外部文件时间，非本机采集时间。"));
     connect(nearbyButton, &QPushButton::clicked, this, [this] {
         if (!selectedUnavailable_)
             showNearbyCanMenu(selected_);
@@ -2246,7 +2249,9 @@ void MainWindow::updateInspector() {
                     e.tx ? p.warningText.name() : p.infoText.name(), html(e.channel), direction(e));
     out += head(QStringLiteral("事件 #%1").arg(e.seq) +
                 (e.serial ? QString() : QStringLiteral("  /  ") + formatId(e.can.id)));
-    out += field(QStringLiteral("主机单调时间 / 格式"), "T+" + fmtSeconds(e.monoNs) + "s  /  " + fmt, true);
+    out += field(hub_->replayCanMode() == "imported-asc" ? QStringLiteral("ASC 文件时间 / 格式")
+                                                         : QStringLiteral("主机单调时间 / 格式"),
+                 "T+" + fmtSeconds(e.monoNs) + "s  /  " + fmt, true);
     if (!e.serial)
         out += field(QStringLiteral("实际长度 / DLC / BRS / ESI"),
                      QStringLiteral("%1 B  /  %2  /  %3  /  %4")
@@ -3145,10 +3150,29 @@ void MainWindow::chooseReplay() {
         QMessageBox::information(this, QStringLiteral("记录正在运行"), QStringLiteral("请先停止记录再回放"));
         return;
     }
-    const auto p = QFileDialog::getOpenFileName(this, QStringLiteral("打开离线会话"), {},
-                                                QStringLiteral("RadarDesk trace (*.jsonl);;所有文件 (*)"));
+    const auto p = QFileDialog::getOpenFileName(
+        this, QStringLiteral("打开离线会话"), {},
+        QStringLiteral(
+            "可回放会话 (*.jsonl *.asc);;外部 ASC（只读） (*.asc);;RadarDesk (*.jsonl);;所有文件 (*)"));
     if (p.isEmpty())
         return;
+    if (QFileInfo(p).suffix().compare("asc", Qt::CaseInsensitive) == 0) {
+        QMessageBox ask(QMessageBox::NoIcon, QStringLiteral("只读打开 ASC"), QStringLiteral("原通道 1 → CAN0    原通道 2 → CAN1"),
+                        QMessageBox::NoButton, this);
+        ask.setObjectName("ascOpenConfirm");
+        ask.setTextFormat(Qt::PlainText);
+        ask.setInformativeText(QStringLiteral("使用原文件起点的时间偏移，不是墙钟或本机采集时间。\n"
+                                              "保留 Rx/Tx 原方向，绝不向总线发送。遇不支持的行会取消整个导入。"));
+        ask.setToolTip(asc::scopeText());
+        auto *yes = ask.addButton(QStringLiteral("只读打开"), QMessageBox::AcceptRole);
+        yes->setObjectName("ascConfirmOpen");
+        auto *no = ask.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        ask.setDefaultButton(no);
+        ask.setEscapeButton(no);
+        ask.exec();
+        if (ask.clickedButton() != yes)
+            return;
+    }
     QString error;
     if (!openReplayAt(p, &error))
         QMessageBox::warning(this, QStringLiteral("无法回放"), error);
@@ -3860,6 +3884,11 @@ QJsonObject MainWindow::recordingMetadata() const {
     return metadata;
 }
 void MainWindow::exportFaultWindow() {
+    if (hub_->replayCanMode() == "imported-asc") {
+        statusBar()->showMessage(QStringLiteral("外部 ASC 可导出 CSV，不生成伪装成本机录制的故障片段。"),
+                                 5000);
+        return;
+    }
     if (selectedUnavailable_) {
         statusBar()->showMessage(QStringLiteral("书签原始事件未定位，请先打开匹配记录再导出故障片段。"),
                                  4000);
@@ -4575,11 +4604,19 @@ void MainWindow::updateModeBanner() {
     if (!banner)
         return;
     QString mode, description, status, state;
+    if (scope_)
+        scope_->setProperty("externalAscTime", hub_->replayCanMode() == "imported-asc");
+    if (timeline_)
+        timeline_->setProperty("externalAscTime", hub_->replayCanMode() == "imported-asc");
     if (hub_->replayMode()) {
         mode = QStringLiteral("REPLAY ONLY");
         description = hub_->replayConfig()["recovery"].isObject()
                           ? QStringLiteral("恢复前缀 · 原件完整性及损失未知；仅派生校验有效 · TX 禁止")
                           : QStringLiteral("历史会话只读 · 所有 TX 与真实串口禁止");
+        if (hub_->replayCanMode() == "imported-asc") {
+            mode = QStringLiteral("ASC · 只读");
+            description = QStringLiteral("ASC 1→CAN0、2→CAN1 · 文件时标 · 源端丢失未知 · 禁止发送");
+        }
         if (hub_->replayCanMode().startsWith("physical-")) {
             mode = QStringLiteral("REPLAY · ZLG 来源");
             if (!hub_->replayConfig()["recovery"].isObject())

@@ -9,7 +9,15 @@
 #include <optional>
 
 namespace rd {
-enum class SessionStatus { FooterPresent, Legacy, Incomplete, Invalid, LimitExceeded, Unavailable };
+enum class SessionStatus {
+    FooterPresent,
+    Legacy,
+    ExternalAsc,
+    Incomplete,
+    Invalid,
+    LimitExceeded,
+    Unavailable
+};
 struct SessionInfo {
     QString path, reason, source, canMode, project, workspace, metadataKind, checksum;
     SessionStatus status = SessionStatus::Unavailable;
@@ -23,7 +31,8 @@ struct SessionInfo {
     QString replayFailure;
     bool recoveredPrefix = false;
     bool canAttemptReplay() const {
-        return status == SessionStatus::FooterPresent || status == SessionStatus::Legacy;
+        return status == SessionStatus::FooterPresent || status == SessionStatus::Legacy ||
+               status == SessionStatus::ExternalAsc;
     }
 };
 QString sessionStatusText(const SessionInfo &);

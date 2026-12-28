@@ -364,7 +364,9 @@ class ScopeCanvas final : public QWidget {
         p.drawRect(box);
         p.setPen(t.secondary);
         p.drawText(QRectF(box.left(), height() - 19, box.width(), 18), Qt::AlignCenter,
-                   QStringLiteral("PC 到达时间  /  相对秒 · 非设备同步时标"));
+                   scope_->property("externalAscTime").toBool()
+                       ? QStringLiteral("ASC 文件时间 / 相对秒 · 非本机或设备时钟")
+                       : QStringLiteral("PC 到达时间  /  相对秒 · 非设备同步时标"));
         if (scope_->hasCursor_ && scope_->cursorNs_ >= start && scope_->cursorNs_ <= end) {
             const double x = xFor(scope_->cursorNs_);
             QColor cursor = t.accent;
@@ -483,7 +485,7 @@ SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
     bar->addWidget(scaleBox_);
     windowBox_ = new QComboBox;
     windowBox_->setObjectName("scopeTimeWindow");
-    windowBox_->setToolTip(QStringLiteral("PC 到达时间窗口长度"));
+    windowBox_->setToolTip(QStringLiteral("时间窗口长度（ASC 使用原文件时标）"));
     for (int s : {2, 5, 10, 30, 60})
         windowBox_->addItem(QStringLiteral("%1 s").arg(s), s);
     windowBox_->setCurrentIndex(2);
@@ -965,7 +967,9 @@ void SignalScope::updateCursorSummary() {
                                     .arg(matched) +
                                 outside);
         cursorSummary_->setToolTip(
-            QStringLiteral("host_mono_ns=%1 · exact seq=%2 · 必须时间和序号均一致；其他曲线仅为邻近观测")
+            (property("externalAscTime").toBool() ? QStringLiteral("asc_time_ns=")
+                                                  : QStringLiteral("host_mono_ns=")) +
+            QStringLiteral("%1 · exact seq=%2 · 必须时间和序号均一致；其他曲线仅为邻近观测")
                 .arg(cursorNs_)
                 .arg(cursorSeq_));
     } else {
@@ -975,7 +979,9 @@ void SignalScope::updateCursorSummary() {
                                     .arg(number(double(cursorNs_ - originNs_) / Ns)) +
                                 outside);
         cursorSummary_->setToolTip(
-            QStringLiteral("host_mono_ns=%1 · 未找到同序号且同时间的保留样本；不做插值").arg(cursorNs_));
+            (property("externalAscTime").toBool() ? QStringLiteral("asc_time_ns=")
+                                                  : QStringLiteral("host_mono_ns=")) +
+            QStringLiteral("%1 · 未找到同序号且同时间的保留样本；不做插值").arg(cursorNs_));
     }
 }
 void SignalScope::syncExternalEvent(quint64 seq, qint64 monoNs) {
@@ -1178,7 +1184,10 @@ bool SignalScope::exportCsv(const QString &path, QString *e) const {
         return false;
     }
     auto write = [&](const QByteArray &b) { return file.write(b) == b.size(); };
-    bool ok = write("channel,can_id,id_format,signal,unit,seq,host_mono_ns,epoch,source_key,source_seq,"
+    const auto timeCol =
+        property("externalAscTime").toBool() ? QByteArray("asc_time_ns") : QByteArray("host_mono_ns");
+    bool ok = write(QByteArray("channel,can_id,id_format,signal,unit,seq,") + timeCol +
+                    ",epoch,source_key,source_seq,"
                     "direction,valid,physical,raw_integer,enum_label,gap_reason,definition_key\r\n");
     for (const auto &s : series_)
         for (const auto &q : s.samples) {

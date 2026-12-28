@@ -80,14 +80,17 @@ void MainWindow::inspectTraceSignals(TracePanel *origin, quint64 seq, quint64 sc
     auto *source = textLabel(where.size() > 100 ? where.left(98) + QStringLiteral("…") : where, d);
     source->setObjectName("traceSignalSource");
     theme::setRole(source, QStringLiteral("muted"));
-    source->setToolTip(where + QStringLiteral(" · PC 到达时间 %1 ns").arg(e.monoNs));
+    const auto timeKind = hub_->replayCanMode() == "imported-asc" ? QStringLiteral("ASC 文件时间")
+                                                                  : QStringLiteral("PC 到达时间");
+    source->setToolTip(where + QStringLiteral(" · %1 %2 ns").arg(timeKind).arg(e.monoNs));
     box->addWidget(source);
     auto *bytes = textLabel(QStringLiteral("DATA HEX  %1").arg(hexBytes(e.can.data)), d);
     bytes->setObjectName("traceSignalBytes");
-    bytes->setToolTip(QStringLiteral("来源 %1 · 源序号 %2 · Epoch %3 · PC 到达时间 %4 ns")
+    bytes->setToolTip(QStringLiteral("来源 %1 · 源序号 %2 · Epoch %3 · %4 %5 ns")
                           .arg(e.sourceKey)
                           .arg(e.sourceSeq)
                           .arg(e.epoch)
+                          .arg(timeKind)
                           .arg(e.monoNs));
     box->addWidget(bytes);
     auto *status = textLabel({}, d);

@@ -26,7 +26,7 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(radardesk_core STATIC core/engine.cpp core/engine.h dbc/dbc.cpp dbc/dbc.h
+add_library(radardesk_core STATIC core/engine.cpp core/engine.h core/asc_import.cpp core/asc_import.h dbc/dbc.cpp dbc/dbc.h
             core/fault_trigger.cpp core/fault_trigger.h core/session_catalog.cpp core/session_catalog.h core/demo_story.cpp core/demo_story.h core/workspace_registry.cpp core/workspace_registry.h)
 target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
@@ -98,6 +98,7 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
+target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h)
 target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 if(RADARDESK_ENABLE_ZLG_RX)
@@ -192,7 +193,7 @@ if(BUILD_TESTING)
     set_tests_properties(dbc_start_provenance_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
     set_tests_properties(dbc_start_provenance_gui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
 
-    foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive replay_sources external_can capture_contract workspace_registry)
+    foreach(test IN ITEMS core pipeline dbc demo_story asc_import replay_seek replay_archive replay_sources external_can capture_contract workspace_registry)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_core)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
@@ -320,6 +321,12 @@ if(BUILD_TESTING)
     set_tests_properties(archive_find_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME archive_find_hidpi COMMAND RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(archive_find_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
+    add_test(NAME asc_import_gui COMMAND RadarDesk --asc-import-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/asc-import-light")
+    add_test(NAME asc_import_hidpi COMMAND RadarDesk --asc-import-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/asc-import-dark-150")
+    set_tests_properties(asc_import_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    set_tests_properties(asc_import_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
     add_test(NAME rx_signal_link_gui COMMAND RadarDesk --rx-signal-link-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/rx-signals-light")
     set_tests_properties(rx_signal_link_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 50)

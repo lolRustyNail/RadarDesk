@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "engine.h"
+#include "core/asc_import.h"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -1520,6 +1521,9 @@ struct EventHub::ReplayArchive {
         QByteArray digest;
     };
     QString path;
+    // ASC is a bounded, read-only external dialect. Retain immutable parsed rows, but recheck
+    // the indexed original byte ranges before later playback, seeks and whole-archive searches.
+    QVector<RawEvent> ascRows;
     qint64 size = 0;
     QDateTime modified;
     int schema = 0;
@@ -1563,6 +1567,12 @@ struct EventHub::ReplayArchive {
         if (!checkBlock(f, n, bytes, error))
             return false;
         const auto &b = blocks[n];
+        if (!ascRows.isEmpty()) {
+            if (b.firstIndex + quint64(b.count) > quint64(ascRows.size()))
+                return fail(error, QStringLiteral("ASC 索引越界"));
+            out = ascRows.mid(qsizetype(b.firstIndex), b.count);
+            return true;
+        }
         out.clear();
         out.reserve(b.count);
         qsizetype start = 0;
@@ -1669,6 +1679,78 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
     if (!f.open(QIODevice::ReadOnly) || a->size <= 0 || a->size > ReplayMaxFileBytes || f.size() != a->size) {
         fail(error, "Trace unavailable or exceeds 2 GiB replay file limit");
         return {};
+    }
+    if (info.suffix().compare("asc", Qt::CaseInsensitive) == 0) {
+        if (a->size > asc::MaxBytes) {
+            fail(error, QStringLiteral("ASC 超过 16 MiB 上限；未导入任何部分。"));
+            return {};
+        }
+        const auto bytes = f.read(asc::MaxBytes + 1);
+        if (bytes.size() != a->size || f.error() != QFileDevice::NoError) {
+            fail(error, QStringLiteral("ASC 读取不完整或源文件已变化"));
+            return {};
+        }
+        asc::ReadResult result;
+        if (!asc::read(bytes, result, error, cancel, progress))
+            return {};
+        a->config = QJsonObject{{"externalFormat", "ASC"},
+                                {"ascChannels", QStringLiteral("1 → CAN0; 2 → CAN1")},
+                                {"ascTime", QStringLiteral("原文件起点偏移；非本机或硬件时间")},
+                                {"ascDateText", result.dateText},
+                                {"ascTriggerText", result.triggerText},
+                                {"classicFrames", result.can},
+                                {"fdFrames", result.fd},
+                                {"commentLines", result.comments}};
+        ReplaySourceCollector sources(a->config);
+        a->header = bytes.left(result.rows.first().begin);
+        a->footerOffset = result.rows.last().end;
+        a->footer = bytes.mid(a->footerOffset);
+        a->ascRows.reserve(result.rows.size());
+        a->count = quint64(result.rows.size());
+        a->firstNs = result.rows.first().event.monoNs;
+        a->lastNs = result.rows.last().event.monoNs;
+        for (qsizetype first = 0; first < result.rows.size(); first += 256) {
+            if (cancel && cancel()) {
+                fail(error, QStringLiteral("ASC 打开已取消"));
+                return {};
+            }
+            const auto stop = qMin(first + 256, result.rows.size());
+            ReplayArchive::Block block;
+            block.firstIndex = quint64(first);
+            block.count = int(stop - first);
+            block.offset = result.rows[first].begin;
+            block.bytes =
+                (stop < result.rows.size() ? result.rows[stop].begin : a->footerOffset) - block.offset;
+            block.firstNs = result.rows[first].event.monoNs;
+            block.lastNs = result.rows[stop - 1].event.monoNs;
+            block.digest = QCryptographicHash::hash(QByteArrayView(bytes).sliced(block.offset, block.bytes),
+                                                    QCryptographicHash::Sha256);
+            a->blocks.push_back(std::move(block));
+            for (auto i = first; i < stop; ++i) {
+                auto &row = result.rows[i].event;
+                sources.observe(row);
+                a->ascRows.push_back(std::move(row));
+            }
+        }
+        auto tailStart = a->ascRows.size();
+        while (tailStart > 0 && a->ascRows.size() - tailStart < HistoryLimit) {
+            const auto n = eventBytes(a->ascRows[tailStart - 1]);
+            if (n > HistoryByteLimit - a->tailBytes)
+                break;
+            a->tailBytes += n;
+            --tailStart;
+        }
+        a->tail = a->ascRows.mid(tailStart);
+        a->sources = sources.finish();
+        if (!a->verifySuffix(0, a->count, error))
+            return {};
+        if (cancel && cancel()) {
+            fail(error, QStringLiteral("ASC 打开已取消"));
+            return {};
+        }
+        if (progress)
+            progress(a->size, a->size);
+        return a;
     }
     a->header = f.readLine(MaxTraceLine);
     QJsonParseError pe{};
@@ -2013,7 +2095,10 @@ bool EventHub::installPreparedReplay(const ReplayArchivePtr &a, QString *error) 
     m_armed = false;
     m_replayArchive = a;
     m_replayConfig = a->config;
-    m_replayCanMode = a->active ? "physical-active" : a->physical ? "physical-rx" : "mock";
+    m_replayCanMode = !a->ascRows.isEmpty() ? "imported-asc"
+                      : a->active           ? "physical-active"
+                      : a->physical         ? "physical-rx"
+                                            : "mock";
     m_physicalCaptureContext = false;
     m_physicalCaptureActive = false;
     clearScene();
@@ -2204,7 +2289,10 @@ bool EventHub::exportCsv(const QString &path, QString *error) const {
         f.remove();
     };
     auto write = [&](const QByteArray &a) { return f.write(a) == a.size(); };
-    if (!write("seq,mono_ns,capture_ns,device_ns,source,source_seq,epoch,channel,direction,id,fd,extended,"
+    const auto timeColumn =
+        m_replayCanMode == "imported-asc" ? QByteArray("asc_time_ns") : QByteArray("mono_ns");
+    if (!write(QByteArray("seq,") + timeColumn +
+               ",capture_ns,device_ns,source,source_seq,epoch,channel,direction,id,fd,extended,"
                "brs,len,hex,note,tx_owner,esi\r\n")) {
         const auto why = f.errorString();
         cleanup();
@@ -2254,6 +2342,8 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
                             QString *error) const {
     if (error)
         error->clear();
+    if (m_replayCanMode == "imported-asc")
+        return fail(error, QStringLiteral("外部 ASC 仅支持只读回放与 CSV，不伪装为本机录制的 JSONL 片段。"));
     if (!localTracePath(path) || (m_replay && !m_replayArchive) || centerMonoNs < 0 || beforeNs < 0 ||
         afterNs < 0)
         return fail(error, "Invalid fault window");
