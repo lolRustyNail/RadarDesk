@@ -111,6 +111,7 @@ class TxPanel : public QWidget {
     void cancelSequence();
     void clearEditing();
     void resetEditor();
+    void updateEditorConstraints();
     quint64 selectedKey() const;
     void refreshSelection();
     void refreshSummary();
@@ -134,6 +135,8 @@ class TxPanel : public QWidget {
     bool themeReady_ = false, refreshingTheme_ = false;
     DbcDatabase databases_[2];
     QString labels_[2], paths_[2], unresolvedPaths_[2], loadErrors_[2];
+    enum class DbcEdit { None, Ready, Review, Unresolved };
+    DbcEdit dbcEdit_ = DbcEdit::None;
     quint64 nextKey_ = 1, editingKey_ = 0, lastSingleKey_ = 0;
     QVector<Job> jobs_;
     QComboBox *mode_, *channel_, *frame_, *idFormat_, *message_, *trigger_;
