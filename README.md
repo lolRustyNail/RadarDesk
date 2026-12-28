@@ -1,3 +1,10 @@
+# RadarDesk 0.10.12-preview · CAN TX workbench and compact docked readers
+
+- Open **CAN TX** from the workbench toolbar. See the saved frame list and live editor with byte grid, HEX, CAN ID, frame format, byte count and DLC. One click sends the current valid frame or the selected saved row; no repeated dialog after a separate deliberate session grant. Connection, selecting a source and loading a project never authorize or send.
+- The default ZLG Listen-only mode remains TX locked. ActiveBench connection is not authorization; Stop TX cancels pending submissions and revokes the session grant. Disconnect, replay, stale channel bindings and invalid frames remain blocked; physical CAN is manual only. No changes to the independent UART grant.
+- Narrow docked windows give bottom terminal panes the full workspace width instead of clipping the first timestamped row. Actual View theme actions and fresh dark replay are covered by synthetic rendered navigation tests.
+- Pinned official 200U runtime includes the two verified original `can.xml` paths. Package/license gates and app-local checks remain; physical hardware operation is not certified. See [local TX workflow](docs/LOCAL_TX_WORKBENCH.md) and [testing](TESTING.md).
+
 # RadarDesk 0.10.11-preview · Integrated workbench title, command groups and bookmark navigation
 
 - Supported Windows/X11/Wayland platforms use the workbench menu as title area. Blank space moves the window and the thin outside border resizes it through Qt's native system operations; accessible button and context-menu actions retain normal maximize, minimize, restore and close. Alt+Space provides the workbench window-command fallback.

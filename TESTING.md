@@ -1,3 +1,9 @@
+# Software verification — RadarDesk v0.10.12-preview candidate
+
+Candidate combines the independently verified Windows handoff tree `2058f716c34ea4aed5d59f792220bfc1c65f75bc` from `dot/local-tx-workbench-20261228` (101/101 offscreen tests, one native-desktop test deliberately omitted on the owner's physical desktop, no real hardware opened) and test-only navigation capture commit `2bcf70189d6655b65f00f565504c0bebc3a43059`. Candidate CI must re-run the full Linux and Windows suites, native disposable-runner navigation/appearance/DPI checks, offline package self-check, full extracted portable and real Windows installer/update-manifest gates. Previous handoff evidence is not a substitute for this integrated run.
+
+Targeted coverage: separately authorized fake CAN session, default-No grant, stop/revoke, direct click from the current draft or saved row, no repeated modal, explicit length editing up to legal CAN FD payload sizes, stale generation and incorrect channel refusal, genuine toolbar entry and narrow 900 × 520 reader geometry. Fake backend and fixture APIs never connect a vendor device; real 200U reception/transmission and real live update installation remain outside this CI evidence.
+
 # Software verification — RadarDesk v0.10.11-preview candidate
 
 Integration of `codex/workspace-navigation` `f6a676f83d6549b8107269ff4d27ce15a7410ad1` and v0.10.10 main `f024f4c7ef2dab97f02fb48969c5333383257938` (common base `e1bb9590331590eb8b945220f71e1388eb496d8b`, v0.10.9). Independent 0.10.10 candidate [52260406643](https://github.com/lolRustyNail/RadarDesk/actions/runs/52260406643) passed Linux 93 / Windows 92 with actual candtu runtime preflight and installation gates; this evidence is not proof of the new integrated candidate. CMake changes are disjoint: version and new chrome source registration. All previous CTest registrations and file-only candtu package/installer acceptance remain.

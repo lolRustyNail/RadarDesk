@@ -1,3 +1,9 @@
+# RadarDesk 0.10.12-preview — CAN TX workbench and compact docked terminals
+
+- Native CAN TX toolbar launcher, saved-frame row actions, live byte grid and precise DLC / HEX validation, including explicit length edits only. Manual single send in the current separately authorized session does not open a repeated confirmation dialog.
+- Connection and authorization are separate; default Listen-only, replay, invalid/stale bindings and Stop TX remain fail-closed. The separate physical authorization dialog defaults to No, never sends by itself, and does not persist. SDK acceptance is not wire delivery. Real-world hardware verification is not claimed.
+- Full-width lower terminal dock region at narrow workbench sizes, real color theme switching and fresh dark replay capture audit. Two byte-identical licensed ZLG `can.xml` files added to the pinned package allowlist.
+
 # RadarDesk 0.10.11-preview — Integrated title and workspace navigation
 
 - Supported platform menu/title integration with native system move/resize, explicit accessible window controls, right-click window command menu and keyboard fallback; application close follows existing device/TX shutdown path.

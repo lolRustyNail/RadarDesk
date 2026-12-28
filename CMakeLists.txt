@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.11 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.12 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -357,6 +357,11 @@ if(BUILD_TESTING)
             set_tests_properties("${rd_navigation}" PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_factor}" TIMEOUT 35)
         endforeach()
     endforeach()
+    add_test(NAME workspace_navigation_fresh_dark_replay COMMAND RadarDesk --workspace-navigation-audit
+             --window-size 1366x768 --font-size 11 --theme dark
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fresh-dark")
+    set_tests_properties(workspace_navigation_fresh_dark_replay PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1;RD_NAVIGATION_FRESH_DARK=1" TIMEOUT 35)
     if(WIN32)
         add_test(NAME workspace_native_frame_windows COMMAND RadarDesk --workspace-native-frame-audit --window-size 900x520 --theme light
                  --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/native-windows")
