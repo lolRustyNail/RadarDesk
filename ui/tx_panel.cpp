@@ -36,6 +36,7 @@
 #include <QFontDatabase>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 #include <QStyledItemDelegate>
 #include <QRegularExpressionValidator>
 #include <QLocale>
@@ -1015,12 +1016,7 @@ void TxPanel::setWorkspaceBinding(const QString &requested, bool online, quint64
         channel_->setEnabled(false);
     }
     if (changedChannel) {
-        clearEditing();
-        mode_->setCurrentIndex(1);
-        id_->clear();
-        rawHex_->clear();
-        trigger_->setCurrentIndex(0);
-        brs_->setChecked(false);
+        resetEditor();
         refreshMessages();
         message_->setCurrentIndex(-1);
         rebuildSignalEditors();
@@ -1268,13 +1264,11 @@ void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirector
             jobs_.append(j);
         }
     }
-    if (managedBinding_) {
-        // The editor is transient. Never carry a prior project's unsaved frame,
-        // even when the new project uses the same channel and device session.
-        resetEditor();
-        jobsTable_->clearSelection();
-        jobsTable_->setCurrentCell(-1, -1);
-    }
+    // Opening a project never brings back unsaved state from either source,
+    // including when the next project uses the same endpoint or the demo workspace.
+    resetEditor();
+    jobsTable_->clearSelection();
+    jobsTable_->setCurrentCell(-1, -1);
     refreshGate();
     QString msg = QStringLiteral("项目草稿已载入（未运行），%1 条有效").arg(jobs_.size());
     if (rejected)
@@ -1353,7 +1347,13 @@ bool TxPanel::prepareDbcDraft(const QString &channel, quint32 id, bool extended,
     if (messageIndex < 0)
         return fail(QStringLiteral("DBC 报文索引无效"));
 
-    // This is a fresh editor context, never an edit of a persisted task.
+    // This is a fresh DBC editor, not a conversion of an unrelated RAW frame.
+    if (!editingKey_ && displayedMode_ == 1 && channel_->currentText() == channel)
+        rememberSource(1);
+    else if (editingKey_ || channel_->currentText() != channel)
+        discardSourceMemory();
+    sourceMemory_[0] = {};
+    const QScopedValueRollback<bool> internal(internalSourceUpdate_, true);
     clearEditing();
     jobsTable_->clearSelection();
     jobsTable_->setCurrentCell(-1, -1);
@@ -1408,6 +1408,7 @@ bool TxPanel::prepareDbcDraft(const QString &channel, quint32 id, bool extended,
     return true;
 }
 void TxPanel::refreshMessages() {
+    sourceMemory_[0] = {}; // new mapping/channel: its previous DBC fields no longer exist
     {
         QSignalBlocker b(message_);
         message_->clear();
@@ -1428,8 +1429,48 @@ void TxPanel::refreshMessages() {
     rebuildSignalEditors();
     refreshPreview();
 }
+void TxPanel::discardSourceMemory() {
+    sourceMemory_[0] = {}; sourceMemory_[1] = {};
+}
+void TxPanel::rememberSource(int mode) {
+    if (mode < 0 || mode > 1) return;
+    auto &d=sourceMemory_[mode];
+    d.channel=channel_->currentText(); d.id=id_->text(); d.name=name_->text();
+    d.hex=mode==1 ? rawHex_->text() : QString(); d.ide=idFormat_->currentIndex();
+    d.frame=frame_->currentIndex(); d.brs=brs_->isChecked(); d.trigger=trigger_->currentIndex();
+    d.interval=interval_->value(); d.offset=offset_->value(); d.present=true;
+}
+void TxPanel::restoreSource(int mode) {
+    const auto &d=sourceMemory_[mode];
+    const bool known=d.present && d.channel==channel_->currentText();
+    name_->setText(known ? d.name : QString());
+    frame_->setCurrentIndex(known ? d.frame : 0);
+    brs_->setChecked(known && d.brs && frame_->currentIndex()==0);
+    trigger_->setCurrentIndex(known ? d.trigger : 0);
+    interval_->setValue(known ? d.interval : 100);
+    offset_->setValue(known ? d.offset : 50);
+    if (mode==1) {
+        idFormat_->setCurrentIndex(known ? d.ide : 0);
+        id_->setText(known ? d.id : QString());
+        rawHex_->setText(known ? d.hex : QString());
+    } else {
+        // RAW controls must never supply any part of a DBC frame. Its selected
+        // message and all in-progress physical field edits live in the DBC page.
+        syncDbcIdentity();
+    }
+}
 void TxPanel::setMode() {
-    const bool dbc = mode_->currentIndex() == 0;
+    const int target=mode_->currentIndex();
+    const bool switched=displayedMode_>=0 && displayedMode_!=target;
+    if (switched && editingKey_ && !internalSourceUpdate_) {
+        const QSignalBlocker lock(mode_);
+        mode_->setCurrentIndex(displayedMode_);
+        return; // change source via New, not by relabelling a saved row
+    }
+    const bool restore=switched && !internalSourceUpdate_;
+    if (restore) rememberSource(displayedMode_);
+    displayedMode_=target;
+    const bool dbc = target == 0;
     page_->setCurrentIndex(dbc ? 0 : 1);
     for (int i=0; i<page_->count(); ++i)
         page_->widget(i)->setSizePolicy(QSizePolicy::Expanding,
@@ -1437,9 +1478,24 @@ void TxPanel::setMode() {
     page_->updateGeometry();
     id_->setReadOnly(dbc);
     idFormat_->setEnabled(!dbc);
-    if (dbc)
+    if (restore)
+        restoreSource(target);
+    else if (dbc)
         rebuildSignalEditors();
     refreshPreview();
+}
+void TxPanel::syncDbcIdentity() {
+    const auto &messages=databases_[currentDbIndex()].messages();
+    const int idx=message_->currentIndex();
+    const QSignalBlocker bi(id_), bf(idFormat_);
+    if (idx<0 || idx>=messages.size()) {
+        id_->clear(); idFormat_->setCurrentIndex(0);
+        return;
+    }
+    const auto &m=messages.at(idx);
+    id_->setText(formatId(m.id)); idFormat_->setCurrentIndex(m.extended ? 1 : 0);
+    if (m.length>8) frame_->setCurrentIndex(0);
+    brs_->setEnabled(frame_->currentIndex()==0);
 }
 void TxPanel::rebuildSignalEditors() {
     signalEditors_.clear();
@@ -1448,16 +1504,8 @@ void TxPanel::rebuildSignalEditors() {
     if (idx < 0 || idx >= databases_[currentDbIndex()].messages().size())
         return;
     const DbcMessage &m = databases_[currentDbIndex()].messages().at(idx);
-    if (mode_->currentIndex() == 0) {
-        // A long DBC message may force Classic -> FD. Let the RAW payload
-        // editor observe that format change so its next DLC menu is accurate.
-        const QSignalBlocker bi(id_), bf(idFormat_);
-        id_->setText(formatId(m.id));
-        idFormat_->setCurrentIndex(m.extended ? 1 : 0);
-        if (m.length > 8)
-            frame_->setCurrentIndex(0);
-        brs_->setEnabled(frame_->currentIndex() == 0);
-    }
+    if (mode_->currentIndex() == 0)
+        syncDbcIdentity();
     signalTable_->setRowCount(m.fields.size());
     const bool demo = labels_[currentDbIndex()] == QStringLiteral("Demo_Radar · 合成");
     for (int i = 0; i < m.fields.size(); ++i) {
@@ -1717,6 +1765,8 @@ void TxPanel::clearWorkspaceDrafts() {
     notice_->setText(QStringLiteral("已清空发送控件草稿；工程 DBC 映射保留。"));
 }
 void TxPanel::resetEditor() {
+    const QScopedValueRollback<bool> internal(internalSourceUpdate_,true);
+    discardSourceMemory();
     clearEditing();
     mode_->setCurrentIndex(1);
     idFormat_->setCurrentIndex(0);
@@ -1740,7 +1790,7 @@ TxPanel::Job *TxPanel::findJob(quint64 key) {
 void TxPanel::updateEditorConstraints() {
     const bool protectedSource = dbcEdit_ != DbcEdit::None;
     const bool resolved = dbcEdit_ != DbcEdit::Unresolved;
-    mode_->setEnabled(!protectedSource);
+    mode_->setEnabled(!editingKey_);
     channel_->setEnabled(!managedBinding_ && !protectedSource);
     message_->setEnabled(!protectedSource);
     page_->setEnabled(resolved);
@@ -1766,6 +1816,8 @@ void TxPanel::editJob(quint64 key) {
     auto *j = findJob(key);
     if (!j || active(*j) || !draftChannelAllowed(j->channel))
         return;
+    const QScopedValueRollback<bool> internal(internalSourceUpdate_,true);
+    discardSourceMemory();
     editingKey_ = key;
     dbcEdit_ = DbcEdit::None;
     updateEditorConstraints();

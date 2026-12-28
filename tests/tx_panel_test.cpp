@@ -758,10 +758,13 @@ int main(int argc, char **argv) {
         auto *payload=editor.findChild<QLineEdit *>("txRawHex");
         modeBox->setCurrentIndex(1); formatBox->setCurrentIndex(1); payload->setText("01 02");
         check(lengthBox->findData(64)<0,"classic editor offers only valid short lengths");
-        modeBox->setCurrentIndex(0); modeBox->setCurrentIndex(1);
-        check(formatBox->currentIndex()==0 && lengthBox->findData(64)>=0 && lengthBox->currentData().toInt()==2 &&
+        modeBox->setCurrentIndex(0);
+        check(formatBox->currentIndex()==0 && lengthBox->findData(64)>=0,
+              "long DBC switches to FD and refreshes permitted DLC lengths");
+        modeBox->setCurrentIndex(1);
+        check(formatBox->currentIndex()==1 && lengthBox->findData(64)<0 && lengthBox->currentData().toInt()==2 &&
               payload->text()=="01 02" && !offline.txArmed() && offline.health().txDepth==0,
-              "return from long DBC to RAW refreshes FD DLC choices without modifying any bytes or sending");
+              "RAW restores its original Classic format, matching DLC options and untouched bytes");
     }
     dialogGuard.stop();
     check(confirmations==0,"no editor, saved row or CAN CLI send confirmation dialogs");
