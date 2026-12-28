@@ -542,6 +542,7 @@ public static class RDSetupFixture {
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32")] static extern IntPtr GetParent(IntPtr h);
   [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr h,uint m,IntPtr w,StringBuilder s,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Write(IntPtr h,uint m,IntPtr w,string s,uint f,uint ms,out IntPtr result);
@@ -592,8 +593,23 @@ public static class RDSetupFixture {
     }
     return output.Length==0?"no visible fixture controls":output.ToString();
   }
-  public static void Click(IntPtr h) {
-    if (!Post(h,0x00f5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Wizard click failed");
+  public static void Click(Process process,IntPtr h) {
+    // BM_CLICK can silently fail when a real dialog isn't active (for
+    // example, a hosted CI desktop). Deliver the actual enabled button's
+    // standard WM_COMMAND / BN_CLICKED notification to its own parent,
+    // with its real control ID and HWND. No global input or other process.
+    uint pid=(uint)process.Id, childPid, parentPid;
+    IntPtr parent=GetParent(h);
+    if(h==IntPtr.Zero || parent==IntPtr.Zero ||
+       GetWindowThreadProcessId(h,out childPid)==0 || childPid!=pid ||
+       GetWindowThreadProcessId(parent,out parentPid)==0 || parentPid!=pid ||
+       !IsWindowVisible(h) || !IsWindowEnabled(h) || !IsWindowEnabled(parent) ||
+       !String.Equals(ClassName(h),"Button",StringComparison.OrdinalIgnoreCase))
+       throw new InvalidOperationException("Wizard button is not an enabled control owned by the fixture");
+    int id=GetDlgCtrlID(h);
+    if(id<=0 || id>65535) throw new InvalidOperationException("Wizard button has unexpected control ID "+id);
+    // WM_COMMAND wParam: LOWORD=id, HIWORD=BN_CLICKED (zero).
+    if(!Post(parent,0x0111,(IntPtr)id,h)) throw new InvalidOperationException("Wizard BN_CLICKED notification failed");
   }
   public static void Edit(IntPtr h,string path) {
     IntPtr result;
@@ -620,8 +636,8 @@ $uiRoot = Join-Path $Scratch 'Chosen In Wizard 自选目录'
 $uiInstall = Join-Path (Join-Path $uiRoot 'RadarDesk') $version
 $wizard = Start-Probe $setup '' 'interactive-wizard' $false
 try {
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)Next|下一步'))
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)I Agree|我同意|同意|接受'))
+    [RDSetupFixture]::Click($wizard,(Get-WizardControl $wizard 'Button' '(?i)Next|下一步'))
+    [RDSetupFixture]::Click($wizard,(Get-WizardControl $wizard 'Button' '(?i)I Agree|我同意|同意|接受'))
     $box = Get-WizardControl $wizard 'Button' '(?i)desktop shortcut|桌面快捷方式'
     if (![RDSetupFixture]::Checked($box)) {
         throw 'Desktop shortcut was not checked by default in the real wizard.'
@@ -632,7 +648,18 @@ try {
     $installButton=Get-WizardControl $wizard 'Button' '(?i)^(Install|安装|Next\s*>?|下一步.*)$'
     Write-Host "Wizard selected custom path [$uiInstall]. Visible controls before Install:"
     Write-Host ([RDSetupFixture]::Snapshot($wizard))
-    [RDSetupFixture]::Click($installButton)
+    [RDSetupFixture]::Click($wizard,$installButton)
+    $transitionLimit=[DateTime]::UtcNow.AddSeconds(10)
+    while (!$wizard.HasExited -and [DateTime]::UtcNow -lt $transitionLimit -and
+        [RDSetupFixture]::Find($wizard,'Button','(?i)desktop shortcut|桌面快捷方式') -ne [IntPtr]::Zero -and
+        !(Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker'))) {
+        Start-Sleep -Milliseconds 150
+    }
+    if (!$wizard.HasExited -and [RDSetupFixture]::Find($wizard,'Button','(?i)desktop shortcut|桌面快捷方式') -ne [IntPtr]::Zero -and
+        !(Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker'))) {
+        Write-Host ("Wizard remained on directory page after actual BN_CLICKED notification:`n" + [RDSetupFixture]::Snapshot($wizard))
+        throw 'Wizard did not advance from installation options.'
+    }
     # First verify that installation actually committed to the UI-selected
     # version folder. A button labelled Next is not proof of completion.
     $limit=[DateTime]::UtcNow.AddSeconds(60)
@@ -660,14 +687,20 @@ try {
     # those verified non-cancel actions. Legitimate auto-close is accepted.
     $limit=[DateTime]::UtcNow.AddSeconds(30)
     $completionClicks=0
+    $lastCompletionState=''
     while (!$wizard.HasExited -and [DateTime]::UtcNow -lt $limit) {
         $finish=[RDSetupFixture]::Find($wizard,'Button','(?i)^(Finish|Close|完成|关闭)(\s*[>）)]*)?$')
         $next=[RDSetupFixture]::Find($wizard,'Button','(?i)^(Next\s*>?|下一步.*)$')
         $action=if ($finish -ne [IntPtr]::Zero) {$finish} else {$next}
         if ($action -ne [IntPtr]::Zero) {
-            if (++$completionClicks -gt 4) { break }
-            Write-Host ("Wizard completion action HWND=" + $action + " state:`n" + [RDSetupFixture]::Snapshot($wizard))
-            [RDSetupFixture]::Click($action)
+            $state=[RDSetupFixture]::Snapshot($wizard)
+            $signature="$action|$state"
+            if ($signature -ceq $lastCompletionState) { Start-Sleep -Milliseconds 150; continue }
+            $lastCompletionState=$signature
+            $completionClicks++
+            if ($completionClicks -gt 4) { break }
+            Write-Host ("Wizard completion action HWND=" + $action + " state:`n" + $state)
+            [RDSetupFixture]::Click($wizard,$action)
             Start-Sleep -Milliseconds 600
         } else { Start-Sleep -Milliseconds 150 }
     }
