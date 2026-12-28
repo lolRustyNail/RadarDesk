@@ -264,6 +264,8 @@ bool DbcDatabase::loadText(const QString &text, QString *e) {
     };
     QVector<EnumLine> enums;
     QVector<QPair<quint64, QString>> extensions;
+    constexpr quint64 independentId = 0xc0000000ULL;
+    bool hasIndependent = false, inIndependent = false;
     int cur = -1, lineNum = 0;
     for (int start = 0; start < text.size();) {
         int end = text.indexOf('\n', start);
@@ -305,6 +307,19 @@ bool DbcDatabase::loadText(const QString &text, QString *e) {
             DbcMessage m;
             m.name = a.captured(2);
             m.length = a.captured(3).toInt(&ok);
+            // CANdb++ stores unassigned signals in a non-wire BO_. Never
+            // mask this ID into a valid extended frame or carry its SG_ lines
+            // into the preceding/following real message.
+            inIndependent = false;
+            if (raw == independentId && ok && m.length == 0 &&
+                m.name == QStringLiteral("VECTOR__INDEPENDENT_SIG_MSG")) {
+                if (hasIndependent)
+                    return fail(e, "duplicate independent-signal container");
+                hasIndependent = inIndependent = true;
+                cur = -1;
+                warn.push_back(QStringLiteral("未绑定到报文的独立信号已跳过，不参与收发。"));
+                continue;
+            }
             if (!ok || !unpackId(raw, m.id, m.extended))
                 return fail(e, QString("invalid BO_ ID/length line %1").arg(lineNum));
             if (byId.contains(raw))
@@ -315,6 +330,8 @@ bool DbcDatabase::loadText(const QString &text, QString *e) {
             ms.push_back(m);
             cur = ms.size() - 1;
         } else if (line.startsWith("SG_ ") || line.startsWith("SG_\t")) {
+            if (inIndependent)
+                continue;
             if (cur < 0)
                 return fail(e, QString("SG_ without BO_ line %1").arg(lineNum));
             auto a = sg.match(line);
@@ -376,6 +393,8 @@ bool DbcDatabase::loadText(const QString &text, QString *e) {
         return it == byId.cend() ? nullptr : &ms[it.value()];
     };
     for (const auto &v : enums) {
+        if (hasIndependent && v.id == independentId)
+            continue;
         auto *m = lookup(v.id);
         if (!m)
             return fail(e, "VAL_ references unknown message");
@@ -405,6 +424,8 @@ bool DbcDatabase::loadText(const QString &text, QString *e) {
         }
     }
     for (const auto &v : extensions) {
+        if (hasIndependent && v.first == independentId)
+            continue;
         auto *m = lookup(v.first);
         if (!m)
             return fail(e, "unsupported extension references unknown message");
