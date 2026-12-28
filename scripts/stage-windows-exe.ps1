@@ -24,7 +24,7 @@ $hash = (Get-FileHash -LiteralPath (Join-Path $destination 'RadarDesk.exe') -Alg
     "Source commit: $commit",
     "Build run: $env:GITHUB_RUN_ID / attempt $env:GITHUB_RUN_ATTEMPT",
     "RadarDesk.exe SHA-256: $hash",
-    'Qt kit: 6.8.3 MSVC 2022 64-bit with Qt Serial Port',
+    'Qt kit: 6.8.3 MSVC 2022 64-bit with Qt Serial Port, Qt Network and Schannel (Qt Base)',
     'Microsoft Visual C++ v14 x64 runtime must be installed separately.',
     'ZLG SDK adapter: disabled. No proprietary libraries or runtime DLLs included.',
     'This hash identifies the built EXE; it is not a publisher signature.'

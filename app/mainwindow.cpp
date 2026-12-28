@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+#include "app/update_dialog.h"
+#endif
 #include "core/workspace_device_settings.h"
 #include "ui/workspace_desktop_strip.h"
 #include "ui/theme.h"
@@ -2694,6 +2697,49 @@ bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
     updateReplayControls();
     return applied;
 }
+void MainWindow::addUpdateAction(QMenu *help) {
+#if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+    if (!deviceFirst_ || acceptanceOnly_ || !help) return;
+    const auto idle = [this] {
+        if (!hub_ || storyRunning_ || replaySeeking_ || replayOpening_ || replayFinding_ || closeAfterCan_ ||
+            hub_->isMockRunning() || hub_->recording() || hub_->replayMode() || hub_->txArmed() || hub_->externalCanActive() ||
+            (canDevicePanel_ && canDevicePanel_->isBusy())) return false;
+#ifdef RADARDESK_HAVE_SERIALPORT
+        if (serialPanel_ && serialPanel_->isOpen()) return false;
+#endif
+        const auto health = hub_->health();
+        if (health.ingressDepth > 0 || health.recordDepth > 0 || health.txDepth > 0) return false;
+        for (const auto &device : registry_.devices()) if (workspaceDeviceBusy(device)) return false;
+        int windows = 0;
+        for (auto *widget : QApplication::topLevelWidgets()) if (qobject_cast<MainWindow *>(widget)) ++windows;
+        return windows == 1;
+    };
+    auto *action = help->addAction(QStringLiteral("检查更新…"));
+    action->setObjectName(QStringLiteral("checkForUpdates"));
+    connect(action, &QAction::triggered, this, [this, idle] {
+        // The stack-child dialog must end before closing its parent.
+        std::unique_ptr<updates::PendingInstall> install;
+        {
+            updates::UpdateDialog dialog(this, idle);
+            if (dialog.exec() == QDialog::Accepted) install = dialog.take();
+        }
+        if (!install) return;
+        if (!idle() || updates::pendingInstall) {
+            QMessageBox::warning(this, QStringLiteral("更新未启动"), QStringLiteral("工作台状态已变化，未关闭或安装。请重新检查。"));
+            return;
+        }
+        updates::pendingInstall = std::move(install);
+        if (!close()) {
+            updates::pendingInstall.reset();
+            QMessageBox::warning(this, QStringLiteral("更新未启动"), QStringLiteral("程序未正常关闭，未执行安装。"));
+        }
+    });
+    updates::addStartupCheck(action);
+#else
+    Q_UNUSED(help);
+#endif
+}
+
 void MainWindow::addArchiveSearchAction(QMenu *sessionMenu) {
     // The ordinary device-first menu and the isolated example have separate
     // menu builders. Each window owns exactly one shared-command entry.

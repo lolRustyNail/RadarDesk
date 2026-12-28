@@ -22,6 +22,8 @@ jobs:
         run: cmake --build build --parallel 2
       - name: Test mock and PTY
         run: ctest --test-dir build --output-on-failure
+      - name: Test release-policy verification without network or credentials
+        run: python3 tests/release_publication_test.py
   windows:
     if: github.event.repository.private == false
     runs-on: windows-2022
@@ -95,3 +97,74 @@ jobs:
           compression-level: 1
           retention-days: 7
           path: ${{ runner.temp }}/radardesk-portable/
+      - name: Build version-isolated Windows installer from the verified portable payload
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          ./scripts/stage-windows-installer.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Output "$env:RUNNER_TEMP/radardesk-installer" -Scratch "$env:RUNNER_TEMP/radardesk-installer-build"
+      - name: Verify real Windows install, direct native startup and uninstall preservation
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          ./tests/windows_installer_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Installer "$env:RUNNER_TEMP/radardesk-installer" -Scratch "$env:RUNNER_TEMP/radardesk-installer-probe"
+      - name: Upload verified setup and versioned update manifest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RadarDesk-windows-x64-installer
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/radardesk-installer/
+      - name: Retain exact tested portable ZIP for the versioned release
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifests = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/radardesk-installer" -Filter '*-windows-x64-update.json' -File)
+          if ($manifests.Count -ne 1) { throw 'Missing exact tested installer manifest.' }
+          $version = (Get-Content -LiteralPath $manifests[0].FullName -Raw | ConvertFrom-Json).productVersion
+          if ($version -cnotmatch '^\d+\.\d+\.\d+-preview$') { throw 'Invalid version.' }
+          $tested = "$env:RUNNER_TEMP/radardesk-portable-probe/portable-test.zip"
+          $dir = "$env:RUNNER_TEMP/radardesk-release-portable"
+          if (Test-Path -LiteralPath $dir) { throw 'Versioned release ZIP directory already exists.' }
+          $null = New-Item -Path $dir -ItemType Directory
+          $copy = Join-Path $dir "RadarDesk-$version-windows-x64-portable.zip"
+          [IO.File]::Copy($tested, $copy, $false)
+          if ((Get-FileHash -LiteralPath $tested).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) { throw 'Tested ZIP changed.' }
+      - name: Upload exact tested portable ZIP bytes
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RadarDesk-windows-x64-release-portable
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: ${{ runner.temp }}/radardesk-release-portable/
+  release:
+    # Explicit owner-authorized automatic release of NEW tested main versions.
+    # RC, PR, fork and manual runs never receive this job's write permission.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'lolRustyNail/RadarDesk'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: radardesk-official-main-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: RadarDesk-windows-x64-installer
+          path: release-input/installer
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: RadarDesk-windows-x64-release-portable
+          path: release-input/portable
+      - name: Verify three same-run assets, draft and publish one new preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish-windows-release.py

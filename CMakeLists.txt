@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.5 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.6 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -11,6 +11,9 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Widgets)
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Network)
+endif()
 find_package(Threads REQUIRED)
 option(RADARDESK_ENABLE_SERIALPORT "Build optional explicit RX/TX Qt SerialPort adapter" ON)
 if(RADARDESK_ENABLE_SERIALPORT)
@@ -88,6 +91,9 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_link_libraries(RadarDesk PRIVATE Qt6::Network ole32 shell32 uuid)
+endif()
 target_compile_definitions(RadarDesk PRIVATE RADARDESK_VERSION="${RADARDESK_PRODUCT_VERSION}")
 
 if(RADARDESK_ENABLE_SERIALPORT AND TARGET Qt6::SerialPort)
@@ -118,6 +124,30 @@ if(BUILD_TESTING)
             list(APPEND _rd_gui_test_env "QT_QPA_FONTDIR=${_rd_windows_test_fonts}")
         endif()
     endif()
+
+    # The public-release parser is network-free and runs on all platforms.
+    add_executable(update_release_tests tests/update_release_test.cpp)
+    target_include_directories(update_release_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(update_release_tests PRIVATE Qt6::Core)
+    add_test(NAME update_release_tests COMMAND update_release_tests)
+    set_tests_properties(update_release_tests PROPERTIES TIMEOUT 20)
+    # Compile the actual network/UI implementation on Linux too. Its test
+    # never contacts GitHub or launches a file; desktop entry stays Windows-only.
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Network)
+    add_executable(update_dialog_tests tests/update_dialog_test.cpp)
+    target_include_directories(update_dialog_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(update_dialog_tests PRIVATE Qt6::Core Qt6::Widgets Qt6::Network)
+    if(WIN32)
+        target_link_libraries(update_dialog_tests PRIVATE ole32 shell32 uuid)
+    endif()
+    add_test(NAME update_dialog_tests COMMAND update_dialog_tests)
+    set_tests_properties(update_dialog_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 30)
+
+    add_executable(update_fetch_tests tests/update_fetch_test.cpp)
+    target_include_directories(update_fetch_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(update_fetch_tests PRIVATE Qt6::Core Qt6::Network)
+    add_test(NAME update_fetch_tests COMMAND update_fetch_tests)
+    set_tests_properties(update_fetch_tests PROPERTIES TIMEOUT 30)
 
     add_executable(tx_inspector_state_tests tests/tx_inspector_state_test.cpp)
     target_include_directories(tx_inspector_state_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

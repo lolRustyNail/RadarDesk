@@ -2,6 +2,9 @@
 #include <QAction>
 #include <QCheckBox>
 #include "app/mainwindow.h"
+#if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+#include "app/update_dialog.h"
+#endif
 #include "app/workspace_regression.h"
 #include "app/free_workspace_regression.h"
 #include "app/workspace_ui_audit.h"
@@ -164,7 +167,18 @@ int main(int argc, char **argv) {
     parser.addOption(dataFirstWorkspaceAudit);
     QCommandLineOption sessionResultAudit("session-result-audit", "Test real session-center replay result, retry, cancellation and metadata guards; no hardware.");
     parser.addOption(sessionResultAudit);
+#if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+    QCommandLineOption updateTlsCheck("update-tls-check", "Verify the native Schannel update TLS backend without contacting a server.");
+    parser.addOption(updateTlsCheck);
+#endif
     parser.process(app);
+#if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+    if(parser.isSet(updateTlsCheck)) {
+        const bool ok=rd::updates::nativeTlsReady();
+        qInfo()<<"RADARDESK UPDATE TLS"<<QSslSocket::activeBackend()<<(ok?"PASS":"FAIL");
+        return ok?0:1;
+    }
+#endif
     const bool workspaceAudit = parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit);
@@ -1716,5 +1730,9 @@ int main(int argc, char **argv) {
                 app.exit(ok ? 0 : 1);
             });
     }
-    return app.exec();
+    const int result = app.exec();
+#if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+    if (result == 0 && !testMode) rd::updates::launchPendingInstaller();
+#endif
+    return result;
 }

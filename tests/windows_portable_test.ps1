@@ -85,6 +85,10 @@ $expectedVersion = 'RadarDesk ' + $productMatch.Groups[1].Value.Replace('${PROJE
 $versionResult = Invoke-PortableProbe (New-PortableProbe '--version' (Join-Path $Scratch 'version-profile')) 30000
 if ($versionResult.Out -cne $expectedVersion) { throw "Unexpected portable version: $($versionResult.Out); $($versionResult.Err)" }
 Write-Host "PASS: direct portable version via native qwindows: $($versionResult.Out)"
+$tlsInfo = New-PortableProbe '--update-tls-check' (Join-Path $Scratch 'tls-profile')
+$tlsInfo.EnvironmentVariables['QT_DEBUG_PLUGINS'] = '1'
+$tls = Invoke-PortableProbe $tlsInfo 30000
+Assert-PortableTlsEvidence ($tls.Out + "`n" + $tls.Err) $extracted
 
 # Genuine ordinary GUI startup. Verify actual loaded module filenames while
 # the window is alive, not just disk layout.
@@ -104,9 +108,9 @@ try {
         try { $modules = @($process.Modules) } catch { continue }
         $loaded = @{}
         foreach ($module in $modules) {
-            if ($module.ModuleName -match '^(Qt6.*\.dll|qwindows\.dll|msvcp140.*\.dll|vcruntime140.*\.dll|concrt140\.dll)$') {
+            if ($module.ModuleName -match '^(Qt6.*\.dll|qwindows\.dll|qschannelbackend\.dll|msvcp140.*\.dll|vcruntime140.*\.dll|concrt140\.dll)$') {
                 $name = $module.ModuleName
-                $relative = if ($name -ieq 'qwindows.dll') { 'platforms/qwindows.dll' } else { $name }
+                $relative = if ($name -ieq 'qwindows.dll') { 'platforms/qwindows.dll' } elseif ($name -ieq 'qschannelbackend.dll') { 'tls/qschannelbackend.dll' } else { $name }
                 $path = [IO.Path]::GetFullPath((Join-Path $extracted $relative))
                 if ($module.FileName -ine $path -or !(Test-Path -LiteralPath $path -PathType Leaf)) {
                     throw "Runtime dependency escaped portable folder: $name -> $($module.FileName)"
@@ -114,7 +118,7 @@ try {
                 $loaded[$name] = $true
             }
         }
-        $expectedModules = @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6SerialPort.dll',
+        $expectedModules = @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6SerialPort.dll','Qt6Network.dll',
             'qwindows.dll','msvcp140.dll','vcruntime140.dll')
         $lastMissing = @($expectedModules | Where-Object { !$loaded.ContainsKey($_) })
         if (!$lastMissing.Count) {

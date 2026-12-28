@@ -362,6 +362,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         updateReplayControls();
     })->setShortcut(QKeySequence("Ctrl+Shift+P"));
     auto *help=menuBar()->addMenu(QStringLiteral("帮助"));
+    addUpdateAction(help);
     auto *demo=help->addAction(QStringLiteral("独立验收演示…"),this,&MainWindow::launchAcceptanceWindow);
     demo->setObjectName("acceptanceLauncher");demo->setShortcut(QKeySequence("Ctrl+Shift+A"));
     help->addAction(QStringLiteral("独立 Mock 示例"),this,&MainWindow::openLegacyDemo);

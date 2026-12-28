@@ -1,3 +1,10 @@
+# RadarDesk 0.10.6-preview — Windows installation and verified application updates
+
+- Windows x64: standalone portable ZIP with adjacent runtime and complete Qt corresponding source; version-isolated per-user setup adds a Start menu entry and uninstall registration without elevation, overwriting older versions, or removing unrelated user data. No vendor hardware SDK bundled.
+- Help → Check for updates uses the fixed RadarDesk GitHub Releases repository, strict higher-version selection and native Schannel TLS capability, bounded downloads, exact asset URLs, size and SHA-256 checks. Installed copies may check availability at low frequency; downloading and normal idle-workbench exit to start the exact installer require user confirmation. No background automatic installation, TX or device operations. Checksums are not digital signatures.
+- Owner-authorized publication is limited to a new trusted main version after both platform and actual Windows distribution tests pass. An incomplete or mismatched draft is not published; existing release assets are never overwritten.
+- Independent updater software verification: three actual tests, 59 assertions, mocked network transport and native dialog handoff without executing an installer. Exact official Qt Base and Qt Serial Port source archives and license/attribution extraction were verified separately. Integrated product, native Windows package/Schannel/installer gates and release publication remain subject to final verification before promotion. [Update workflow](docs/UPDATE_WORKFLOW.md) · [Installer](WINDOWS-INSTALL.md) · [Portable](WINDOWS-PORTABLE.md) · [Testing](TESTING.md).
+
 # RadarDesk 0.10.5-preview — Exact native terminal wrap caching
 
 - Cache only the original conservative bold wrapping height for unchanged complete displayed text, with the actual font/device DPI, width, direction/alignment, style and font context. Always retain Qt's fresh base size hint; no fixed row height, skipped source events, disabled following, or changes to stored data, filters, selections, assembly and TX gates.

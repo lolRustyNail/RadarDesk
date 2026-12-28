@@ -12,7 +12,7 @@ param(
 $RequiredQtVersion = '6.8.3'
 $QtDownload = 'https://www.qt.io/development/download-qt-installer-oss'
 $MsvcDownload = 'https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist'
-$QtDlls = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6SerialPort.dll')
+$QtDlls = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6SerialPort.dll', 'Qt6Network.dll')
 $MsvcDlls = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 
 function Get-PeMachine([string]$File) {
@@ -85,9 +85,9 @@ function Assert-ExeOnlyFolder([string]$Root) {
 }
 function Get-KitFiles([string]$Prefix, [bool]$NeedDeploy, [bool]$NeedSmoke) {
     # The .lib/CMake files identify an installed MSVC development kit, not MinGW.
-    $files = @('lib/cmake/Qt6/Qt6Config.cmake', 'lib/Qt6Core.lib', 'lib/Qt6SerialPort.lib')
+    $files = @('lib/cmake/Qt6/Qt6Config.cmake', 'lib/Qt6Core.lib', 'lib/Qt6SerialPort.lib', 'lib/Qt6Network.lib')
     $files += $QtDlls | ForEach-Object { Join-Path 'bin' $_ }
-    $files += 'plugins/platforms/qwindows.dll'
+    $files += @('plugins/platforms/qwindows.dll','plugins/tls/qschannelbackend.dll')
     if ($NeedDeploy) { $files += 'bin/windeployqt.exe' }
     if ($NeedSmoke) { $files += 'plugins/platforms/qoffscreen.dll' }
     return $files | ForEach-Object { Join-Path $Prefix $_ }
@@ -220,11 +220,12 @@ function Invoke-RadarDeskLauncher {
                 }
             }
             $tool = Join-Path $bin 'windeployqt.exe'
-            $arguments = '--release --no-compiler-runtime --no-translations "' + $copy + '"'
+            $arguments = '--release --no-compiler-runtime --no-translations --include-plugins qschannelbackend "' + $copy + '"'
             $info = New-LocalProcess $tool $destination $bin $plugins $arguments
             Wait-LocalProcess $info 180000 $true
             foreach ($dll in $QtDlls) { Assert-X64Pe (Join-Path $destination $dll) }
             Assert-X64Pe (Join-Path $destination 'platforms\qwindows.dll')
+            Assert-X64Pe (Join-Path $destination 'tls\qschannelbackend.dll')
             $unexpected = @(Get-ChildItem -LiteralPath $destination -Recurse -File |
                 Where-Object { $_.Name -match '^(msvcp140|vcruntime140|concrt140|vccorlib140|vc_redist|ucrtbase)' })
             if ($unexpected.Count) { throw "Unexpected compiler runtime in deployment: $($unexpected.Name -join ', ')" }

@@ -48,3 +48,13 @@ Expect-PortableFailure { Assert-PortableContents $Scratch } 'Missing qtbase'
 [IO.File]::WriteAllText($notice, 'synthetic licenses/qt-notices/qtbase/LICENSES/LGPL-3.0-only.txt')
 Assert-PortableContents $Scratch
 Write-Host 'PASS: source/EXE alteration, unexpected DLL, missing license rejected; restored package passes'
+
+# Only genuine loaded-library diagnostic (not merely found metadata), exact
+# staged path, and successful Schannel capability qualify for the gate.
+$pluginPath = (Join-Path $Scratch 'tls/qschannelbackend.dll').Replace('\','/')
+$syntheticPass = "RADARDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"$pluginPath`" loaded library"
+Assert-PortableTlsEvidence $syntheticPass $Scratch
+Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"schannel`" PASS`n found metadata in $pluginPath") $Scratch } 'Missing real Qt Schannel'
+Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"C:/other/tls/qschannelbackend.dll`" loaded library") $Scratch } 'outside the tested'
+Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"openssl`" PASS`nqt.core.library: `"$pluginPath`" loaded library") $Scratch } 'probe did not pass'
+Write-Host 'PASS: exact synthetic TLS loaded-library evidence and three rejection paths'

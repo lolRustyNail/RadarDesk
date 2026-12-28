@@ -5,8 +5,10 @@ $PortableQtOriginals = [ordered]@{
     'Qt6Core.dll' = 'bin/Qt6Core.dll'
     'Qt6Gui.dll' = 'bin/Qt6Gui.dll'
     'Qt6Widgets.dll' = 'bin/Qt6Widgets.dll'
+    'Qt6Network.dll' = 'bin/Qt6Network.dll'
     'Qt6SerialPort.dll' = 'bin/Qt6SerialPort.dll'
     'platforms/qwindows.dll' = 'plugins/platforms/qwindows.dll'
+    'tls/qschannelbackend.dll' = 'plugins/tls/qschannelbackend.dll'
 }
 # VS 2022 REDIST list, release Microsoft.VC143.CRT only. Never copy all of
 # VC/Redist, System32, compiler/SDK directories, or a redistributable installer.
@@ -92,4 +94,21 @@ function Assert-PortableContents([string]$Folder) {
         }
     }
     Assert-PortableManifest $Folder
+}
+
+function Assert-PortableTlsEvidence([string]$Text, [string]$Folder) {
+    if ($Text -notmatch 'RADARDESK UPDATE TLS\s+"?schannel"?\s+PASS') {
+        throw "Native Schannel TLS probe did not pass: $Text"
+    }
+    $expected = [IO.Path]::GetFullPath((Join-Path $Folder 'tls/qschannelbackend.dll')).Replace('\','/')
+    $lines = @($Text.Replace('\','/') -split '\r?\n' | Where-Object {
+        $_ -match '(?i)qschannelbackend\.dll.*\bloaded library\b|\bloaded library\b.*qschannelbackend\.dll'
+    })
+    if (!$lines.Count) { throw "Missing real Qt Schannel loaded-library diagnostic: $Text" }
+    foreach ($line in $lines) {
+        if ($line.IndexOf($expected, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+            throw "Schannel plugin was loaded outside the tested distribution: $line"
+        }
+        Write-Host "PASS: native Schannel plugin actual load: $line"
+    }
 }

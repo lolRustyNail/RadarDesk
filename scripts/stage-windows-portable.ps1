@@ -81,17 +81,20 @@ $null = New-Item -Path $destination -ItemType Directory
 $stagedExe = Join-Path $destination 'RadarDesk.exe'
 [IO.File]::Copy($exe, $stagedExe, $false)
 # RadarDesk uses Qt Widgets/Fusion and the Qt Base built-in image support.
-# Limit plugin types to the native Windows platform, and exclude other
-# platform plugins. Unexpected binary modules are a hard failure for review.
+# Limit plugin types to native Windows platform and Schannel TLS (Qt Base).
+# Exclude alternate TLS implementations and platform plugins. Unexpected
+# binary modules are a hard failure for review; no OpenSSL redistribution.
 $plugins = Resolve-LocalPath (Join-Path $prefix 'plugins') $true
-$skipTypes = @(Get-ChildItem -LiteralPath $plugins -Directory | Where-Object Name -ne 'platforms' | Select-Object -ExpandProperty Name)
-$excludePlatforms = @(Get-ChildItem -LiteralPath (Join-Path $plugins 'platforms') -File -Filter '*.dll' |
+$skipTypes = @(Get-ChildItem -LiteralPath $plugins -Directory | Where-Object { $_.Name -notin @('platforms','tls') } | Select-Object -ExpandProperty Name)
+$excludePlugins = @(Get-ChildItem -LiteralPath (Join-Path $plugins 'platforms') -File -Filter '*.dll' |
     Where-Object Name -ne 'qwindows.dll' | Select-Object -ExpandProperty BaseName)
+$excludePlugins += @(Get-ChildItem -LiteralPath (Join-Path $plugins 'tls') -File -Filter '*.dll' |
+    Where-Object Name -ne 'qschannelbackend.dll' | Select-Object -ExpandProperty BaseName)
 $argsDeploy = @('--release','--no-patchqt','--no-compiler-runtime','--no-translations',
     '--no-opengl-sw','--no-system-d3d-compiler','--no-system-dxc-compiler','--no-quick-import',
-    '--include-plugins','qwindows')
+    '--include-plugins','qwindows,qschannelbackend')
 if ($skipTypes.Count) { $argsDeploy += @('--skip-plugin-types', ($skipTypes -join ',')) }
-if ($excludePlatforms.Count) { $argsDeploy += @('--exclude-plugins', ($excludePlatforms -join ',')) }
+if ($excludePlugins.Count) { $argsDeploy += @('--exclude-plugins', ($excludePlugins -join ',')) }
 $oldPath = $env:PATH
 try {
     $env:Path = (Join-Path $prefix 'bin') + ';' + [Environment]::SystemDirectory + ';' +
@@ -130,7 +133,7 @@ $details = @(
     "Source commit: $commit",
     "Source: https://github.com/lolRustyNail/RadarDesk/tree/$commit",
     "Build run: $env:GITHUB_RUN_ID / attempt $env:GITHUB_RUN_ATTEMPT",
-    "Qt kit: $PortableQtVersion MSVC 2022 x64 with Qt Serial Port; no Qt binary patching.",
+    "Qt kit: $PortableQtVersion MSVC 2022 x64 with Qt Serial Port, Qt Network and Schannel; no Qt binary patching.",
     "Microsoft VS 2022 x64 Microsoft.VC143.CRT release redistribution, version directory: $crtVersion",
     'ZLG SDK adapter: disabled; no vendor or SDK files.',
     'SHA256SUMS.txt identifies every payload file, not a publisher signature.',

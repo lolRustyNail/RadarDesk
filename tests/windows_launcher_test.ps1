@@ -108,8 +108,8 @@ try {
     $env:QT_PLUGIN_PATH = $old
     $env:QT_COMMAND_LINE_PARSER_NO_GUI_MESSAGE_BOXES = $oldParserMessages
 }
-Assert-True (@(Get-KitFiles $Scratch $false $false).Count -eq 8) 'Normal mode requires MSVC files, all four Qt DLLs and qwindows only'
-Assert-True (@(Get-KitFiles $Scratch $true $true).Count -eq 10) 'Explicit deployment/smoke add required tools/plugins'
+Assert-True (@(Get-KitFiles $Scratch $false $false).Count -eq 11) 'Normal mode requires MSVC kit files, five Qt DLLs, qwindows and Schannel'
+Assert-True (@(Get-KitFiles $Scratch $true $true).Count -eq 13) 'Explicit deployment/smoke add required tools/plugins'
 $mixed = Join-Path $Scratch 'mixed-runtime'
 $null = New-Item -Path $mixed -ItemType Directory
 [IO.File]::WriteAllText((Join-Path $mixed 'Qt6Core.dll'), 'not a DLL')
@@ -159,6 +159,9 @@ $version = New-NativeVersionProbe $exe $artifact (Join-Path $Kit 'bin') (Join-Pa
 Write-Host 'RUN: staged EXE --version with qwindows and redirected output (30s)'
 $stagedVersion = Read-LocalProcessOutput $version 30000
 Assert-True ($stagedVersion -ceq $expectedVersion) "Native qwindows application initialization: $stagedVersion (expected $expectedVersion)"
+$kitTls = New-LocalProcess $exe $artifact (Join-Path $Kit 'bin') (Join-Path $Kit 'plugins') '--update-tls-check'
+Wait-LocalProcess $kitTls 30000 $true
+Write-Host "PASS: staged EXE uses matching kit Schannel capability without network"
 $already = Join-Path $Scratch 'existing deployment'
 $null = New-Item -Path $already -ItemType Directory
 $sentinel = Join-Path $already 'keep.txt'
@@ -176,6 +179,9 @@ Assert-True ($deployedPath[0] -eq $deployment -and $deployedPath -notcontains (J
 Write-Host 'RUN: local deployment EXE --version with qwindows and redirected output (30s)'
 $localVersion = Read-LocalProcessOutput $deployedVersion 30000
 Assert-True ($localVersion -ceq $expectedVersion) "Local deployment starts without the development kit PATH: $localVersion (expected $expectedVersion)"
+$localTls = New-LocalProcess $copy $deployment $deployment $deployment '--update-tls-check'
+Wait-LocalProcess $localTls 30000 $true
+Write-Host "PASS: local deployment Schannel capability without network"
 Assert-ExeOnlyFolder $artifact
 Assert-True ((Get-FileHash -LiteralPath $exe).Hash -eq $before) 'Original EXE-only artifact unchanged'
 Assert-True (@(Get-ChildItem -LiteralPath $artifact -Recurse -File | Where-Object { $_.Extension -eq '.dll' }).Count -eq 0) 'Artifact contains zero DLLs'

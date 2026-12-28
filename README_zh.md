@@ -1,6 +1,15 @@
-# RadarDesk 0.10.5-preview — 更流畅的原生终端跟随
+# RadarDesk 0.10.6-preview — Windows 安装与可验证的应用内更新
+
+**Windows 安装版：** 当 main 成功 Actions 运行提供 RadarDesk-windows-x64-installer 时，详见 [安装与卸载说明](WINDOWS-INSTALL.md)。免安装便携包继续独立提供。
 
 **Windows 免配置便携包：** 当 main 的成功 Actions 运行包含 RadarDesk-windows-x64-portable 时，下载完整 ZIP，解压后直接双击 RadarDesk.exe；不需要安装 Qt SDK 或配置环境变量。详见 [便携包说明](WINDOWS-PORTABLE.md)。原 EXE-only 下载方式仍保留。
+
+- Windows x64 可选完整免配置便携 ZIP 或当前用户版本独立安装包，旧版本及工程、配置保留。
+- 在帮助菜单检查固定公开 GitHub 仓库的正式预览发布。安装版低频查询新版提示；下载、正常退出空闲工作台及启动安装器仍需用户明确确认，不自动安装、不提权、不操作实体设备或 TX。
+- 严格检查版本、下载地址、文件大小与 SHA-256，校验值不是发布者签名。仅可信 main 新版本同时通过 Linux/Windows、实际便携包与安装/卸载验证后才自动发布至 GitHub Releases。
+- 独立更新端 3/3 软件测试已通过（59 断言，模拟网络无外网访问）；0.10.6 整合构建与真实 Windows Schannel/打包/安装验收仍待完成。[更新机制](docs/UPDATE_WORKFLOW.md) · [验证](TESTING.md)。
+
+# RadarDesk 0.10.5-preview — 更流畅的原生终端跟随
 
 - CAN CLI、CAN Log 与 UART 在保留原生自动换行、原始分片定位、筛选、选区、暂停跟随及每窗有界数据的同时，避免对不变显示内容反复计算保守加粗换行高度；缓存严格有界，字体、DPI、宽度及规则变化不复用旧结果。
 - [终端换行缓存、实际合成性能及边界](docs/TERMINAL_WRAP_CACHE.md) · [验证](TESTING.md)。独立合成原生对照试验出现可重复的 GUI 调度改善；最终无私有探针产品 Linux 全量 87/87，实际普通及 125% 大字体终端高亮各 22/22，两分钟正常跟随的合成混合工况完整采集、显示、记录、严格回放 287,309 条，三类丢失均为 0。Windows/Linux 托管 CI 仍是发布门槛，不代表物理总线或实时延迟保证。

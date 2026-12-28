@@ -409,6 +409,7 @@ class MainWindow final : public QMainWindow {
     void chooseRecord();
     void chooseReplay();
     void addArchiveSearchAction(QMenu *sessionMenu);
+    void addUpdateAction(QMenu *help);
     bool canSearchReplayArchive() const;
     void searchReplayArchive();
     void chooseDbc();

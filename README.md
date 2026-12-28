@@ -1,6 +1,15 @@
-# RadarDesk 0.10.5-preview · Smoother native terminal following
+# RadarDesk 0.10.6-preview · Windows installation and verified application updates
+
+**Installer option:** when a successful main Actions run includes the RadarDesk-windows-x64-installer artifact, see [Windows installer instructions](WINDOWS-INSTALL.md). The portable ZIP remains separately available.
 
 **Portable Windows option:** when a successful main Actions run includes RadarDesk-windows-x64-portable, download the complete ZIP and run the adjacent RadarDesk.exe directly; no Qt SDK or environment setup. See [Windows portable instructions](WINDOWS-PORTABLE.md). The EXE-only instructions below remain separate.
+
+- Windows x64 can use the separate no-SDK portable ZIP or per-user version-isolated setup. Previous versions and user projects/settings are preserved.
+- The Help menu checks the fixed public RadarDesk GitHub Releases repository. An installed preview performs a low-frequency availability check; downloading, shutting down the idle workbench and running the installer require explicit user action. No automatic installation, elevation, physical device operation or TX change.
+- Update metadata, the manifest and installer have strict version, URL, size and SHA-256 checks; checksums are not publisher signatures. Only a new exact trusted main version with both platform and real distribution gates green is eligible for automatic GitHub publication.
+- Three independent updater software tests passed 3/3 (59 assertions, mocked/no-network). The integrated 0.10.6 desktop and actual Windows Schannel/package/install tests remain to be verified. [Update workflow](docs/UPDATE_WORKFLOW.md) · [Verification](TESTING.md).
+
+# RadarDesk 0.10.5-preview · Smoother native terminal following
 
 - CAN CLI/Log and UART retain exact wrapping and native row geometry while avoiding repeated conservative bold text layout for unchanged displayed rows. A strictly bounded, context-aware cache keeps the original text, fragment anchors, filtering, selections, follow/pause behavior, per-window retention and TX safety unchanged.
 - [Terminal wrap-cache behavior and performance boundaries](docs/TERMINAL_WRAP_CACHE.md) · [Verification](TESTING.md). The independent synthetic native benchmark showed repeatable GUI scheduling improvements. Final uninstrumented Linux product verification passed 87/87, both real terminal highlight audits passed 22/22, and the strict normal-follow two-minute mixed workload preserved all 287,309 accepted/displayed/recorded/replayed events with zero ingress/display/record loss. Hosted Windows/Linux CI remains the promotion gate; no physical device or real-time latency claim.
