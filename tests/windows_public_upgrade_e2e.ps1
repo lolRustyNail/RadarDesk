@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Scratch)
+﻿param([Parameter(Mandatory=$true)][string]$Scratch)
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 # Test branch only, never execute this as a local user-machine installation.
