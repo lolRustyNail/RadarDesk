@@ -52,6 +52,7 @@
 #include <QClipboard>
 #include <QAction>
 #include <QKeySequence>
+#include <QKeyEvent>
 #include <QFileDialog>
 #include <QSaveFile>
 #include <QSet>
@@ -1413,6 +1414,13 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     table_->setItemDelegateForColumn(0, new SharedCursorDelegate(sharedCursorSeq_, table_));
     table_->setItemDelegateForColumn(8, new PayloadChangeDelegate(table_));
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    table_->setToolTip(QStringLiteral("双击或按 Enter 查看本帧 DBC 信号；右键查看更多操作。"));
+    const auto inspect = [this](const QModelIndex &i) {
+        const auto seq = i.isValid() ? i.data(TraceModel::SeqRole).toULongLong() : quint64(0);
+        if (seq) emit signalFrameRequested(seq, sceneGeneration_);
+    };
+    connect(table_, &QTableView::doubleClicked, this, inspect);
+    table_->installEventFilter(this);
     connect(table_, &QWidget::customContextMenuRequested, this, &TracePanel::contextMenu);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -1948,6 +1956,13 @@ bool TracePanel::revealEvent(quint64 seq, bool adjustDisplayOnly) {
     return true;
 }
 
+bool TracePanel::signalFrame(quint64 seq, quint64 scene, RawEvent *out) const {
+    RawEvent e;
+    if (!seq || scene != sceneGeneration_ || !model_->rawEvent(seq, &e) || e.serial || !acceptsWorkspaceEvent(e))
+        return false;
+    if (out) *out = std::move(e);
+    return true;
+}
 void TracePanel::contextMenu(const QPoint &point) {
     auto idx = table_->indexAt(point);
     if (!idx.isValid())
@@ -1958,6 +1973,9 @@ void TracePanel::contextMenu(const QPoint &point) {
     const RawEvent e = model_->eventAt(src.row());
     const quint64 generation = sceneGeneration_;
     QMenu menu(this);
+    auto *signalsAction = menu.addAction(QStringLiteral("查看本帧 DBC 信号 / 曲线…"));
+    signalsAction->setObjectName(QStringLiteral("traceInspectSignals"));
+    menu.addSeparator();
     auto *idAction = menu.addAction(QStringLiteral("复制 CAN ID"));
     auto *hexAction = menu.addAction(QStringLiteral("复制完整 HEX"));
     menu.addSeparator();
@@ -1972,6 +1990,8 @@ void TracePanel::contextMenu(const QPoint &point) {
     else if (chosen && generation != sceneGeneration_) {
         linkMessage_ = QStringLiteral("场景已切换，旧事件操作取消");
         refreshStatus();
+    } else if (chosen == signalsAction) {
+        emit signalFrameRequested(e.seq, generation);
     } else if (chosen == locate) {
         if (revealEvent(e.seq, false))
             emit eventSelected(e.seq);
@@ -2012,6 +2032,18 @@ bool TracePanel::event(QEvent *event) {
     return handled;
 }
 bool TracePanel::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == table_ && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() == Qt::NoModifier && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            const auto seq = table_->currentIndex().data(TraceModel::SeqRole).toULongLong();
+            if (seq) {
+                key->accept();
+                if (event->type() == QEvent::KeyPress && !key->isAutoRepeat())
+                    emit signalFrameRequested(seq, sceneGeneration_);
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::Resize || event->type() == QEvent::ParentChange ||
         event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest)
         scheduleAdaptiveLayout();

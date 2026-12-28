@@ -98,6 +98,7 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
+target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 if(RADARDESK_ENABLE_ZLG_RX)
     # Also materialize the runtime beside an ordinary native developer build, not
@@ -319,6 +320,12 @@ if(BUILD_TESTING)
     set_tests_properties(archive_find_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME archive_find_hidpi COMMAND RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(archive_find_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
+    add_test(NAME rx_signal_link_gui COMMAND RadarDesk --rx-signal-link-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/rx-signals-light")
+    set_tests_properties(rx_signal_link_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 50)
+    add_test(NAME rx_signal_link_hidpi COMMAND RadarDesk --rx-signal-link-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/rx-signals-dark-150")
+    set_tests_properties(rx_signal_link_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 50)
     add_test(NAME dbc_channel_entry_gui COMMAND RadarDesk --dbc-channel-ui-audit --window-size 1366x768 --theme light)
     set_tests_properties(dbc_channel_entry_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 90)
     add_test(NAME dbc_channel_entry_hidpi COMMAND RadarDesk --dbc-channel-ui-audit --window-size 900x520 --theme dark --font-size 11)

@@ -86,6 +86,7 @@ class TracePanel : public QWidget {
     // Name keys: low CAN ID, set 0x80000000 for an extended ID.
     void setDbcNames(const QString &channel, const QHash<quint64, QString> &names);
     void focusFilter(const QString &channel, quint32 id, bool extended, bool fd, bool tx);
+    bool signalFrame(quint64 seq, quint64 scene, RawEvent *out) const;
     bool exportVisibleCsv(const QString &path, QString *error = nullptr) const;
     bool saveFilterPreset(const QString &name, bool replace = false);
     bool applyFilterPreset(const QString &name);
@@ -97,6 +98,7 @@ class TracePanel : public QWidget {
   signals:
     void eventSelected(quint64);
     void eventMarked(quint64);
+    void signalFrameRequested(quint64 seq, quint64 scene);
     void configChanged();
 
   protected:

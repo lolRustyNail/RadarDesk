@@ -850,6 +850,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
         refreshWatchTable();
     });
     if (!deviceFirst_) setWorkspace("daily");
+    connectTraceSignalLink(trace_);
     connect(trace_, &TracePanel::eventSelected, this, &MainWindow::chooseEvent);
     connect(trace_, &TracePanel::eventMarked, this, [this](quint64 seq) {
         chooseEvent(seq);
@@ -4287,6 +4288,9 @@ void MainWindow::syncScopeSeries() {
     scope_->setSeries(descriptors);
 }
 bool MainWindow::addWatch(const QString &channel, quint32 id, bool ext, const QString &name) {
+    return addWatchTarget(channel,id,ext,name,true);
+}
+bool MainWindow::addWatchTarget(const QString &channel, quint32 id, bool ext, const QString &name, bool focusWatch) {
     const auto *db = tx_->databaseForChannel(channel);
     const auto *msg = db ? db->find(id, ext) : nullptr;
     if (!msg || !msg->decodable || name.isEmpty() || name.size() > 128 ||
@@ -4297,7 +4301,7 @@ bool MainWindow::addWatch(const QString &channel, quint32 id, bool ext, const QS
     }
     for (const auto &w : watches_)
         if (w.channel == channel && w.id == id && w.extended == ext && w.signalName == name) {
-            if(deviceFirst_) ensureWorkspaceView(ViewKind::Watch); else {watchDock_->show();watchDock_->raise();}
+            if (focusWatch) { if(deviceFirst_) ensureWorkspaceView(ViewKind::Watch); else {watchDock_->show();watchDock_->raise();} }
             statusBar()->showMessage(QStringLiteral("信号已监视"), 2500);
             return true;
         }
@@ -4320,7 +4324,7 @@ bool MainWindow::addWatch(const QString &channel, quint32 id, bool ext, const QS
     // history. Do not duplicate/reorder or clear the other retained series.
     updateWatches(hub_->snapshot(), watches_.size() - 1, true);
     refreshWatchTable();
-    if(deviceFirst_) ensureWorkspaceView(ViewKind::Watch); else {watchDock_->show();watchDock_->raise();}
+    if (focusWatch) { if(deviceFirst_) ensureWorkspaceView(ViewKind::Watch); else {watchDock_->show();watchDock_->raise();} }
     statusBar()->showMessage(
         QStringLiteral("已添加 RX 信号 %1 / %2；趋势使用当前保留的真实样本").arg(channel, name), 3500);
     return true;

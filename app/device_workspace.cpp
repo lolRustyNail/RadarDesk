@@ -1013,6 +1013,7 @@ bool MainWindow::createWorkspaceViewUi(const ViewProfile &p) {
         if(p.id==base){m.trace=trace_;}
         else {
             auto *tr=new TracePanel(hub_,this);tr->setObjectName("trace_"+p.id);m.trace=tr;m.dynamicContent=true;
+            connectTraceSignalLink(tr);
             connect(tr,&TracePanel::eventSelected,this,&MainWindow::chooseEvent);
             connect(tr,&TracePanel::eventMarked,this,[this,tr](quint64 seq){chooseEvent(seq);markFrom(tr);});
             for(const auto &ch:{QString("CAN0"),QString("CAN1")}) {
