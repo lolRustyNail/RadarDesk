@@ -16,6 +16,7 @@
 #include <QProxyStyle>
 #include <QStyleOption>
 #include <QDockWidget>
+#include <QMdiSubWindow>
 #include <QWidget>
 #include <QPolygonF>
 #include <QHash>
@@ -423,6 +424,18 @@ class WorkbenchStyle final : public QProxyStyle {
             if (which == SP_TitleBarNormalButton) return icon("undock");
         }
         return QProxyStyle::standardIcon(which, option, widget);
+    }
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
+                  QStyleHintReturn *returnData) const override {
+        // A maximized canvas pane must retain its own native title controls;
+        // Qt otherwise takes both QMainWindow menu corners for MDI buttons
+        // and hides the application's system title controls. Only change
+        // the workspace's own MDI windows, never the operating-system frame.
+        if (hint == SH_Workspace_FillSpaceOnMaximize &&
+            qobject_cast<const QMdiSubWindow *>(widget) &&
+            widget->objectName().startsWith(QStringLiteral("freeWorkspaceWindow_")))
+            return 1;
+        return QProxyStyle::styleHint(hint, option, widget, returnData);
     }
     int pixelMetric(PixelMetric metric, const QStyleOption *option, const QWidget *widget) const override {
         if (metric == PM_DockWidgetTitleBarButtonMargin) return 4;
