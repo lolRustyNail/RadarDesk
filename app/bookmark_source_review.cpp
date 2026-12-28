@@ -220,10 +220,10 @@ void MainWindow::showBookmarkSourceReview() {
             state->setData(Qt::UserRole, i);
             rows->setItem(n, 0, state);
             auto *caption = new QTableWidgetItem(QStringLiteral("#%1 · %2").arg(m.seq).arg(m.label));
-            caption->setToolTip(caption->text());
+            caption->setToolTip(QStringLiteral("<qt>%1</qt>").arg(caption->text().toHtmlEscaped()));
             rows->setItem(n, 1, caption);
             auto *file = new QTableWidgetItem(QFileInfo(m.file).fileName());
-            file->setToolTip(m.file);
+            file->setToolTip(QStringLiteral("<qt>%1</qt>").arg(m.file.toHtmlEscaped()));
             rows->setItem(n, 2, file);
         }
         rows->clearSelection();
@@ -308,7 +308,7 @@ void MainWindow::showBookmarkSourceReview() {
         updateReplayControls();
         d->accept();
         statusBar()->showMessage(
-            QStringLiteral("已关联此书签，仅更改内存中的工程。保存工程后生效；未改写原始文件。"), 6000);
+            QStringLiteral("此书签已关联到当前文件。保存工程后，下次打开仍有效；未改写原始文件。"), 6000);
     });
     populate();
     d->resize(qBound(420, width() - 28, 715), qBound(360, height() - 42, 510));
