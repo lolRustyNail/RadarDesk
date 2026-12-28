@@ -2,6 +2,7 @@
 #include "app/workspace_font_audit.h"
 #include "app/font_render_probe.h"
 #include "app/mainwindow.h"
+#include "drivers/can_device_panel.h"
 #include "ui/theme.h"
 #include <QAbstractButton>
 #include <QAction>
@@ -99,6 +100,18 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                             !w.hub()->isMockRunning() && !w.hub()->replayMode() && w.hub()->health().txDepth == 0; };
     if (!qApp->property("radarTestMode").toBool() || !w.deviceWorkspaceMode() || !idle()) return 1;
     if (!output.isEmpty() && !QDir().mkpath(output)) return 1;
+    auto *device=w.findChild<drivers::CanDevicePanel *>();
+    QString offlineId, bindingError;
+    // Add in-memory project metadata only (no hardware discovery/connect).
+    // Otherwise these views show the unbound welcome pane, not the actual
+    // RX table and TX draft editor whose text and layout we need to verify.
+    if (!device || !w.addWorkspaceDevice(DeviceKind::Zlg200U,QStringLiteral("合成离线 CAN"),{},0,&offlineId,&bindingError))
+        return 1;
+    w.showTrace(); w.showTx();
+    if (!w.bindWorkspaceView("trace",offlineId+"/can0",&bindingError) ||
+        !w.bindWorkspaceView("tx",offlineId+"/can0",&bindingError) || !idle() || device->isBusy() || device->isReceiving())
+        return 1;
+    settle();
     bool ok = true;
     auto check = [&](bool passed, const QString &name) {
         if (!passed) qWarning().noquote() << "FAIL:" << name;
@@ -139,9 +152,10 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                 const auto appearance = mode == theme::Appearance::Dark ? QStringLiteral("dark") : QStringLiteral("light");
                 QStringList faces,weights;
                 int samples = 0;
-                bool rendered = true;
+                bool rendered = true, actualPanel = false;
                 for (auto *control : w.findChildren<QWidget *>()) {
                     if (!control->isVisibleTo(&w)) continue;
+                    actualPanel |= control->objectName() == (tx ? QStringLiteral("txJobs") : QStringLiteral("traceTable"));
                     if (auto *label = qobject_cast<QLabel *>(control)) rendered &= glyphs(label, label->text(), faces, weights, samples);
                     else if (auto *button = qobject_cast<QAbstractButton *>(control)) rendered &= glyphs(button, button->text(), faces, weights, samples);
                     else if (auto *combo = qobject_cast<QComboBox *>(control)) rendered &= glyphs(combo, combo->currentText(), faces, weights, samples);
@@ -154,6 +168,7 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                 }
                 for (auto *action : w.menuBar()->actions())
                     if (action->isVisible()) rendered &= glyphs(w.menuBar(), action->text(), faces, weights, samples);
+                check(actualPanel, "real bound offline editor/table is visible (not an empty welcome page)");
                 check(rendered && samples >= 8, "visible menu, button, label and header text shapes correctly");
                 check(present(&w, bar->widgetForAction(stopAction)) && present(&w, bar->widgetForAction(lockAction)),
                       "actual stop / lock controls remain visible and reachable");
@@ -169,7 +184,7 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                         if (size>0) check(size+0.01 >= pt, "an inspector text run is smaller than the chosen size");
                     }
                 }
-                check(idle(), "font, theme and view switches must never open or send to hardware");
+                check(idle() && !device->isBusy() && !device->isReceiving() && !device->physicalTxArmed(), "font, theme and view switches must never open or send to hardware");
                 records.append(QJsonObject{{"page",kind},{"theme",appearance},{"points",pt},{"qpa",qApp->platformName()},
                     {"logicalWidth",w.width()},{"logicalHeight",w.height()},{"dpr",w.devicePixelRatioF()},
                     {"textSamples",samples},{"faces",QJsonArray::fromStringList(faces)},{"shapedFaceWeights",QJsonArray::fromStringList(weights)},{"glyphs",rendered}});
