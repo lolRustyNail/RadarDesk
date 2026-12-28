@@ -440,6 +440,16 @@ if(BUILD_TESTING)
                      --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/native-xcb")
             set_tests_properties(workspace_native_frame_xcb PROPERTIES
                 ENVIRONMENT "QT_QPA_PLATFORM=xcb;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=1" TIMEOUT 90 RUN_SERIAL TRUE)
+            # Repeated native menu/file picker after cancellation must work
+            # through real mouse and key events, not the unit path helper.
+            # QtTest is linked only into this disposable test executable.
+            find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+            add_executable(tx_draft_native_picker_tests tests/tx_draft_native_picker_test.cpp)
+            target_link_libraries(tx_draft_native_picker_tests PRIVATE radardesk_ui Qt6::Test)
+            add_test(NAME tx_draft_native_picker_xcb COMMAND "${RD_XVFB_RUN}" -a -s "-screen 0 1280x900x24"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_native_xcb_test.sh" $<TARGET_FILE:tx_draft_native_picker_tests>)
+            set_tests_properties(tx_draft_native_picker_xcb PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=xcb;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=1" TIMEOUT 65 RUN_SERIAL TRUE)
         endif()
     endif()
     add_test(NAME bookmark_window_gui COMMAND RadarDesk --bookmark-window-audit --window-size 1366x768)

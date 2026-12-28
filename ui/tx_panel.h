@@ -22,6 +22,7 @@ class QEvent;
 class QAction;
 
 namespace rd {
+namespace draftfixture { struct Access; }
 class TxPanel : public QWidget {
     Q_OBJECT
   public:
@@ -81,6 +82,7 @@ class TxPanel : public QWidget {
     int heightForWidth(int width) const override;
 
   private:
+    friend struct draftfixture::Access; // native fixture invokes the same path transaction after independent picker coverage
     struct Job {
         quint64 key = 0;
         QString channel;
@@ -118,8 +120,8 @@ class TxPanel : public QWidget {
     void copyJob(quint64 key);
     bool draftExchangeIdle() const;
     void refreshDraftExchange();
-    void importDraftFile();
-    void exportDraftFile(bool selected);
+    void importDraftFile(const QString &sourcePath = {});
+    void exportDraftFile(bool selected, const QString &destinationPath = {});
     void exchangeFailed(const QString &why);
     txdraft::Record exchangeRecord(const Job &) const;
     bool exchangeCandidates(const QVector<txdraft::Record> &, QVector<Job> *, QString *) const;

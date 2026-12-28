@@ -82,6 +82,13 @@ int runTxDraftExchangeAudit(MainWindow &w,const QString &screenshots) {
     if(!screenshots.isEmpty())QDir().mkpath(screenshots);
     // Use the real native menu action and file-selection/preview transaction.
     menu->popup(exchange->mapToGlobal(QPoint(0,exchange->height())));qApp->processEvents();menu->hide();
+    draftfixture::Interaction cancelImport;cancelImport.path=input;cancelImport.run(import);
+    if(!check(cancelImport.sawFile&&cancelImport.typedFile&&cancelImport.sawPreview&&cancelImport.defaultCancel&&
+              cancelImport.previewRows==2&&cancelImport.warning.isEmpty()&&tx->config()==original&&idle(),
+              "first actual filename edit and preview cancel leave original project unchanged"))return 1;
+    // A second real picker must allow the same file to be selected normally,
+    // including Qt 6.4; this is not the deterministic unit-test path helper.
+    menu->popup(exchange->mapToGlobal(QPoint(0,exchange->height())));qApp->processEvents();menu->hide();
     draftfixture::Interaction interact;
     interact.path=input;interact.approve=true;
     bool captured=true;
@@ -91,7 +98,7 @@ int runTxDraftExchangeAudit(MainWindow &w,const QString &screenshots) {
     };
     interact.run(import);
     const auto combined=tx->config();const auto jobs=combined["jobs"].toArray();
-    if(!check(interact.sawPreview&&interact.previewRows==2&&interact.defaultCancel&&interact.warning.isEmpty()&&captured&&
+    if(!check(interact.sawFile&&interact.typedFile&&interact.sawPreview&&interact.previewRows==2&&interact.defaultCancel&&interact.warning.isEmpty()&&captured&&
               jobs.size()==3&&jobs[0]==original["jobs"].toArray()[0]&&idle(),
               "actual native preview appended RAW and DBC without changing prior draft or binding"))return 1;
     if(!check(w.saveProject(after,&error)&&readAll(before)==beforeBytes&&readAll(input)==bytes&&readAll(dbc)==dbcText,
@@ -113,7 +120,7 @@ int runTxDraftExchangeAudit(MainWindow &w,const QString &screenshots) {
     menu->popup(w.mapToGlobal(QPoint(20,80)));qApp->processEvents();menu->hide();
     draftfixture::Interaction exportDialog;exportDialog.path=output;exportDialog.run(exportAll);
     QVector<txdraft::Record> roundtrip;
-    check(exportDialog.sawFile&&exportDialog.warning.isEmpty()&&txdraft::decode(readAll(output),&roundtrip,&error)&&
+    check(exportDialog.sawFile&&exportDialog.typedFile&&exportDialog.warning.isEmpty()&&txdraft::decode(readAll(output),&roundtrip,&error)&&
           roundtrip.size()==3&&txdraft::sameRecord(roundtrip[1],a)&&txdraft::sameRecord(roundtrip[2],b)&&idle(),
           "actual reopened project exports same independent drafts, without send");
     check(readAll(before)==beforeBytes&&readAll(after)==afterBytes&&readAll(input)==bytes&&readAll(dbc)==dbcText,

@@ -438,7 +438,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     auto *exchangeMenu=new QMenu(exchange);
     exchangeMenu->setObjectName(QStringLiteral("txDraftExchangeMenu"));
     exchangeMenu->setToolTipsVisible(true);
-    importDrafts_=exchangeMenu->addAction(QStringLiteral("导入草稿文件…"),this,&TxPanel::importDraftFile);
+    importDrafts_=exchangeMenu->addAction(QStringLiteral("导入草稿文件…"),this,[this]{importDraftFile();});
     importDrafts_->setObjectName(QStringLiteral("txImportDrafts"));
     exchangeMenu->addSeparator();
     exportSelectedDraft_=exchangeMenu->addAction(QStringLiteral("导出所选草稿…"),this,[this]{exportDraftFile(true);});
@@ -2036,14 +2036,14 @@ void TxPanel::exchangeFailed(const QString &why) {
     notice_->setText(QStringLiteral("草稿文件：")+why);
     QMessageBox::warning(this,QStringLiteral("草稿文件未完成"),why);
 }
-void TxPanel::importDraftFile() {
+void TxPanel::importDraftFile(const QString &sourcePath) {
     if (!draftExchangeIdle()) {
         exchangeFailed(QStringLiteral("仅在设备、模拟、录制、回放和发送均停止时导入离线草稿。"));
         return;
     }
     const quint64 revision=draftRevision_, binding=bindingRevision_;
-    const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("导入发送草稿"),{},
-                                QStringLiteral("RadarDesk 草稿 (*.rdtx.json);;JSON (*.json)"));
+    const auto path=sourcePath.isEmpty()?QFileDialog::getOpenFileName(this,QStringLiteral("导入发送草稿"),{},
+                                QStringLiteral("RadarDesk 草稿 (*.rdtx.json);;JSON (*.json)")):sourcePath;
     if (path.isEmpty()) return;
     if (revision!=draftRevision_ || binding!=bindingRevision_ || !draftExchangeIdle()) {
         exchangeFailed(QStringLiteral("工程或工作台状态已变化；未读取或添加草稿。"));
@@ -2185,7 +2185,7 @@ void TxPanel::importDraftFile() {
     refreshSelection();
     notice_->setText(QStringLiteral("已添加 %1 条未运行草稿，原任务未更改；未发送，需保存工程。").arg(rows.size()));
 }
-void TxPanel::exportDraftFile(bool selected) {
+void TxPanel::exportDraftFile(bool selected,const QString &destinationPath) {
     if (!draftExchangeIdle()) {
         exchangeFailed(QStringLiteral("仅在设备、模拟、录制、回放和发送均停止时导出离线草稿。"));
         return;
@@ -2207,9 +2207,9 @@ void TxPanel::exportDraftFile(bool selected) {
         exchangeFailed(why);
         return;
     }
-    auto path=QFileDialog::getSaveFileName(this,QStringLiteral("导出为新草稿文件"),
+    auto path=destinationPath.isEmpty()?QFileDialog::getSaveFileName(this,QStringLiteral("导出为新草稿文件"),
                     QStringLiteral("RadarDesk-TX.rdtx.json"),QStringLiteral("RadarDesk 草稿 (*.rdtx.json)"),
-                    nullptr,QFileDialog::DontConfirmOverwrite);
+                    nullptr,QFileDialog::DontConfirmOverwrite):destinationPath;
     if (path.isEmpty()) return;
     if (!path.endsWith(QStringLiteral(".rdtx.json"),Qt::CaseInsensitive)) path+=QStringLiteral(".rdtx.json");
     if (revision!=draftRevision_ || binding!=bindingRevision_ || !draftExchangeIdle() ||

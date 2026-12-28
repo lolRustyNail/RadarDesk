@@ -129,9 +129,13 @@ int main(int argc,char **argv) {
          *expOne=tx.findChild<QAction *>("txExportSelectedDraft");
     if(!check(table&&mode&&id&&hex&&name&&add&&send&&notice&&menu&&import&&expAll&&expOne,"real toolbar/file menu and editor controls available"))return 1;
     auto menuState=[&]{menu->popup(tx.mapToGlobal(QPoint(16,16)));app.processEvents();menu->hide();};
-    auto invoke=[&](QAction *action,const QString &path,bool approve=false,std::function<void(QDialog*)> onPreview={}) {
-        menuState();
-        draftfixture::Interaction i;i.path=path;i.approve=approve;i.onPreview=std::move(onPreview);i.run(action);return i;
+    auto invoke=[&](QAction *action,const QString &path,bool approve=false,
+                    std::function<void(QDialog*)> onPreview={},bool usePicker=false) {
+        draftfixture::Interaction i;i.path=path;i.approve=approve;i.onPreview=std::move(onPreview);
+        if(usePicker){menuState();i.run(action);}
+        else if(action==import){i.run([&]{draftfixture::Access::importPath(tx,path);});}
+        else {i.run([&]{draftfixture::Access::exportPath(tx,action==expOne,path);});}
+        return i;
     };
     const auto input=temp.filePath("valid.rdtx.json");
     if(!check(writeFile(input,bytes),"write strict own format file"))return 1;
@@ -147,8 +151,8 @@ int main(int argc,char **argv) {
         auto *grid=d->findChild<QTableWidget *>("txDraftPreviewRows");
         escaped=grid&&grid->item(0,0)->text()==zero.name&&grid->item(0,0)->toolTip().contains("&lt;img")&&
             !grid->item(0,0)->toolTip().contains("<img");
-    });
-    check(canceled.sawFile&&canceled.sawPreview&&canceled.defaultCancel&&canceled.previewRows==3&&!canceled.timedOut&&tx.config()==original,
+    },true);
+    check(canceled.sawFile&&canceled.typedFile&&canceled.sawPreview&&canceled.defaultCancel&&canceled.previewRows==3&&!canceled.timedOut&&tx.config()==original,
           "actual preview shows all 3 drafts, defaults Cancel, and cancellation changes nothing");
     check(id->text()==scratchId&&hex->text()==scratchHex&&name->text()==scratchName,"cancel leaves unfinished editor intact");
     check(canceled.sawPreview&&escaped&&tx.config()==original,"untrusted displayed names remain literal text in preview and tooltip");
@@ -163,9 +167,9 @@ int main(int argc,char **argv) {
             grid->columnWidth(3)>=grid->fontMetrics().horizontalAdvance(grid->item(1,3)->text())+4;
     });
     const auto config=tx.config();auto saved=config["jobs"].toArray();
-    check(imported.sawPreview&&previewExact&&imported.warning.isEmpty()&&table->rowCount()==4&&saved[0]==originalRow&&
-        config["dbcPaths"]==original["dbcPaths"],"explicit append preserves original task and DBC mapping, exact preview content");
-    check(table->item(1,0)->text()==zero.name&&table->item(1,0)->toolTip().contains("&lt;img")&&
+    if(!check(imported.sawPreview&&previewExact&&imported.warning.isEmpty()&&table->rowCount()==4&&saved.size()==4&&saved[0]==originalRow&&
+          config["dbcPaths"]==original["dbcPaths"],"explicit append preserves original task and DBC mapping, exact preview content"))return 1;
+    check(table->item(1,0)&&table->item(1,0)->text()==zero.name&&table->item(1,0)->toolTip().contains("&lt;img")&&
         !table->item(1,0)->toolTip().contains("<img"),"imported row also displays untrusted name as literal text");
     check(id->text()==scratchId&&hex->text()==scratchHex&&name->text()==scratchName&&
         saved[2].toObject()["channel"].toString()=="CAN1"&&saved[2].toObject()["extended"].toBool()&&
@@ -173,7 +177,7 @@ int main(int argc,char **argv) {
         saved[3].toObject()["dbcDraft"].toBool()&&saved[3].toObject()["dbcRevision"].toString()==QString::fromLatin1(db.fingerprint().toHex())&&
         physical==0&&!hub.txArmed()&&!hub.health().txDepth&&!send->isEnabled(),"append preserves editor and all provenance; no authorization or physical/mock dispatch");
     auto duplicateImport=invoke(import,input,true);
-    check(duplicateImport.sawFile&&!duplicateImport.sawPreview&&duplicateImport.warning.contains(QStringLiteral("完全重复"))&&tx.config()==config,
+    check(!duplicateImport.sawPreview&&duplicateImport.warning.contains(QStringLiteral("完全重复"))&&tx.config()==config,
           "repeat import rejects whole batch without duplicating old rows");
     auto other=zero;other.name="nonduplicate";
     QByteArray wrongDbcFile;
@@ -198,9 +202,9 @@ int main(int argc,char **argv) {
     // Export all to a new file, followed by an attempt to replace it. The
     // generated template must contain all exact rows and no project paths.
     const auto output=temp.filePath("export.rdtx.json");
-    auto all=invoke(expAll,output);
+    auto all=invoke(expAll,output,false,{},true);
     const auto exported=readFile(output);
-    check(all.sawFile&&all.warning.isEmpty()&&txdraft::decode(exported,&read,&why)&&read.size()==4&&
+    check(all.sawFile&&all.typedFile&&all.warning.isEmpty()&&txdraft::decode(exported,&read,&why)&&read.size()==4&&
           txdraft::sameRecord(read[1],zero)&&txdraft::sameRecord(read[2],wide)&&txdraft::sameRecord(read[3],sourced)&&tx.config()==config,
           "actual export of all saved rows preserves complete definitions and original state");
     auto noClobber=invoke(expAll,output);
@@ -250,6 +254,11 @@ int main(int argc,char **argv) {
     auto changed=invoke(import,newPath,true,[&](QDialog *){hub.beginExternalCan({"CAN0"},false,&why);});
     check(changed.sawPreview&&!changed.warning.isEmpty()&&tx.config()==config&&physical==0&&!hub.txArmed(),"fake listen-only becoming active during preview blocks commit");
     menuState();check(!import->isEnabled()&&!expAll->isEnabled()&&!expOne->isEnabled(),"all exchange commands disabled for any active CAN session");
+    auto guardedImport=invoke(import,newPath,true);
+    auto guardedExport=invoke(expAll,temp.filePath("blocked-active.rdtx.json"));
+    check(!guardedImport.sawPreview&&!guardedImport.warning.isEmpty()&&!guardedExport.warning.isEmpty()&&
+          !QFileInfo::exists(temp.filePath("blocked-active.rdtx.json"))&&tx.config()==config&&physical==0,
+          "even directly supplying the same production file path cannot bypass offline/authorization gates");
     hub.endExternalCan();tx.setWorkspaceBinding("CAN0",false);
     hub.beginExternalSerial("SERIAL:TEST",false);menuState();
     check(!import->isEnabled()&&!expAll->isEnabled(),"explicit fake serial lifecycle also blocks offline exchange");
