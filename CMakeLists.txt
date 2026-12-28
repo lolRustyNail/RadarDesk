@@ -247,6 +247,14 @@ if(BUILD_TESTING)
     set_property(TEST tx_panel_tests APPEND PROPERTY ENVIRONMENT
         "RD_MANAGED_TX_SCREENSHOT=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx/managed-editor.png")
 
+    add_executable(terminal_follow_tests tests/terminal_follow_test.cpp)
+    target_link_libraries(terminal_follow_tests PRIVATE radardesk_ui)
+    add_test(NAME terminal_follow_tests COMMAND terminal_follow_tests)
+    add_test(NAME terminal_follow_hidpi_tests COMMAND terminal_follow_tests)
+    set_tests_properties(terminal_follow_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
+    set_tests_properties(terminal_follow_hidpi_tests PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 120)
+
     add_executable(terminal_wrap_cache_tests tests/terminal_wrap_cache_test.cpp)
     target_link_libraries(terminal_wrap_cache_tests PRIVATE radardesk_ui)
     add_test(NAME terminal_wrap_cache_tests COMMAND terminal_wrap_cache_tests)

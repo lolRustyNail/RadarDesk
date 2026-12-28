@@ -65,6 +65,7 @@
 #include <QDir>
 #include <algorithm>
 #include <utility>
+#include <vector>
 #include <functional>
 
 namespace rd {
@@ -2532,8 +2533,23 @@ bool TracePanel::exportVisibleCsv(const QString &path, QString *error) const {
     return true;
 }
 
+struct TerminalPanel::LinePresentation {
+    // Hold prepared UI rows only, never raw events. The ingest path still emits
+    // every passive assembled line immediately. One long line is presented
+    // immediately; the staging area cannot grow with capture duration.
+    static constexpr int IntervalMs = 100;
+    static constexpr std::size_t MaxRows = 192;
+    static constexpr qint64 MaxBytes = 256 * 1024;
+    std::vector<std::unique_ptr<QListWidgetItem>> rows;
+    qint64 bytes = 0;
+    QElapsedTimer last;
+    QTimer timer;
+};
+
 TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
-    : QWidget(parent), hub_(hub), kind_(kind) {
+    : QWidget(parent), hub_(hub), kind_(kind), presentation_(std::make_unique<LinePresentation>()) {
+    presentation_->timer.setSingleShot(true);
+    connect(&presentation_->timer, &QTimer::timeout, this, [this] { presentLines(true); });
     setObjectName(kind == Kind::Console ? "consolePanel" : kind == Kind::Log ? "logPanel" : "uartPanel");
     auto *l = bodyLayout_ = new QVBoxLayout(this);
     l->setContentsMargins(5, 5, 5, 5);
@@ -2837,6 +2853,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
         focusedFragmentSeq_ = 0;
         lastNotifiedItem_ = nullptr;
         ++lineGeneration_;
+        discardPresentation();
         linkFeedback_.clear();
         lines_->clear();
         streams_.clear();
@@ -2857,9 +2874,14 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     connect(timeoutTimer_, &QTimer::timeout, this, &TerminalPanel::flushTimeouts);
     timeoutTimer_->start();
     connect(follow_, &QCheckBox::toggled, this, [this](bool on) {
+        // Pausing can be triggered from inside a native item-selection signal;
+        // do not evict/insert rows while Qt is still dispatching the click.
+        // A later timer rechecks the checkbox. Explicit resume presents now.
         updateCompactIndicator();
-        if (on)
+        if (on) {
+            presentLines(false);
             followLatest();
+        }
         emit configChanged();
     });
     connect(lines_->verticalScrollBar(), &QScrollBar::sliderPressed, this,
@@ -2896,6 +2918,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     updateState();
 }
 TerminalPanel::~TerminalPanel() {
+    discardPresentation();
     // Closing a popup during QWidget's base destructor must not run a
     // derived callback that accesses already-destroyed adaptive state.
     if(settingsMenu_)disconnect(settingsMenu_,nullptr,this,nullptr);
@@ -3155,6 +3178,7 @@ void TerminalPanel::setWorkspaceBinding(const QString &channel, bool online, qui
         workspaceEpoch_ = epoch;
     }
     ++workspaceBindingRevision_;
+    presentLines(false);
     ++lineGeneration_;
     if (input_)
         input_->clear();
@@ -3173,7 +3197,7 @@ void TerminalPanel::setWorkspaceBinding(const QString &channel, bool online, qui
                                st.fragments, QStringLiteral("数据源已断开"), st.firstNs);
             }
             streams_.clear();
-            refreshPending();
+            finishLineBatch();
         }
         updateState();
     }
@@ -3252,6 +3276,7 @@ void TerminalPanel::rebuild() {
     focusedFragmentSeq_ = 0;
     lastNotifiedItem_ = nullptr;
     ++lineGeneration_;
+    discardPresentation();
     linkFeedback_.clear();
     streams_.clear();
     lines_->clear();
@@ -3289,8 +3314,7 @@ void TerminalPanel::ingest(const QVector<RawEvent> &batch) {
             if (!workspaceManaged_ || workspaceLive || (workspaceReplay_ && hub_->replayMode()) || rebuilding_)
                 consume(e);
         }
-    refreshPending();
-    followLatest();
+    finishLineBatch();
 }
 void TerminalPanel::consume(const RawEvent &e) {
     if (e.channel != (workspaceManaged_ ? workspaceChannel_ : channel_->currentText()) ||
@@ -3490,8 +3514,7 @@ void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByt
     if (rendered.size() > DisplayLineLimit)
         rendered = rendered.left(DisplayLineLimit) + QStringLiteral(" … [显示截断，原始事件保留]");
     QString full = QStringLiteral("%1  %2  %3").arg(elapsed(e.monoNs), dir, rendered);
-    QSignalBlocker itemSignals(lines_);
-    auto *item = new QListWidgetItem(full, lines_);
+    auto item = std::make_unique<QListWidgetItem>(full);
     item->setData(Qt::UserRole + 3, QVariant::fromValue(line));
     // Highlighting matches displayed payload only; timestamps, RX/TX metadata
     // and truncation annotations are not fed into the rule engine.
@@ -3529,25 +3552,79 @@ void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByt
                   qint64(b.size() < 1024 ? b.size() : 1024) * 6 + line.channel.size() * 2 +
                   line.sourceKey.size() * 2 + 768;
     item->setData(Qt::UserRole + 2, cost);
-    viewBytes_ += cost;
-    item->setHidden(!filter_->text().isEmpty() && !full.contains(filter_->text(), Qt::CaseInsensitive));
-    while (lines_->count() > TerminalLimit || viewBytes_ > TerminalViewLimit) {
-        const bool wasCurrent = lines_->currentItem() == lines_->item(0);
-        auto *old = lines_->takeItem(0);
-        if (!old)
-            break;
-        viewBytes_ -= old->data(Qt::UserRole + 2).toLongLong();
-        if (old == lastNotifiedItem_ || wasCurrent) {
-            lastNotifiedItem_ = nullptr;
-            focusedFragmentSeq_ = 0;
+    auto &state = *presentation_;
+    if (!state.rows.empty() && (state.rows.size() >= LinePresentation::MaxRows ||
+                                cost > LinePresentation::MaxBytes - state.bytes))
+        presentLines(false);
+    state.rows.emplace_back(std::move(item));
+    state.bytes += cost;
+    if (state.bytes > LinePresentation::MaxBytes)
+        presentLines(false);
+}
+void TerminalPanel::discardPresentation() {
+    auto &state = *presentation_;
+    state.timer.stop();
+    state.rows.clear();
+    state.bytes = 0;
+    state.last.invalidate();
+}
+void TerminalPanel::presentLines(bool follow) {
+    auto &state = *presentation_;
+    state.timer.stop();
+    if (state.rows.empty())
+        return;
+    auto rows = std::move(state.rows);
+    state.rows.clear();
+    state.bytes = 0;
+    {
+        QSignalBlocker itemSignals(lines_);
+        for (auto &prepared : rows) {
+            auto *item = prepared.release(); // ownership passes to QListWidget
+            const qint64 cost = item->data(Qt::UserRole + 2).toLongLong();
+            lines_->addItem(item);
+            viewBytes_ += cost;
+            item->setHidden(!filter_->text().isEmpty() && !item->text().contains(filter_->text(), Qt::CaseInsensitive));
+            while (lines_->count() > TerminalLimit || viewBytes_ > TerminalViewLimit) {
+                const bool wasCurrent = lines_->currentItem() == lines_->item(0);
+                auto *old = lines_->takeItem(0);
+                if (!old)
+                    break;
+                viewBytes_ -= old->data(Qt::UserRole + 2).toLongLong();
+                if (old == lastNotifiedItem_ || wasCurrent) {
+                    lastNotifiedItem_ = nullptr;
+                    focusedFragmentSeq_ = 0;
+                }
+                if (wasCurrent) {
+                    lines_->clearSelection();
+                    lines_->setCurrentItem(nullptr);
+                }
+                delete old;
+                ++rolledLines_;
+            }
         }
-        if (wasCurrent) {
-            lines_->clearSelection();
-            lines_->setCurrentItem(nullptr);
-        }
-        delete old;
-        ++rolledLines_;
     }
+    state.last.start();
+    refreshPending();
+    if (follow)
+        followLatest(); // reads current visibility and the user's current follow choice
+}
+void TerminalPanel::finishLineBatch() {
+    auto &state = *presentation_;
+    if (state.rows.empty()) {
+        refreshPending(); // a partial stream can change without completing a line
+        return;
+    }
+    // Coalesce only visible, following, live output. Keep paused inspection,
+    // hidden histories, synchronous project rebuilds and offline replay exact.
+    const bool follow = isVisible() && follow_->isChecked();
+    if (!follow || rebuilding_ || hub_->replayMode() || !state.last.isValid() ||
+        state.last.elapsed() >= LinePresentation::IntervalMs) {
+        presentLines(follow);
+        return;
+    }
+    if (!state.timer.isActive())
+        state.timer.start(qMax(1, LinePresentation::IntervalMs - int(state.last.elapsed())));
+    refreshPending();
 }
 void TerminalPanel::refreshPending() {
     qint64 count = 0;
@@ -3614,12 +3691,11 @@ void TerminalPanel::flushTimeouts() {
             flushed = true;
         }
     }
-    if (flushed) {
-        refreshPending();
-        followLatest();
-    }
+    if (flushed)
+        finishLineBatch();
 }
 void TerminalPanel::applyViewFilter() {
+    presentLines(false);
     linkFeedback_.clear();
     bool updates = lines_->updatesEnabled();
     lines_->setUpdatesEnabled(false);
@@ -3645,6 +3721,7 @@ void TerminalPanel::copySelection() {
         QApplication::clipboard()->setText(out.join('\n'));
 }
 void TerminalPanel::nextMatch() {
+    presentLines(false);
     int n = lines_->count();
     if (n <= 0)
         return;
@@ -3664,6 +3741,7 @@ void TerminalPanel::saveView() {
                                                 QStringLiteral("UTF-8 文本 (*.txt)"));
     if (path.isEmpty())
         return;
+    presentLines(false);
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {
         QMessageBox::warning(this, QStringLiteral("保存失败"), f.errorString());
@@ -3737,6 +3815,8 @@ bool TerminalPanel::retainedRaw(quint64 seq, RawEvent *out) const {
     return false;
 }
 void TerminalPanel::terminalContextMenu(const QPoint &point) {
+    // Resolve the row the user actually saw before a pending live presentation
+    // can shift the viewport. The menu below holds a copy of its exact identity.
     auto *item = lines_->itemAt(point);
     if (!item || item->isHidden())
         return;
@@ -3818,6 +3898,7 @@ void TerminalPanel::selectSeq(quint64 seq) {
     revealLine(seq);
 }
 bool TerminalPanel::revealLine(quint64 seq) {
+    presentLines(false);
     auto fail = [this](const QString &message) {
         QSignalBlocker b(lines_);
         lines_->clearSelection();
@@ -3857,6 +3938,7 @@ bool TerminalPanel::revealLine(quint64 seq) {
 }
 
 void TerminalPanel::showEvent(QShowEvent *event) {
+    presentLines(false);
     QWidget::showEvent(event);
     queueCompactPresentation();
     followLatest();

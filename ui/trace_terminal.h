@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QElapsedTimer>
 #include <QPointer>
+#include <memory>
 #include "core/engine.h"
 #include "ui/terminal_highlight.h"
 class QTableView;
@@ -230,6 +231,11 @@ class TerminalPanel : public QWidget {
     QCheckBox *follow_ = nullptr;
     QSpinBox *timeout_ = nullptr;
     QTimer *timeoutTimer_ = nullptr, *filterTimer_ = nullptr;
+    struct LinePresentation;
+    std::unique_ptr<LinePresentation> presentation_;
+    void finishLineBatch();
+    void presentLines(bool follow);
+    void discardPresentation();
     QElapsedTimer arrivalClock_;
     quint64 rolledLines_ = 0, partialCount_ = 0, sourceGapCount_ = 0;
     qint64 viewBytes_ = 0;
