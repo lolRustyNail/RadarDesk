@@ -51,10 +51,13 @@ class SessionCatalog {
         return m_directory;
     }
     bool addSessionPath(const QString &path, QString *error = nullptr);
+    enum class Registration { ListedOnly, IncludePath };
     // The caller must report only a real completed strict replay open.
     // before is its bounded preflight observation, not a full-body proof.
-    bool markValidated(const QString &path, const SessionInfo *before = nullptr);
-    bool markReplayFailed(const QString &path, const QString &reason, const SessionInfo *before = nullptr);
+    bool markValidated(const QString &path, const SessionInfo *before = nullptr,
+                       Registration registration = Registration::ListedOnly);
+    bool markReplayFailed(const QString &path, const QString &reason, const SessionInfo *before = nullptr,
+                          Registration registration = Registration::ListedOnly);
     void refresh();
     QVector<SessionInfo> sessions() const {
         return m_rows;
@@ -78,7 +81,9 @@ class SessionCatalog {
         int schema = 0;
         QString failure; // nonempty means a completed last attempt failed
     };
-    bool recordAttempt(const QString &path, const QString &failure, const SessionInfo *before);
+    bool registerPath(const QString &path, QString *error);
+    bool recordAttempt(const QString &path, const QString &failure, const SessionInfo *before,
+                       Registration registration);
     QString m_directory, m_scanNotice;
     QSet<QString> m_registered;
     QHash<QString, AttemptEvidence> m_attempts;

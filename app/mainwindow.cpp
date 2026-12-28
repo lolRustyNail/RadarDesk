@@ -2656,7 +2656,7 @@ void MainWindow::stopTx() {
     hub_->setTxArmed(false);
     refreshState();
 }
-void MainWindow::syncSessionUi() {
+void MainWindow::syncSessionUi(const SessionInfo *validatedReplay) {
     if (!sessions_)
         return;
     const bool recording = hub_->recording();
@@ -2674,10 +2674,13 @@ void MainWindow::syncSessionUi() {
                     m.fileSha256 = digest;
         }
     }
-    if (sessionUiPath_ != recordPath_ || sessionUiRecording_ != recording) {
+    if (validatedReplay || sessionUiPath_ != recordPath_ || sessionUiRecording_ != recording) {
         sessionUiPath_ = recordPath_;
         sessionUiRecording_ = recording;
-        sessions_->setActiveSession(recordPath_, recording);
+        if (validatedReplay)
+            sessions_->setValidatedActiveSession(recordPath_, *validatedReplay);
+        else
+            sessions_->setActiveSession(recordPath_, recording);
     }
 }
 bool MainWindow::startRecordingAt(const QString &path, QString *error) {
@@ -2729,11 +2732,15 @@ bool MainWindow::startRecordingAt(const QString &path, QString *error) {
 void MainWindow::stopRecording() {
     if (!hub_->recording())
         return;
+    // stopRecording emits stateChanged after the writer is joined and the
+    // footer has been written. A normal recording -> idle transition already
+    // refreshes the catalog there. Force it only if the UI already showed idle.
+    const bool alreadyIdle = !sessionUiRecording_ && sessionUiPath_ == recordPath_;
     hub_->stopRecording();
     syncSessionUi();
     updateTree();
     refreshState();
-    if (sessions_)
+    if (sessions_ && alreadyIdle)
         sessions_->refresh();
 }
 void MainWindow::chooseRecord() {
@@ -2836,7 +2843,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     recordScene_ = 0;
     recordStartSeq_ = recordEndSeq_ = 0;
     activateBookmarks();
-    sessions_->markValidated(normalized, &quickBefore);
+    syncSessionUi(&quickBefore);
     showTrace();
     updateTree();
     updateReplayControls();

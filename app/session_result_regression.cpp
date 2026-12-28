@@ -186,10 +186,21 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
     auto displayed = [&] {
         return table->model()->rowCount() == 1 ? table->model()->index(0, 1).data().toString() : QString();
     };
-    if (!check(select("audit-mutable", -1) && open->isEnabled() && click(open) &&
+    QObject resetScope;
+    int resets = 0;
+    QObject::connect(table->model(), &QAbstractItemModel::modelReset, &resetScope, [&] { ++resets; });
+    const bool selected = select("audit-mutable", -1);
+    resets = 0;
+    if (!check(selected && open->isEnabled() && click(open) &&
                    w.hub()->replayMode() && w.hub()->snapshot().size() == 8 && locked(w),
                "actual directory button performs successful full validation"))
         return 1;
+    check(resets == 1, "successful open publishes one refreshed table, including the active replay");
+    bool activeMatches = false;
+    for (auto *label : page->findChildren<QLabel *>())
+        activeMatches |= label->text().contains(QStringLiteral("当前会话：audit-mutable.jsonl")) &&
+                         label->text().contains(QStringLiteral("已关联"));
+    check(activeMatches, "same refresh publishes the actual active path");
     w.hub()->leaveReplay();
     check(select("audit-mutable", 100) && displayed().contains(QStringLiteral("曾成功回放")) &&
               detail->text().contains(QStringLiteral("不是全文重新校验")),
@@ -219,7 +230,9 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
         return rules->armed() && hits->rowCount() == 1 && locked(w);
     };
     check(seedPassiveHit(), "passive observer and one synthetic hit in original scene");
+    resets = 0;
     const auto failure = clickAndDismiss(open, false);
+    check(resets == 1, "failed real open publishes its single refreshed result");
     check(rules && rules->armed() && hits && hits->rowCount() == 1,
           "failed replay open preserves current passive rule and hit");
     check(failure.sawWarning && failure.warning.contains("checksum", Qt::CaseInsensitive) &&
@@ -261,7 +274,9 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
     w.hub()->leaveReplay();
     check(select("audit-cancellable", 100), "larger fixture success visible before cancellation");
     check(seedPassiveHit(), "fresh passive observer and hit before cancelled attempt");
+    resets = 0;
     const auto cancelled = clickAndDismiss(open, true);
+    check(resets == 0, "cancelling a pending verification publishes no new catalog result");
     check(rules && rules->armed() && hits && hits->rowCount() == 1,
           "cancelled replay open preserves current passive rule and hit");
     check(cancelled.clickedCancel && cancelled.sawWarning && cancelled.warning.contains(QStringLiteral("已取消")) &&
@@ -287,6 +302,24 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
                   "demo Save As refuses current replay and preserves every source byte");
             check(demo.saveProject(project, &reason) && hash(trace) == before,
                   "demo Save As still writes the independent project");
+            demo.hub()->leaveReplay();
+            auto *catalog = demo.findChild<SessionManager *>("sessionManagerPage");
+            auto *rows = catalog ? catalog->findChild<QTableView *>("sessionTable") : nullptr;
+            const auto recording = tmp.filePath("explicit-recording.jsonl");
+            if (check(rows && catalog->setDirectory(tmp.path()), "synthetic recording catalog")) {
+                QObject lifetime;
+                int published = 0;
+                QObject::connect(rows->model(), &QAbstractItemModel::modelReset, &lifetime,
+                                 [&] { ++published; });
+                check(demo.startRecordingAt(recording, &reason) && published == 1,
+                      "start recording publishes once");
+                published = 0;
+                demo.stopRecording();
+                const auto joined = SessionCatalog::inspect(recording);
+                check(published == 1 && joined.status == SessionStatus::FooterPresent &&
+                          !demo.hub()->recording() && !demo.hub()->txArmed(),
+                      "stop recording publishes once, after final footer; TX remains locked");
+            }
         }
     }
     qInfo() << (pass ? "RADARDESK SESSION RESULT PASS" : "RADARDESK SESSION RESULT FAIL") << checks;
