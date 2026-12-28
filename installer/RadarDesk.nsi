@@ -27,6 +27,7 @@ VIAddVersionKey "LegalCopyright" "RadarDesk contributors"
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
+!include "WordFunc.nsh"
 !include "nsDialogs.nsh"
 Var BaseDir
 Var BaseEdit
@@ -44,6 +45,25 @@ Var ShortcutHash
 Var ShortcutRetries
 Var ShortcutReason
 Var ShortcutMismatchCount
+; These values are suggestions for the normal editable wizard only.
+Var ExplicitBase
+Var ExplicitDesktop
+Var WalkExisting
+Var WalkIndex
+Var FreshBase
+Var InheritedBase
+Var InheritedVersion
+Var InheritedNumeric
+Var InheritedDesktop
+Var CandidateIndex
+Var CandidateCount
+Var CandidateKey
+Var CandidateVersion
+Var CandidateNumeric
+Var CandidateLocation
+Var CandidateBase
+Var CandidateDesktop
+Var CandidateValid
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "RadarDesk ${PRODUCT_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Install this version for the current Windows user only. Previous versions, project files and settings are retained. No administrator permission is required."
@@ -58,7 +78,8 @@ Page custom DirectoryOptions ReadDirectoryOptions
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-!define RD_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\RadarDesk-${PRODUCT_VERSION}"
+!define RD_UNINSTALL_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+!define RD_KEY "${RD_UNINSTALL_ROOT}\RadarDesk-${PRODUCT_VERSION}"
 !define RD_SHORTCUT "$SMPROGRAMS\RadarDesk\RadarDesk ${PRODUCT_VERSION}.lnk"
 !define RD_DESKTOP "$DESKTOP\RadarDesk ${PRODUCT_VERSION}.lnk"
 
@@ -131,6 +152,10 @@ LangString OptionsDesktop ${LANG_ENGLISH} "Create a desktop shortcut (current us
 LangString OptionsDesktop ${LANG_SIMPCHINESE} "创建桌面快捷方式（当前用户）"
 LangString OptionsInvalid ${LANG_ENGLISH} "Choose a normal folder on a local fixed disk, outside system folders. Do not use a drive root, link, or existing RadarDesk version folder."
 LangString OptionsInvalid ${LANG_SIMPCHINESE} "请选择本地固定磁盘上的普通文件夹，不能使用盘符根目录、系统目录、链接或已有 RadarDesk 版本目录。"
+LangString OptionsInherited ${LANG_ENGLISH} "Suggested folder from installed RadarDesk $InheritedVersion. You may change both options."
+LangString OptionsInherited ${LANG_SIMPCHINESE} "参考已安装的 RadarDesk $InheritedVersion 的目录。两项均可修改。"
+LangString OptionsInheritedUnknown ${LANG_ENGLISH} "Suggested folder from RadarDesk $InheritedVersion. Its desktop choice was not recorded; choose it above."
+LangString OptionsInheritedUnknown ${LANG_SIMPCHINESE} "参考 RadarDesk $InheritedVersion 的安装目录。其桌面快捷方式偏好未记录，请自行选择。"
 
 Function PreviewDirectory
   ${NSD_GetText} $BaseEdit $BaseDir
@@ -171,6 +196,16 @@ Function DirectoryOptions
   ${NSD_CreateCheckbox} 0 97u 100% 16u "$(OptionsDesktop)"
   Pop $DesktopBox
   ${NSD_SetState} $DesktopBox $WantDesktop
+  StrCmp $InheritedVersion "" show_options
+  StrCmp $InheritedDesktop "" unknown_desktop
+  StrCpy $0 "$(OptionsInherited)"
+  Goto show_source
+  unknown_desktop:
+    StrCpy $0 "$(OptionsInheritedUnknown)"
+  show_source:
+    ${NSD_CreateLabel} 0 115u 100% 32u "$0"
+    Pop $0
+  show_options:
   nsDialogs::Show
 FunctionEnd
 
@@ -246,7 +281,21 @@ Function ${PREFIX}ValidateWalk
   StrCmp $8 "" bad
   StrCpy $WalkProgramData $8
   walk_start:
+  ; Inherited paths are untrusted input from registry. Before touching a
+  ; descendant, prove each ancestor from the drive root outward. In this
+  ; mode all directories must exist as ordinary, correctly named folders.
+  StrCmp $WalkExisting "1" prefix_start
   StrCpy $1 $WalkPath
+  Goto loop
+  prefix_start:
+    StrCpy $WalkIndex 3
+  prefix_next:
+    IntOp $WalkIndex $WalkIndex + 1
+    StrCpy $2 $WalkPath 1 $WalkIndex
+    StrCmp $2 "" prefix_set
+    StrCmp $2 "\" prefix_set prefix_next
+  prefix_set:
+    StrCpy $1 $WalkPath $WalkIndex
   loop:
     StrLen $0 $1
     StrCpy $WalkFailure "unexpected ancestor length [$1]"
@@ -290,9 +339,11 @@ Function ${PREFIX}ValidateWalk
   absent:
     System::Free $7
     StrCpy $WalkFailure "FindFirstFileW failed for [$1]: Win32 $5"
+    StrCmp $WalkExisting "1" bad
     StrCmp $5 2 ascend
     StrCmp $5 3 0 bad
   ascend:
+    StrCmp $WalkExisting "1" prefix_advance
     ${GetParent} "$1" $4
     StrLen $5 $4
     StrCmp $5 2 good
@@ -300,6 +351,9 @@ Function ${PREFIX}ValidateWalk
     StrCmp $4 $1 bad
     StrCpy $1 $4
     Goto loop
+  prefix_advance:
+    StrCpy $2 $WalkPath 1 $WalkIndex
+    StrCmp $2 "" good prefix_next
   good:
     StrCpy $PathError ""
     StrCpy $WalkFailure ""
@@ -371,6 +425,254 @@ FunctionEnd
 !insertmacro DefineFingerprint "un."
 
 
+
+; Registry names are not trusted version strings. Accept only canonical
+; major.minor.patch-preview, with each component in the VIProductVersion
+; 16-bit range and no ambiguous leading zeros. Never read values of other
+; applications, or use a registry-provided command line as an instruction.
+Function ParsePriorVersion
+  StrCpy $CandidateNumeric ""
+  StrCpy $0 $CandidateKey 10
+  StrCmpS $0 "RadarDesk-" 0 invalid
+  StrCpy $CandidateVersion $CandidateKey "" 10
+  StrLen $0 $CandidateVersion
+  IntCmp $0 13 +1 invalid +1
+  IntCmp $0 25 +1 +1 invalid
+  StrCpy $0 $CandidateVersion 8 -8
+  StrCmpS $0 "-preview" 0 invalid
+  StrCpy $1 $CandidateVersion -8
+  StrCpy $2 0 ; offset
+  StrCpy $3 0 ; dots
+  StrCpy $4 0 ; digits in this component
+  StrCpy $5 0 ; numerical value
+  parse:
+    StrCpy $0 $1 1 $2
+    StrCmp $0 "" ending
+    StrCmp $0 "." separator
+    StrCmp $0 "0" digit
+    StrCmp $0 "1" digit
+    StrCmp $0 "2" digit
+    StrCmp $0 "3" digit
+    StrCmp $0 "4" digit
+    StrCmp $0 "5" digit
+    StrCmp $0 "6" digit
+    StrCmp $0 "7" digit
+    StrCmp $0 "8" digit
+    StrCmp $0 "9" digit invalid
+  digit:
+    ; Once a first zero has been read, a second digit is noncanonical.
+    StrCmp $4 0 add_digit
+    StrCmp $5 0 invalid
+  add_digit:
+    IntOp $4 $4 + 1
+    IntCmp $4 5 +1 +1 invalid
+    IntOp $5 $5 * 10
+    IntOp $5 $5 + $0
+    IntCmp $5 65535 +1 +1 invalid
+    IntOp $2 $2 + 1
+    Goto parse
+  separator:
+    StrCmp $4 0 invalid
+    IntOp $3 $3 + 1
+    IntCmp $3 2 +1 +1 invalid
+    StrCpy $4 0
+    StrCpy $5 0
+    IntOp $2 $2 + 1
+    Goto parse
+  ending:
+    StrCmp $4 0 invalid
+    StrCmp $3 2 0 invalid
+    StrCpy $CandidateNumeric $1
+  invalid:
+FunctionEnd
+
+; The NSIS string reader also accepts REG_EXPAND_SZ and may stop at the
+; first NUL. Confirm literal REG_SZ and exact terminated byte count, and
+; exact DWORD type/width. Only this candidate key/read-only access is used.
+!macro CheckPriorValue FIELD TYPE BYTES
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001,w "${RD_UNINSTALL_ROOT}\$CandidateKey",i 8,i 0x101,*p .r7)i .r6'
+  StrCmp $6 0 0 invalid
+  System::Call 'advapi32::RegQueryValueExW(p r7,w "${FIELD}",p 0,*i .r6,p 0,*i .r8)i .r9'
+  System::Call 'advapi32::RegCloseKey(p r7)'
+  StrCmp $9 0 0 invalid
+  StrCmp $6 "${TYPE}" 0 invalid
+  StrCmp $8 "${BYTES}" 0 invalid
+!macroend
+
+!macro ReadPriorString DEST FIELD
+  ClearErrors
+  ReadRegStr ${DEST} HKCU "${RD_UNINSTALL_ROOT}\$CandidateKey" "${FIELD}"
+  IfErrors invalid
+  StrLen $R0 ${DEST}
+  IntOp $R0 $R0 + 1
+  IntOp $R0 $R0 * 2
+  !insertmacro CheckPriorValue "${FIELD}" 1 $R0
+!macroend
+
+!macro ReadPriorDword DEST FIELD
+  !insertmacro CheckPriorValue "${FIELD}" 4 4
+  ClearErrors
+  ReadRegDWORD ${DEST} HKCU "${RD_UNINSTALL_ROOT}\$CandidateKey" "${FIELD}"
+  IfErrors invalid
+!macroend
+
+; Check local evidence only, never execute the old installer/app/uninstaller.
+; This is a structural check, not a signature or authenticity claim. A
+; matching old location can suggest a new editable base, never authorize
+; overwrite, automatically migrate, or grant access to anything.
+Function ValidatePriorRegistration
+  StrCpy $CandidateValid "0"
+  StrCpy $CandidateDesktop ""
+  !insertmacro ReadPriorString $0 "DisplayName"
+  StrCmpS $0 "RadarDesk $CandidateVersion" 0 invalid
+  !insertmacro ReadPriorString $0 "DisplayVersion"
+  StrCmpS $0 $CandidateVersion 0 invalid
+  !insertmacro ReadPriorString $0 "Publisher"
+  StrCmpS $0 "RadarDesk contributors" 0 invalid
+  !insertmacro ReadPriorDword $0 "NoModify"
+  StrCmp $0 1 0 invalid
+  !insertmacro ReadPriorDword $0 "NoRepair"
+  StrCmp $0 1 0 invalid
+  !insertmacro ReadPriorString $CandidateLocation "InstallLocation"
+  StrCmp $CandidateLocation "" invalid
+  StrLen $0 $CandidateLocation
+  IntCmp $0 240 +1 +1 invalid
+  ; String-only structure checks precede every filesystem lookup.
+  ${GetParent} "$CandidateLocation" $0
+  ${GetParent} "$0" $CandidateBase
+  StrCmp $CandidateBase "" invalid
+  StrCmp $CandidateLocation "$CandidateBase\RadarDesk\$CandidateVersion" 0 invalid
+  !insertmacro ReadPriorString $0 "DisplayIcon"
+  StrCmp $0 "$CandidateLocation\RadarDesk.exe" 0 invalid
+  !insertmacro ReadPriorString $0 "UninstallString"
+  StrCmp $0 '"$CandidateLocation\Uninstall.exe"' 0 invalid
+  ; Top-down ordinary directory checks avoid traversing an inherited link
+  ; or querying a path on a network share in the first place.
+  StrCpy $WalkExisting "1"
+  StrCpy $WalkPath $CandidateLocation
+  Call ValidateWalk
+  StrCpy $WalkExisting ""
+  StrCmp $PathError "" 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\RadarDesk.exe")i .r0'
+  StrCmp $0 -1 invalid
+  IntOp $0 $0 & 0x410
+  StrCmp $0 0 0 invalid
+  System::Call 'kernel32::GetBinaryTypeW(w "$CandidateLocation\RadarDesk.exe",*i .r1)i .r0'
+  StrCmp $0 0 invalid
+  StrCmp $1 6 0 invalid ; SCS_64BIT_BINARY
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\Uninstall.exe")i .r0'
+  StrCmp $0 -1 invalid
+  IntOp $0 $0 & 0x410
+  StrCmp $0 0 0 invalid
+  System::Call 'kernel32::GetBinaryTypeW(w "$CandidateLocation\Uninstall.exe",*i .r1)i .r0'
+  StrCmp $0 0 invalid
+  ; NSIS's own uninstaller is a PE32 executable.
+  StrCmp $1 0 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\SHA256SUMS.txt")i .r0'
+  StrCmp $0 -1 invalid
+  IntOp $0 $0 & 0x410
+  StrCmp $0 0 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\installed.marker")i .r0'
+  StrCmp $0 -1 invalid
+  IntOp $0 $0 & 0x410
+  StrCmp $0 0 0 invalid
+  ClearErrors
+  FileOpen $0 "$CandidateLocation\installed.marker" r
+  IfErrors invalid
+  FileRead $0 $1
+  IfErrors marker_invalid
+  StrCmp $1 "RadarDesk windows-x64 installed$\n" 0 marker_invalid
+  ClearErrors
+  FileReadByte $0 $2
+  IfErrors marker_eof
+  marker_invalid:
+    FileClose $0
+    Goto invalid
+  marker_eof:
+    FileClose $0
+  ; The normal existing rules must accept this base and the new leaf.
+  ; A missing leaf is necessary; inaccessible or occupied is not missing.
+  StrCpy $BaseDir $CandidateBase
+  Call ValidateSelection
+  StrCmp $PathError "" 0 invalid
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateBase\RadarDesk\${PRODUCT_VERSION}")i .r0 ?e'
+  Pop $1
+  StrCmp $0 -1 0 invalid
+  StrCmp $1 2 good
+  StrCmp $1 3 0 invalid
+  good:
+    StrCpy $CandidateValid "1"
+    ; Old link presence/absence is not a preference (the user may have
+    ; moved or removed it). Only explicitly recorded typed values count.
+    !insertmacro ReadPriorDword $0 "OptionsPreferenceSchema"
+    StrCmp $0 1 0 invalid
+    !insertmacro ReadPriorDword $0 "DesktopShortcutPreference"
+    StrCmp $0 0 use_preference
+    StrCmp $0 1 0 invalid
+  use_preference:
+    StrCpy $CandidateDesktop $0
+  invalid:
+    StrCpy $WalkExisting ""
+FunctionEnd
+
+Function ReadInstalledDefaults
+  ; Silent deployment and a caller's explicit /D are unchanged.
+  IfSilent done
+  StrCmp $ExplicitBase "1" done
+  StrCpy $FreshBase $BaseDir
+  StrCpy $InheritedBase ""
+  StrCpy $InheritedVersion ""
+  StrCpy $InheritedNumeric ""
+  StrCpy $InheritedDesktop ""
+  StrCpy $CandidateIndex 0
+  StrCpy $CandidateCount 0
+  ; Limit total enumeration and the number of version candidates. If the
+  ; bound is exceeded or registry enumeration fails, use fresh defaults.
+  enumerate:
+    ClearErrors
+    EnumRegKey $CandidateKey HKCU "${RD_UNINSTALL_ROOT}" $CandidateIndex
+    IfErrors forget
+    StrCmp $CandidateKey "" finished
+    IntCmp $CandidateIndex 1024 forget +1 forget
+    IntOp $CandidateIndex $CandidateIndex + 1
+    Call ParsePriorVersion
+    StrCmp $CandidateNumeric "" enumerate
+    ${VersionCompare} "${PRODUCT_VERSION_NUM}" "$CandidateNumeric" $0
+    StrCmp $0 1 0 enumerate
+    IntOp $CandidateCount $CandidateCount + 1
+    IntCmp $CandidateCount 64 +1 +1 forget
+    StrCmp $InheritedNumeric "" check_prior
+    ${VersionCompare} "$CandidateNumeric" "$InheritedNumeric" $0
+    StrCmp $0 1 0 enumerate
+  check_prior:
+    Call ValidatePriorRegistration
+    StrCmp $CandidateValid "1" 0 enumerate
+    StrCpy $InheritedBase $CandidateBase
+    StrCpy $InheritedVersion $CandidateVersion
+    StrCpy $InheritedNumeric $CandidateNumeric
+    StrCpy $InheritedDesktop $CandidateDesktop
+    Goto enumerate
+  forget:
+    StrCpy $InheritedBase ""
+    StrCpy $InheritedVersion ""
+    StrCpy $InheritedNumeric ""
+    StrCpy $InheritedDesktop ""
+  finished:
+    StrCpy $BaseDir $FreshBase
+    StrCmp $InheritedBase "" done
+    StrCpy $BaseDir $InheritedBase
+    StrCmp $ExplicitDesktop "1" done
+    StrCmp $InheritedDesktop "" done
+    StrCpy $WantDesktop $InheritedDesktop
+  done:
+    ; Discovery never leaves an installation error or a required-existing
+    ; flag set; the independent final selection check remains authoritative.
+    ClearErrors
+    StrCpy $WalkExisting ""
+    StrCpy $PathError ""
+    StrCpy $WalkFailure ""
+FunctionEnd
+
 ; NSIS 3.10 validates /D= before .onInit, discards it from $CMDLINE,
 ; and silently substitutes InstallDir for an invalid destination. This
 ; installer must instead reject the actual path supplied. Read the original
@@ -378,6 +680,8 @@ FunctionEnd
 Function ReadRequestedBase
   StrCpy $BaseDir "$LOCALAPPDATA\Programs"
   StrCpy $WantDesktop ${BST_CHECKED}
+  StrCpy $ExplicitBase "0"
+  StrCpy $ExplicitDesktop "0"
   System::Call 'kernel32::GetCommandLineW()p .r1'
   StrCmp $1 0 invalid
   System::Call 'kernel32::lstrlenW(p r1)i .r2'
@@ -401,6 +705,7 @@ Function ReadRequestedBase
     StrCmp $4 "" disable_desktop
     StrCmp $4 " " disable_desktop next
   disable_desktop:
+    StrCpy $ExplicitDesktop "1"
     StrCpy $WantDesktop ${BST_UNCHECKED}
     Goto next
   quoted:
@@ -409,6 +714,7 @@ Function ReadRequestedBase
     IntOp $2 $2 + 1
     Goto scan
   selected:
+    StrCpy $ExplicitBase "1"
     IntOp $2 $2 + 4
     StrCpy $BaseDir $0 "" $2
     ; A CLI request must be checked as supplied, not fixed via an
@@ -452,6 +758,7 @@ Function .onInit
   System::Call 'advapi32::RegCloseKey(p r1)'
   Goto already_installed
   registration_free:
+  Call ReadInstalledDefaults
   Call CheckRadarDeskStopped
   Return
   already_installed:
@@ -544,6 +851,18 @@ Section "RadarDesk" SEC_MAIN
   IfErrors payload_failed
   WriteRegDWORD HKCU "${RD_KEY}" "EstimatedSize" ${ESTIMATED_KIB}
   IfErrors payload_failed
+  ; A successful visible wizard (or an explicit command-line desktop
+  ; opt-out) records the choice for a later visible wizard. A silent
+  ; deployment's implicit default is not a user preference.
+  IfSilent preference_silent write_preference
+  preference_silent:
+    StrCmp $ExplicitDesktop "1" write_preference preference_done
+  write_preference:
+    WriteRegDWORD HKCU "${RD_KEY}" "OptionsPreferenceSchema" 1
+    IfErrors payload_failed
+    WriteRegDWORD HKCU "${RD_KEY}" "DesktopShortcutPreference" $WantDesktop
+    IfErrors payload_failed
+  preference_done:
   IfFileExists "$INSTDIR\installed.marker" payload_failed
   FileOpen $0 "$INSTDIR\installed.marker" w
   IfErrors payload_failed
