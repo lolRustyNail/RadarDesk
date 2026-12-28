@@ -2179,10 +2179,10 @@ void MainWindow::updateInspector() {
         return;
     }
     const auto &e = *it;
-    int near = 0;
+    int nearbyEventCount = 0;
     for (const auto &a : all)
         if (a.seq != e.seq && qAbs(a.monoNs - e.monoNs) <= 100000000LL)
-            ++near;
+            ++nearbyEventCount;
     const auto kind = e.serial   ? QStringLiteral("UART")
                       : e.can.fd ? QStringLiteral("CAN FD")
                                  : QStringLiteral("Classic CAN");
@@ -2273,7 +2273,7 @@ void MainWindow::updateInspector() {
                  true);
     if (!e.note.isEmpty())
         out += field(QStringLiteral("事件备注"), e.note);
-    out += field(QStringLiteral("±100ms 邻近事件数"), QString::number(near));
+    out += field(QStringLiteral("±100ms 邻近事件数"), QString::number(nearbyEventCount));
     out += note(QStringLiteral("时间邻近不是因果，也不是硬件同步。设备时标待正式 SDK 适配验证。"));
     set(out);
 }
