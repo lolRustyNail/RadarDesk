@@ -35,6 +35,8 @@ Var DesktopBox
 Var WantDesktop
 Var WalkPath
 Var PathError
+Var WalkFailure
+Var WalkProgramData
 Var ShortcutFolder
 Var ShortcutPath
 Var ShortcutRegisteredPath
@@ -177,7 +179,7 @@ Function ReadDirectoryOptions
   ${NSD_GetState} $DesktopBox $WantDesktop
   Call ValidateSelection
   StrCmp $PathError "" done
-  MessageBox MB_OK|MB_ICONEXCLAMATION "$PathError"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$PathError$\r$\n$WalkFailure"
   Abort ; stay on the options page so the user can fix it
   done:
 FunctionEnd
@@ -188,18 +190,21 @@ FunctionEnd
 !macro DefineWalk PREFIX
 Function ${PREFIX}ValidateWalk
   StrCpy $PathError "$(OptionsInvalid)"
+  StrCpy $WalkFailure "not an absolute non-root path [$WalkPath]"
   StrLen $0 $WalkPath
   IntCmp $0 3 bad bad +1
   StrCpy $1 $WalkPath 2 1
   StrCmp $1 ":\" 0 bad
   StrCpy $1 $WalkPath 3
-  System::Call 'kernel32::GetDriveTypeW(w r1) i .r2'
-  StrCmp $2 3 0 bad ; DRIVE_FIXED
+  System::Call 'kernel32::GetDriveTypeW(w r1)i .r2'
+  StrCpy $WalkFailure "drive [$1] is not fixed: type $2"
+  StrCmp $2 3 0 bad
   StrCpy $1 $WalkPath "" 3
   StrCpy $2 0
   check_chars:
     StrCpy $3 $1 1 $2
     StrCmp $3 "" chars_done
+    StrCpy $WalkFailure "invalid path character at index $2 in [$WalkPath]"
     StrCmp $3 "/" bad
     StrCmp $3 ":" bad
     StrCmp $3 "*" bad
@@ -209,59 +214,85 @@ Function ${PREFIX}ValidateWalk
     StrCmp $3 ">" bad
     StrCmp $3 "|" bad
     System::Call 'kernel32::GetStringTypeW(i 1,w r3,i 1,*i 0 .r4)i .r5'
+    StrCpy $WalkFailure "GetStringTypeW failed or control character at index $2 in [$WalkPath]"
     StrCmp $5 0 bad
-    IntOp $4 $4 & 0x20 ; C1_CNTRL
+    IntOp $4 $4 & 0x20
     StrCmp $4 0 0 bad
     IntOp $2 $2 + 1
     Goto check_chars
   chars_done:
-  System::Call 'kernel32::GetFullPathNameW(w "$WalkPath",i ${NSIS_MAX_STRLEN},w .r2,p 0)i .r3'
+  System::Call 'kernel32::GetFullPathNameW(w "$WalkPath",i ${NSIS_MAX_STRLEN},w .r2,p 0)i .r3 ?e'
+  Pop $4
+  StrCpy $WalkFailure "GetFullPathNameW result $3 error $4: [$WalkPath] -> [$2]"
   StrCmp $3 0 bad
+  IntCmp $3 ${NSIS_MAX_STRLEN} bad +1 bad
   StrCmp $2 $WalkPath 0 bad
+  ; Resolve the protected ProgramData path once per process, never re-read
+  ; shell context between separate shortcut cleanup checks.
+  StrCmp $WalkProgramData "" 0 walk_start
   System::Call 'shell32::SHGetFolderPathW(p 0,i 0x23,p 0,i 0,w .r8)i .r3'
-  StrCmp $3 0 0 bad ; common application data
+  StrCpy $WalkFailure "common application data lookup failed: HR $3, [$8]"
+  StrCmp $3 0 0 bad
+  StrCmp $8 "" bad
+  StrCpy $WalkProgramData $8
+  walk_start:
   StrCpy $1 $WalkPath
   loop:
     StrLen $0 $1
+    StrCpy $WalkFailure "unexpected ancestor length [$1]"
     IntCmp $0 3 good bad +1
+    StrCpy $WalkFailure "protected system directory [$1]"
     StrCmp $1 $WINDIR bad
     StrCmp $1 $PROGRAMFILES32 bad
     StrCmp $1 $PROGRAMFILES64 bad
-    StrCmp $1 $8 bad
+    StrCmp $1 $WalkProgramData bad
     ${GetFileName} "$1" $3
+    StrCpy $WalkFailure "invalid ancestor component [$1] basename [$3]"
     StrCmp $3 "" bad
     StrCpy $4 $3 1 -1
     StrCmp $4 " " bad
     StrCmp $4 "." bad
     StrCmp $3 "System Volume Information" bad
     StrCmp $3 "$$Recycle.Bin" bad
-    ; Reject DOS device names (including variants with an extension) and
-    ; trailing dot/space components before Windows can normalize them.
-    System::Call 'ntdll::RtlIsDosDeviceName_U(w r3) i .r4'
+    System::Call 'ntdll::RtlIsDosDeviceName_U(w r3)i .r4'
+    StrCpy $WalkFailure "DOS device alias [$1] result $4"
     StrCmp $4 0 0 bad
-    ClearErrors
-    System::Call 'kernel32::GetFileAttributesW(w r1)i .r4 ?e'
+    ; FindFirstFileW returns attributes and the actual long filename in one
+    ; lookup. Compare this component to its on-disk name rather than asking
+    ; GetLongPathNameW to traverse the entire ancestor chain each time.
+    System::Alloc 592
+    Pop $7
+    StrCpy $WalkFailure "could not allocate WIN32_FIND_DATAW for [$1]"
+    StrCmp $7 0 bad
+    System::Call 'kernel32::FindFirstFileW(w r1,p r7)p .r4 ?e'
     Pop $5
     StrCmp $4 -1 absent
-    IntOp $5 $4 & 0x410
+    StrCmp $4 4294967295 absent
+    System::Call '*$7(i .r5,i,i,i,i,i,i,i,i,i,i,&w260 .r6,&w14)'
+    System::Call 'kernel32::FindClose(p r4)i .r4'
+    System::Free $7
+    StrCpy $WalkFailure "ancestor not an ordinary directory [$1], attributes $5"
+    IntOp $5 $5 & 0x410
     IntCmp $5 0x10 0 bad bad
-    System::Call 'kernel32::GetLongPathNameW(w r1,w .r5,i ${NSIS_MAX_STRLEN})i .r6'
-    StrCmp $6 0 bad
-    StrCmp $5 $1 0 bad
+    StrCpy $WalkFailure "ancestor alias [$1] on-disk name [$6], requested [$3]"
+    StrCmp $6 $3 0 bad
     Goto ascend
   absent:
+    System::Free $7
+    StrCpy $WalkFailure "FindFirstFileW failed for [$1]: Win32 $5"
     StrCmp $5 2 ascend
     StrCmp $5 3 0 bad
   ascend:
     ${GetParent} "$1" $4
-    ; FileFunc returns "C:" for the parent of C:\folder.
     StrLen $5 $4
     StrCmp $5 2 good
+    StrCpy $WalkFailure "failed to ascend [$1] to [$4]"
     StrCmp $4 $1 bad
     StrCpy $1 $4
     Goto loop
   good:
     StrCpy $PathError ""
+    StrCpy $WalkFailure ""
   bad:
 FunctionEnd
 !macroend
@@ -508,7 +539,7 @@ Section "RadarDesk" SEC_MAIN
   Goto completed
   invalid_path:
     IfSilent +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(OptionsInvalid)"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(OptionsInvalid)$\r$\n$WalkFailure"
     SetErrorLevel 3
     Abort
   existing_target:
@@ -587,7 +618,7 @@ Function un.RemoveOwnedShortcut
     IntOp $ShortcutRetries $ShortcutRetries + 1
     StrCpy $WalkPath $ShortcutFolder
     Call un.ValidateWalk
-    StrCpy $ShortcutReason "shortcut parent could not be verified"
+    StrCpy $ShortcutReason "shortcut parent could not be verified: $WalkFailure"
     StrCmp $PathError "" 0 wait_retry
     System::Call 'kernel32::GetFileAttributesW(w "$ShortcutPath") i .r0 ?e'
     Pop $1
@@ -646,8 +677,9 @@ Function un.RemoveOwnedShortcut
 FunctionEnd
 
 !macro DeleteOwnedShortcut FOLDER PATH FIELD
-  StrCpy $ShortcutFolder "${FOLDER}"
   StrCpy $ShortcutPath "${PATH}"
+  ; Derive the parent from the exact full path checked against registration.
+  ${GetParent} "$ShortcutPath" $ShortcutFolder
   ReadRegStr $ShortcutRegisteredPath HKCU "${RD_KEY}" "${FIELD}Path"
   ReadRegStr $ShortcutHash HKCU "${RD_KEY}" "${FIELD}Hash"
   Call un.RemoveOwnedShortcut

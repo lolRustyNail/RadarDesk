@@ -239,6 +239,15 @@ function Show-ShortcutState([string]$Label, $Entry) {
         $hash=if ($exists) {[RDInstallerHashProbe]::Get($p)} else {'missing'}
         $sha=if ($exists) {(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash} else {'missing'}
         Write-Host "Shortcut $Label $($item.Field): exists=$exists registeredPathMatches=$($expectedPath -ieq $p) expectedHash=$expectedHash measuredHash=$hash sha256=$sha"
+        $dir=[IO.Path]::GetDirectoryName($p)
+        while (![string]::IsNullOrEmpty($dir)) {
+            try {
+                $ancestor=Get-Item -LiteralPath $dir -Force
+                Write-Host "  Ancestor [$dir]: name=[$($ancestor.Name)] attrs=$($ancestor.Attributes)"
+                if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { break }
+            } catch { Write-Host "  Ancestor lookup [$dir] failed: $($_.Exception.Message)" }
+            $dir=[IO.Path]::GetDirectoryName($dir)
+        }
     }
 }
 $shortcutEvidence=Get-ItemProperty -LiteralPath $reg
