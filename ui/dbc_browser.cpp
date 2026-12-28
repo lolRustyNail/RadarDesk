@@ -196,16 +196,39 @@ void tableSetup(QTableView *t) {
 // scrollbar carry the excess width instead of losing part of the heading.
 void reserveDictionaryHeading(QTableView *table, int nameColumn) {
     auto *header = table->horizontalHeader();
-    QStyleOptionHeader option;
-    option.initFrom(header);
-    option.section = nameColumn;
-    option.orientation = Qt::Horizontal;
-    option.text = table->model()->headerData(nameColumn, Qt::Horizontal).toString();
-    option.sortIndicator = QStyleOptionHeader::SortDown;
-    const int width = header->style()->sizeFromContents(QStyle::CT_HeaderSection, &option, {}, header).width();
+    const auto styledWidth = [=](int column) {
+        QStyleOptionHeader option;
+        option.initFrom(header);
+        option.section = column;
+        option.orientation = Qt::Horizontal;
+        option.text = table->model()->headerData(column, Qt::Horizontal).toString();
+        option.sortIndicator = QStyleOptionHeader::SortDown;
+        return header->style()->sizeFromContents(QStyle::CT_HeaderSection, &option, {}, header).width();
+    };
+    const int width = styledWidth(nameColumn);
     if (width > 0 && width != header->minimumSectionSize())
         header->setMinimumSectionSize(width);
+
+    // The other sections stay interactive. Fit only the current sorted
+    // heading when its sort column/required styled width changes, including
+    // the default 起始/位宽 column. Do not globally widen unsorted sections
+    // or fight a later manual header resize by the user.
+    const int sorted = header->sortIndicatorSection();
+    if (!header->isSortIndicatorShown() || sorted < 0 || sorted >= header->count() ||
+        sorted == nameColumn || header->isSectionHidden(sorted) ||
+        header->sectionResizeMode(sorted) != QHeaderView::Interactive) {
+        header->setProperty("rdFittedSortColumn", -1);
+        return;
+    }
+    const int required = styledWidth(sorted);
+    const bool changed = header->property("rdFittedSortColumn").toInt() != sorted ||
+                         header->property("rdFittedSortWidth").toInt() != required;
+    header->setProperty("rdFittedSortColumn", sorted);
+    header->setProperty("rdFittedSortWidth", required);
+    if (changed && required > header->sectionSize(sorted))
+        header->resizeSection(sorted, required);
 }
+
 class StateDelegate final : public QStyledItemDelegate {
   public:
     using QStyledItemDelegate::QStyledItemDelegate;
@@ -435,6 +458,10 @@ DbcBrowser::DbcBrowser(QWidget *parent) : QWidget(parent) {
     split->setStretchFactor(0, 5);
     split->setStretchFactor(1, 6);
     split->setSizes({350, 470});
+    connect(mh, &QHeaderView::sortIndicatorChanged, this,
+            [this] { reserveDictionaryHeading(messages_, 1); });
+    connect(sh, &QHeaderView::sortIndicatorChanged, this,
+            [this] { reserveDictionaryHeading(signals_, 0); });
     setFullFields(false);
     connect(channel_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshMessages(); });
     connect(messageSearch_, &QLineEdit::textChanged, this, [this] { refreshMessages(); });
@@ -456,6 +483,8 @@ void DbcBrowser::setFullFields(bool full) {
     for (int c : {2, 3, 6, 7})
         signals_->setColumnHidden(c, !full);
     columns_->setText(full ? QStringLiteral("全部字段") : QStringLiteral("紧凑字段"));
+    reserveDictionaryHeading(messages_, 1);
+    reserveDictionaryHeading(signals_, 0);
 }
 void DbcBrowser::refreshTheme() {
     watch_->setIcon(theme::icon("watch", theme::tokens().foregroundOnAccent));
