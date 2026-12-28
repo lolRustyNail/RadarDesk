@@ -333,9 +333,23 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
                         // At fractional scaling the outer physical pixel may
                         // blend with the adjoining surface. Its colour must
                         // still match the frame above/below the selected row.
-                        const int err = qMax(qAbs(blank.red() - expected.red()),
-                                        qMax(qAbs(blank.green() - expected.green()), qAbs(blank.blue() - expected.blue())));
-                        bool continuous = err <= 24;
+                        // e.g. 294 logical px at 125% ends at 367.5
+                        // physical px: Qt blends half the very last pixel
+                        // with the tree surface. Predict that coverage;
+                        // do not relax the per-row equality check below.
+                        const qreal coverage = qBound(qreal(0), tree->width() * dpr - edge, qreal(1));
+                        const auto blend = [coverage](int ink, int paper) {
+                            return qRound(ink * coverage + paper * (1 - coverage));
+                        };
+                        const QColor antialiased(blend(expected.red(), t.surface.red()),
+                                                 blend(expected.green(), t.surface.green()),
+                                                 blend(expected.blue(), t.surface.blue()));
+                        const auto difference = [&blank](const QColor &target) {
+                            return qMax(qAbs(blank.red() - target.red()), qMax(qAbs(blank.green() - target.green()),
+                                                                                qAbs(blank.blue() - target.blue())));
+                        };
+                        const int err = qMin(difference(expected), difference(antialiased));
+                        bool continuous = err <= 3;
                         for (int y = top; y <= bottom; ++y)
                             continuous &= image.pixelColor(edge, y) == blank;
                         both &= continuous;
