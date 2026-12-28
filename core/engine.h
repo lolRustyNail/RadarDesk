@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <memory>
+#include <optional>
 #include <chrono>
 #include <functional>
 
@@ -188,6 +189,14 @@ class EventHub : public QObject {
     ReplayArchivePtr replayArchive() const;
     // Verified native JSONL schema (1/2), external ASC (0), or no archive (-1).
     int replayArchiveSchema() const;
+    // Presence is separate from the legacy numeric counters. Missing footer
+    // declarations remain unknown, even when the compatibility counter is 0.
+    struct ReplayDeclaredLosses {
+        bool archiveAvailable = false;
+        bool recoveredPrefix = false;
+        std::optional<quint64> ingress, display, record, externalCan;
+    };
+    ReplayDeclaredLosses replayDeclaredLosses() const;
     // Full original file bytes; cached only after validation. Not publisher authentication.
     static QString replayFilePath(const ReplayArchivePtr &archive);
     static QByteArray replayFileSha256(const ReplayArchivePtr &archive);

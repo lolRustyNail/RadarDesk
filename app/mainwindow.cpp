@@ -2,6 +2,7 @@
 #include "core/asc_import.h"
 #include "app/mainwindow.h"
 #include "ui/replay_observation.h"
+#include "ui/replay_health_labels.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
 #endif
@@ -895,6 +896,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     });
     connect(hub_, &EventHub::stateChanged, this, &MainWindow::refreshReplayDbcProvenance);
     connect(hub_, &EventHub::stateChanged, this, &MainWindow::refreshState);
+    connect(hub_, &EventHub::stateChanged, this, &MainWindow::refreshHealth);
     connect(hub_, &EventHub::notice, this, [this](const QString &s) {
         statusBar()->showMessage(s, 5500);
         appendDiagnostic(s);
@@ -2627,11 +2629,36 @@ void MainWindow::refreshState() {
     uartArmed = serialPanel_ && serialPanel_->anyTxArmed();
 #endif
     const auto hs = hub_->health();
-    const auto drops = QStringLiteral("丢弃  入口 %1 / 显示 %2 / 记录 %3")
-                           .arg(hs.ingressDropped).arg(hs.displayDropped).arg(hs.recordDropped);
-    QString health = QStringLiteral("事件 %1").arg(hs.accepted);
-    if (hs.ingressDropped || hs.displayDropped || hs.recordDropped)
-        health += QStringLiteral("   ·   ") + drops;
+    QString drops;
+    QString health;
+    if (hub_->replayMode()) {
+        const auto declared = hub_->replayDeclaredLosses();
+        drops = replay_health::detail(hub_, declared) +
+                (declared.archiveAvailable
+                     ? QStringLiteral("\n当前回放历史裁剪（含定位重建）%1；当前待显示队列 %2。")
+                           .arg(hs.historyEvicted)
+                           .arg(hs.displayDepth)
+                     : QStringLiteral("\n当前回放源失效，不能确认前缀覆盖。"));
+        health = declared.archiveAvailable ? QStringLiteral("回放前缀 %1/%2")
+                                                 .arg(hub_->replayCursorIndex())
+                                                 .arg(hub_->replayArchiveEventCount())
+                                           : QStringLiteral("回放源失效");
+        if (declared.archiveAvailable && !hub_->replayCursorIndexConfirmed())
+            health += QStringLiteral(" · 位置未确认");
+        if (replay_health::missing(declared) ||
+            (hub_->replayCanMode().startsWith("physical-") && !declared.externalCan))
+            health += QStringLiteral(" · 源端丢弃有未知项");
+        else if (replay_health::nonzero(declared))
+            health += QStringLiteral(" · 原档有声明丢弃");
+    } else {
+        drops = QStringLiteral("本机软件丢弃  入口 %1 / 显示 %2 / 记录 %3（非物理总线丢帧）")
+                    .arg(hs.ingressDropped)
+                    .arg(hs.displayDropped)
+                    .arg(hs.recordDropped);
+        health = QStringLiteral("事件 %1").arg(hs.accepted);
+        if (hs.ingressDropped || hs.displayDropped || hs.recordDropped)
+            health += QStringLiteral("   ·   ") + drops;
+    }
     // The offline / replay badge already carries the lock state. Keep
     // independent CAN and UART permissions explicit whenever either is live.
     if (!deviceFirst_ || active || realGate || hub_->txArmed() || uartArmed) {
@@ -2642,6 +2669,7 @@ void MainWindow::refreshState() {
     }
     healthLabel_->setText(health);
     if (healthLabel_->toolTip() != drops) healthLabel_->setToolTip(drops);
+    timeLabel_->setToolTip(QStringLiteral("当前本机墙钟；不是原始记录或设备时标。"));
     const auto clock = QDateTime::currentDateTime().toString("HH:mm:ss");
     timeLabel_->setText(selectedUnavailable_ ? QStringLiteral("书签 #%1 未定位  |  %2").arg(selected_).arg(clock)
                         : selected_ ? QStringLiteral("选中 #%1  |  %2").arg(selected_).arg(clock) : clock);
@@ -4167,20 +4195,26 @@ void MainWindow::buildHealthDock() {
     auto *l = new QVBoxLayout(panel);
     l->setContentsMargins(5, 5, 5, 5);
     l->setSpacing(5);
-    auto *row = new QHBoxLayout;
-    row->addWidget(new QLabel(QStringLiteral("Mock 目标帧/s"), panel));
-    rateControl_ = new QSpinBox(panel);
+    auto *mockRow = new QWidget(panel);
+    mockRow->setObjectName("mockHealthRateRow");
+    auto *row = new QHBoxLayout(mockRow);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->addWidget(new QLabel(QStringLiteral("Mock 目标帧/s"), mockRow));
+    rateControl_ = new QSpinBox(mockRow);
     rateControl_->setObjectName("mockRateControl");
     rateControl_->setRange(1, 10000);
     rateControl_->setValue(qBound(1, hub_->mockRate(), 10000));
     rateControl_->setToolTip(QStringLiteral("仅后台模拟产生速率，不是实车总线带宽；超容量时明确计数。"));
     row->addWidget(rateControl_, 1);
-    auto *apply = new QPushButton(QStringLiteral("应用"), panel);
+    auto *apply = new QPushButton(QStringLiteral("应用"), mockRow);
     apply->setObjectName("applyMockRate");
     row->addWidget(apply);
-    l->addLayout(row);
+    l->addWidget(mockRow);
+    mockRow->setVisible(hub_->mockAllowed());
+    rateControl_->setEnabled(hub_->mockAllowed());
+    apply->setEnabled(hub_->mockAllowed());
     connect(apply, &QPushButton::clicked, this, [this] {
-        if (hub_->replayMode() || hub_->externalCanActive())
+        if (!hub_->mockAllowed() || hub_->replayMode() || hub_->externalCanActive())
             return;
         hub_->setMockRate(rateControl_->value());
         appendDiagnostic(QStringLiteral("Mock 目标速率已设置为 %1 帧/s").arg(rateControl_->value()));
@@ -4221,7 +4255,13 @@ void MainWindow::refreshHealth() {
     }
     const auto stats = hub_->health();
     const qint64 now = healthClock_.isValid() ? healthClock_.elapsed() : 0;
-    if (now > lastHealthMs_ + 200) {
+    if (hub_->replayMode()) {
+        // A large seek/prefix is not a live input rate. Reset the UI-only
+        // rate baseline, without changing any EventHub counters.
+        measuredRate_ = 0;
+        lastHealthMs_ = now;
+        lastHealthAccepted_ = 0;
+    } else if (now > lastHealthMs_ + 200) {
         if (stats.accepted >= lastHealthAccepted_)
             measuredRate_ =
                 double(stats.accepted - lastHealthAccepted_) * 1000.0 / double(now - lastHealthMs_);
@@ -4230,9 +4270,12 @@ void MainWindow::refreshHealth() {
         lastHealthMs_ = now;
         lastHealthAccepted_ = stats.accepted;
     }
-    rateControl_->setEnabled(!hub_->replayMode() && !hub_->externalCanActive());
+    const bool mockControls = hub_->mockAllowed() && !hub_->replayMode() && !hub_->externalCanActive();
+    rateControl_->setEnabled(mockControls);
+    if (auto *mockRow = findChild<QWidget *>("mockHealthRateRow"))
+        mockRow->setVisible(mockControls);
     if (auto *apply = findChild<QPushButton *>("applyMockRate"))
-        apply->setEnabled(!hub_->replayMode() && !hub_->externalCanActive());
+        apply->setEnabled(mockControls);
     auto size = [](qint64 b) { return QString::number(double(b) / 1048576, 'f', 2) + " MiB"; };
     const auto &p = theme::tokens();
     auto row = [&p](const QString &k, const QString &v, const QString &color = QString()) {
@@ -4242,13 +4285,68 @@ void MainWindow::refreshHealth() {
             .arg(p.secondary.name(), p.line.name(), html(k), color.isEmpty() ? p.text.name() : color,
                  html(v));
     };
+    if (hub_->replayMode()) {
+        const auto declared = hub_->replayDeclaredLosses();
+        QString out =
+            QStringLiteral(
+                "<body style='color:%1'><h3 style='margin:3px 0 7px;color:%1'>回放健康 · 只读</h3>"
+                "<p style='background:%2;color:%3;padding:6px'>%4<br/>入口 / 显示 / 记录：%5</p>"
+                "<table width='100%' cellspacing='0'>")
+                .arg(p.text.name(), p.infoFill.name(), p.infoText.name(),
+                     html(replay_health::origin(hub_, declared)), html(replay_health::compact(declared)));
+        out += row(QStringLiteral("档案事件总量"), declared.archiveAvailable
+                                                       ? QString::number(hub_->replayArchiveEventCount())
+                                                       : QStringLiteral("未知"));
+        out +=
+            row(QStringLiteral("当前回放分发前缀（条）"),
+                declared.archiveAvailable
+                    ? QString::number(hub_->replayCursorIndex()) +
+                          (hub_->replayCursorIndexConfirmed() ? QString() : QStringLiteral(" · 位置未确认"))
+                    : QStringLiteral("不可核验"));
+        const auto value = [&](const std::optional<quint64> &n) { return replay_health::number(n); };
+        const auto color = [&](const std::optional<quint64> &n) {
+            return n && *n ? p.warningText.name() : QString();
+        };
+        out += row(QStringLiteral("声明入口丢弃"), value(declared.ingress), color(declared.ingress));
+        out += row(QStringLiteral("声明显示丢弃"), value(declared.display), color(declared.display));
+        out += row(QStringLiteral("声明记录丢弃"), value(declared.record), color(declared.record));
+        if (hub_->replayCanMode().startsWith("physical-"))
+            out += row(QStringLiteral("声明 ZLG 软件丢弃（入口子集）"), value(declared.externalCan),
+                       color(declared.externalCan));
+        out +=
+            QStringLiteral("</table><h4>当前回放缓存（非源端采集）</h4><table width='100%' cellspacing='0'>");
+        out += row(QStringLiteral("当前历史缓存"), size(stats.historyBytes));
+        out += row(QStringLiteral("累计历史裁剪（含定位重建）"), declared.archiveAvailable
+                                                                     ? QString::number(stats.historyEvicted)
+                                                                     : QStringLiteral("源失效，非完整观测"));
+        out += row(QStringLiteral("当前待显示队列"), QString::number(stats.displayDepth));
+        out += row(QStringLiteral("当前记录器"), QStringLiteral("未录制 · 原档只读"));
+        out += row(QStringLiteral("当前 TX 队列 / 权限"), QStringLiteral("%1 / 禁止发送").arg(stats.txDepth));
+        out += QStringLiteral(
+                   "</table><p "
+                   "style='background:%1;color:%2;padding:6px'>未知不是零；原档声明与当前回放缓存不同，"
+                   "都不代表物理总线负载、设备丢帧或源记录完整性。定位重建可增加历史裁剪计数，不意味着新接收"
+                   "丢包。"
+                   "</p></body>")
+                   .arg(p.warningFill.name(), p.warningText.name());
+        if (lastHealthHtml_ != out &&
+            (deviceFirst_ ? workspaceKindVisible(ViewKind::Health) : healthDock_->isVisible())) {
+            lastHealthHtml_ = out;
+            healthView_->setHtml(out);
+        }
+        return;
+    }
     QString out =
         QStringLiteral("<body style='color:%1'><h3 style='margin:3px 0 7px;color:%1'>后台采集与记录</h3><p "
                        "style='background:%2;color:%3;padding:6px'>%4 · 主机近期开收 %5 事件/s</p><table "
                        "width='100%' cellspacing='0'>")
             .arg(p.text.name(), p.infoFill.name(), p.infoText.name(),
-                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 主动台架") : QStringLiteral("ZLG 只听"))
-                                           : QStringLiteral("Mock 目标 %1 帧/s").arg(hub_->mockRate()))
+                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 主动台架")
+                                                                        : QStringLiteral("ZLG 只听"))
+                 : hub_->isMockRunning()
+                     ? QStringLiteral("Mock 目标 %1 帧/s").arg(hub_->mockRate())
+                     : (hub_->mockAllowed() ? QStringLiteral("合成工作台 · 未运行 Mock")
+                                            : QStringLiteral("本机软件观测 · 当前无实时 CAN")))
             .arg(measuredRate_, 0, 'f', 0);
     out += row(QStringLiteral("接受事件"), QString::number(stats.accepted));
     out += row(QStringLiteral("入口队列"),
@@ -4269,8 +4367,8 @@ void MainWindow::refreshHealth() {
                stats.recordDropped ? p.dangerText.name() : p.successText.name());
     out += row(QStringLiteral("TX 排队 / 拒绝"),
                QStringLiteral("%1 / %2").arg(stats.txDepth).arg(stats.txRejected));
-    out += QStringLiteral("</table><p style='background:%1;color:%2;padding:6px'>仅本机 Mock "
-                          "性能，不是物理总线利用率或设备保证。入口/"
+    out += QStringLiteral("</table><p style='background:%1;color:%2;padding:6px'>仅本机软件观测，"
+                          "不是物理总线利用率或设备保证。入口/"
                           "录制丢失与滚动淘汰不同；留意队列与错误提示。</p></body>")
                .arg(p.warningFill.name(), p.warningText.name());
     if (lastHealthHtml_ != out && (deviceFirst_ ? workspaceKindVisible(ViewKind::Health) : healthDock_->isVisible())) {
