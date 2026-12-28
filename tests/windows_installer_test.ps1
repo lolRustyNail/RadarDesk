@@ -73,6 +73,113 @@ function Start-Probe([string]$Exe,[string]$Arguments,[string]$Label,[bool]$Redir
     }
     return [Diagnostics.Process]::Start($info)
 }
+
+# WScript.Shell exposes legacy ANSI shortcut accessors on some Windows builds.
+# Read the actual .lnk via the explicit Unicode IShellLinkW interface and
+# IPersistFile.Load. Also launch the file through the native Windows shell to
+# prove that Explorer's actual launch path works, not only that bytes exist.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+public static class RDWideShortcut {
+    [ComImport,Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink { }
+    [ComImport,Guid("000214F9-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        [PreserveSig] int GetPath([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int capacity,IntPtr findData,uint flags);
+        [PreserveSig] int GetIDList(out IntPtr list);
+        [PreserveSig] int SetIDList(IntPtr list);
+        [PreserveSig] int GetDescription([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int capacity);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        [PreserveSig] int GetWorkingDirectory([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int capacity);
+    }
+    public sealed class Evidence {
+        public string TargetPath { get; set; }
+        public string WorkingDirectory { get; set; }
+    }
+    public static Evidence Read(string path) {
+        object instance=new ShellLink();
+        try {
+            ((IPersistFile)instance).Load(path,0); // STGM_READ
+            var link=(IShellLinkW)instance;
+            var target=new StringBuilder(32768); var dir=new StringBuilder(32768);
+            int targetHr=link.GetPath(target,target.Capacity,IntPtr.Zero,0);
+            int dirHr=link.GetWorkingDirectory(dir,dir.Capacity);
+            if (targetHr!=0 || dirHr!=0 || target.Length==0 || dir.Length==0)
+                throw new InvalidOperationException("IShellLinkW failed: target HRESULT="+targetHr+" working directory HRESULT="+dirHr);
+            return new Evidence { TargetPath=target.ToString(), WorkingDirectory=dir.ToString() };
+        } finally { Marshal.FinalReleaseComObject(instance); }
+    }
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct SHELLEXECUTEINFO {
+        public uint cbSize,fMask;
+        public IntPtr hwnd;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpVerb,lpFile,lpParameters,lpDirectory;
+        public int nShow;
+        public IntPtr hInstApp,lpIDList;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpClass;
+        public IntPtr hkeyClass;
+        public uint dwHotKey;
+        public IntPtr hIconOrMonitor,hProcess;
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool ShellExecuteExW(ref SHELLEXECUTEINFO info);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern uint GetProcessId(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static int Open(string path) {
+        var info=new SHELLEXECUTEINFO();
+        info.cbSize=(uint)Marshal.SizeOf(typeof(SHELLEXECUTEINFO));
+        info.fMask=0x40|0x400; // SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI
+        info.lpVerb="open"; info.lpFile=path; info.nShow=1;
+        if (!ShellExecuteExW(ref info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (info.hProcess==IntPtr.Zero) throw new InvalidOperationException("Shell open returned no process handle");
+        try {
+            uint id=GetProcessId(info.hProcess);
+            if (id==0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return (int)id;
+        } finally { CloseHandle(info.hProcess); }
+    }
+}
+'@
+function Test-ShellLinkLaunch([string]$Link,[string]$ExpectedExe,[string]$Label) {
+    # Hosted runner only: no hardware, no real configured projects, and no
+    # previously running RadarDesk process. Open the .lnk exactly as Explorer
+    # would, with no caller-provided executable target or working directory.
+    if (@(Get-Process -Name RadarDesk -ErrorAction SilentlyContinue).Count) { throw "Unexpected pre-existing RadarDesk process: $Label" }
+    $evidence=[RDWideShortcut]::Read($Link)
+    if ($evidence.TargetPath -ine $ExpectedExe -or $evidence.WorkingDirectory -ine [IO.Path]::GetDirectoryName($ExpectedExe)) {
+        throw "Cannot launch mismatched shortcut: target=[$($evidence.TargetPath)] workingDirectory=[$($evidence.WorkingDirectory)]"
+    }
+    $linkPid=[RDWideShortcut]::Open($Link)
+    $process=Get-Process -Id $linkPid -ErrorAction Stop
+    $actualPath=''
+    try {
+        $ready=$false
+        for ($i=0; $i -lt 150 -and !$process.HasExited; $i++) {
+            $process.Refresh()
+            $actualPath=$process.MainModule.FileName
+            if ($actualPath -and $actualPath -ine $ExpectedExe) { throw "Shell launched $actualPath, expected $ExpectedExe" }
+            if ($actualPath -and $process.MainWindowHandle -ne [IntPtr]::Zero) { $ready=$true; break }
+            Start-Sleep -Milliseconds 150
+        }
+        if (!$ready) { throw "Shell link did not open real RadarDesk window: $Label (PID $linkPid, exe=[$actualPath])" }
+        Write-Host "PASS: $Label opened actual RadarDesk through Windows Shell, pid=$linkPid exe=[$actualPath] workingDirectory=[$($evidence.WorkingDirectory)]"
+    } finally {
+        # Only close our own exact disposable RadarDesk fixture, never a
+        # pre-existing process. This is test cleanup, not installer behavior.
+        if (!$process.HasExited -and $actualPath -ieq $ExpectedExe) {
+            $null=$process.CloseMainWindow()
+            if (!$process.WaitForExit(3000)) { $process.Kill(); $null=$process.WaitForExit(5000) }
+        }
+        $process.Dispose()
+    }
+}
+
 function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit,[string]$Arguments = '/S') {
     # Explicit silent switch ONLY for hosted automation; interactive default
     # installer continues to require the user to initiate installation.
@@ -170,13 +277,13 @@ $entry = Get-ItemProperty -LiteralPath $reg
 if ($entry.InstallLocation -ine $installed -or $entry.DisplayVersion -cne $version -or
     $entry.UninstallString -ine ('"' + (Join-Path $installed 'Uninstall.exe') + '"') -or
     !(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Incorrect per-user uninstall entry or Start menu shortcut.' }
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link = [RDWideShortcut]::Read($shortcut)
 if ($link.TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or $link.WorkingDirectory -ine $installed) {
     throw 'Start menu shortcut target or working directory mismatch.'
 }
 if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).WorkingDirectory -ine $installed) {
+    [RDWideShortcut]::Read($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or
+    [RDWideShortcut]::Read($desktop).WorkingDirectory -ine $installed) {
     throw 'Default desktop shortcut target or working directory mismatch.'
 }
 Write-Host 'PASS: default path, exact payload, per-user registration, and version-specific Start menu and desktop shortcuts.'
@@ -365,7 +472,7 @@ if ([IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or (Test-Path -Li
 # the independent Start menu shortcut use the exact custom version folder.
 Run-Setup $setup 'custom-install-no-desktop' 0 ('/S /NODESKTOP /D=' + $customRoot)
 $customEntry=Get-ItemProperty -LiteralPath $reg
-$customLink=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$customLink=[RDWideShortcut]::Read($shortcut)
 $customState=[ordered]@{
     InstallLocationMatches = $customEntry.InstallLocation -ieq $custom
     TargetMatches = $customLink.TargetPath -ieq $customExe
@@ -385,6 +492,7 @@ Run-Setup $setup 'custom-repeat' 3 ('/S /D=' + (Join-Path $Scratch 'alt root'))
 $installed = $custom
 if ((Run-App '--version' 'custom-version' 30000).Out -cne "RadarDesk $version") { throw 'Custom executable did not launch.' }
 Test-InstalledZlgRuntime 'custom-zlg-runtime'
+Test-ShellLinkLaunch $shortcut $customExe 'custom Unicode Start menu shortcut'
 $directUninst = Join-Path $Scratch 'uninstall-guard.exe'
 Copy-Item -LiteralPath $customUninst -Destination $directUninst
 # _?= disables temp re-exec, so guard refusals yield the true process code.
@@ -475,7 +583,7 @@ function Get-WizardControl($Process,[string]$Class,[string]$Pattern,[int]$Second
     } while ([DateTime]::UtcNow -lt $limit)
     throw "Wizard did not show $Class/$Pattern."
 }
-$uiRoot = Join-Path $Scratch 'Chosen In Wizard'
+$uiRoot = Join-Path $Scratch 'Chosen In Wizard 自选目录'
 $uiInstall = Join-Path (Join-Path $uiRoot 'RadarDesk') $version
 $wizard = Start-Probe $setup '' 'interactive-wizard' $false
 try {
@@ -497,12 +605,14 @@ try {
 }
 $target = Join-Path $uiInstall 'RadarDesk.exe'
 if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine $target -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).WorkingDirectory -ine $uiInstall -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $target -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).WorkingDirectory -ine $uiInstall) {
+    [RDWideShortcut]::Read($desktop).TargetPath -ine $target -or
+    [RDWideShortcut]::Read($desktop).WorkingDirectory -ine $uiInstall -or
+    [RDWideShortcut]::Read($shortcut).TargetPath -ine $target -or
+    [RDWideShortcut]::Read($shortcut).WorkingDirectory -ine $uiInstall) {
     throw 'Interactive directory choice, shortcut target or working directory did not match installed version.'
 }
+Test-ShellLinkLaunch $desktop $target 'interactive Unicode desktop shortcut'
+Test-ShellLinkLaunch $shortcut $target 'interactive Unicode Start menu shortcut'
 Run-Setup (Join-Path $uiInstall 'Uninstall.exe') 'interactive-cleanup' 0
 $deadline=[DateTime]::UtcNow.AddSeconds(60)
 while ([DateTime]::UtcNow -lt $deadline -and (Test-Path -LiteralPath $reg)) { Start-Sleep -Milliseconds 250 }
