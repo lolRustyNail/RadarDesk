@@ -45,27 +45,36 @@ if (!$crtDir) { throw 'No release x64 Microsoft.VC143.CRT licensed redist direct
 # Required runtime and signed release files, selected only from the actual
 # Visual Studio build instance's officially redistributable directory.
 $crtFiles = @($PortableCrtAllowed | Where-Object { Test-Path -LiteralPath (Join-Path $crtDir $_) -PathType Leaf })
+$crtErrors = @()
 foreach ($name in $PortableCrtRequired) {
-    if ($name -notin $crtFiles) { throw "Missing CRT release redistributable $name" }
+    if ($name -notin $crtFiles) { $crtErrors += "Missing CRT release redistributable $name" }
 }
 foreach ($name in $crtFiles) {
-    $file = Resolve-LocalPath (Join-Path $crtDir $name) $false
-    Assert-X64Pe $file
-    $signature = Get-AuthenticodeSignature -LiteralPath $file
-    $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '<none>' }
-    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-    $digest = Get-PortableHash $file
-    # Public certificate and file metadata only. A failed Authenticode policy
-    # remains a hard failure, with enough evidence to distinguish publisher
-    # naming from actual signature/trust problems on the hosted runner.
-    Write-Host "CRT candidate: $name redist=$crtVersion version=$($info.FileVersion) SHA256=$digest type=$($signature.SignatureType) status=$($signature.Status) signer=$subject"
-    if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
-        !$signature.SignerCertificate -or
-        $subject -notmatch '(?i)(^|,\s*)CN=(Microsoft Corporation|Microsoft Windows)(,|$)' -or
-        $subject -notmatch '(?i)(^|,\s*)O=Microsoft Corporation(,|$)') {
-        throw "CRT redistributable must have a valid Microsoft signature: $name (status=$($signature.Status), type=$($signature.SignatureType), signer=$subject)"
+    try {
+        $file = Resolve-LocalPath (Join-Path $crtDir $name) $false
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '<none>' }
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+        $digest = Get-PortableHash $file
+        # The hosted runner actually reported Valid, exact Microsoft Windows
+        # Software Compatibility Publisher for msvcp140.dll. Accept only these
+        # precise Microsoft publisher names and organization, never a prefix,
+        # unsigned file or uncertain trust status.
+        Write-Host "CRT candidate: $name redist=$crtVersion version=$($info.FileVersion) SHA256=$digest type=$($signature.SignatureType) status=$($signature.Status) signer=$subject"
+        Assert-X64Pe $file
+        if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid -or
+            !$signature.SignerCertificate -or
+            $subject -notmatch '(?i)(^|,\s*)CN=(Microsoft Corporation|Microsoft Windows|Microsoft Windows Software Compatibility Publisher)(,|$)' -or
+            $subject -notmatch '(?i)(^|,\s*)O=Microsoft Corporation(,|$)') {
+            $crtErrors += "CRT redistributable must have a valid Microsoft signature: $name (status=$($signature.Status), type=$($signature.SignatureType), signer=$subject)"
+        }
+    } catch {
+        $crtErrors += "CRT candidate $name failed validation: $($_.Exception.Message)"
     }
 }
+# Collect all public candidate diagnostics before failing. No deployment or
+# output folder is created unless every required/selected runtime passed.
+if ($crtErrors.Count) { throw ("CRT validation failed:`n" + ($crtErrors -join "`n")) }
 $exe = Resolve-LocalPath (Join-Path $buildDir 'bin/Release/RadarDesk.exe') $false
 Assert-X64Pe $exe
 $null = New-Item -Path $destination -ItemType Directory
