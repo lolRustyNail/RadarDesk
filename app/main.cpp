@@ -1274,9 +1274,13 @@ int main(int argc, char **argv) {
                       "Native DBC physical-value preview");
                 auto *mode = w.findChild<QComboBox *>("txMode");
                 auto *raw = w.findChild<QLineEdit *>("txRawHex");
+                auto *rawId = w.findChild<QLineEdit *>("txId");
                 auto *save = w.findChild<QPushButton *>("txAddJob");
-                if (doSmoke && mode && raw && save) {
+                if (doSmoke && mode && raw && rawId && save) {
                     mode->setCurrentIndex(1);
+                    check(rawId->text().isEmpty() && !save->isEnabled(),
+                          "Native RAW source does not inherit DBC identity");
+                    rawId->setText("0x456");
                     raw->setText("00 01 02 03 04 05 06 07 08");
                     check(!save->isEnabled(), "Native invalid FD length rejected");
                     raw->setText("01 02 03 04");
