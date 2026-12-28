@@ -82,7 +82,7 @@ const ViewInfo &info(ViewKind kind) {
 }
 QString shortTitle(ViewKind kind) {
     switch(kind) {
-    case ViewKind::Trace: return QStringLiteral("CAN Trace");
+    case ViewKind::Trace: return QStringLiteral("CAN 接收");
     case ViewKind::Console: return QStringLiteral("CAN CLI");
     case ViewKind::Log: return QStringLiteral("CAN Log");
     case ViewKind::Uart: return QStringLiteral("UART");

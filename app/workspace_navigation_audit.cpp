@@ -300,6 +300,14 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     check(rxTable->horizontalHeader()->sortIndicatorSection()==3&&rxTable->model()->rowCount()==3&&
           rxTable->model()->index(0,3).data().toString()==formatId(0x501)&&idle(w),
           "fixed-ID mode in real managed window uses numerical order, not arrival");
+    // A full model row is insufficient evidence if its payload is off-screen.
+    // In a regular-width receiver require all eight sample bytes, not arbitrary cells.
+    if (rxTable->viewport()->width() >= 665) {
+        const auto bytes = rxTable->model()->index(0,8);
+        const auto cell = rxTable->visualRect(bytes).intersected(rxTable->viewport()->rect());
+        check(cell.isValid() && cell.width() >= rxTable->fontMetrics().horizontalAdvance(bytes.data().toString()) + 8,
+              "eight actual hex bytes fit inside the default nonmaximized receive viewport without scrolling");
+    }
     for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
         w.setWorkbenchAppearance(appearance,false);settle(50);
         check(capture(w,screens,appearance==theme::Appearance::Light?"can-receive-fixed-light":"can-receive-fixed-dark"),

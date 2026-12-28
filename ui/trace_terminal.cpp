@@ -330,6 +330,23 @@ struct TracePredicate {
         return true;
     }
 };
+QVector<int> visibleTraceColumns(const QTableView *table) {
+    QVector<int> cols;
+    const auto *header = table->horizontalHeader();
+    for (int v = 0; v < header->count(); ++v) {
+        const int c = header->logicalIndex(v);
+        if (c >= 0 && !table->isColumnHidden(c)) cols.append(c);
+    }
+    return cols;
+}
+QString clipboardCell(QString s) {
+    // TSV has no universal quoting convention. Keep each untrusted DBC/source
+    // label within a single cell and neutralize spreadsheet formula prefixes.
+    for (const QChar ch : {QChar('\r'), QChar('\n'), QChar('\t')}) s.replace(ch, QLatin1Char(' '));
+    const auto t = s.trimmed();
+    if (!t.isEmpty() && QStringLiteral("=+-@").contains(t.at(0))) s.prepend(QLatin1Char(0x27));
+    return s;
+}
 QByteArray csvText(QString s) {
     const QString t = s.trimmed();
     if (!t.isEmpty() && QStringLiteral("=+-@").contains(t.at(0)))
@@ -1198,6 +1215,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     search_ = new QLineEdit(this);
     search_->setObjectName("traceSearch");
     search_->setPlaceholderText(QStringLiteral("查找当前视图"));
+    search_->setToolTip(QStringLiteral("按可见列和显示顺序查找；不会搜索隐藏列或修改记录。"));
     search_->setMinimumWidth(90);
     search_->setMaximumWidth(220);
     search_->setClearButtonEnabled(true);
@@ -1206,6 +1224,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     secondaryButton(next, QStringLiteral("next"));
     auto *copy = new QPushButton(QStringLiteral("复制选中行"), this);
     copy->setObjectName("traceCopy");
+    copy->setToolTip(QStringLiteral("按当前屏幕列顺序复制选中的行；不包含隐藏列。"));
     secondaryButton(copy, QStringLiteral("copy"));
     actions->addWidget(view_);
     actions->addWidget(changedOnly_);
@@ -1804,8 +1823,9 @@ void TracePanel::setDbcNames(const QString &channel, const QHash<quint64, QStrin
     if (!nameColumnTouched_) {
         auto *h = table_->horizontalHeader();
         QSignalBlocker b(h);
+        const bool wasHidden = table_->isColumnHidden(21);
         table_->setColumnHidden(21, !model_->hasNames());
-        if (model_->hasNames())
+        if (model_->hasNames() && wasHidden)
             h->moveSection(h->visualIndex(21), std::min(h->count() - 1, h->visualIndex(3) + 1));
     }
 }
@@ -2166,11 +2186,10 @@ void TracePanel::refreshCompactSummary(const QString &cursor) {
     const bool filtered = !id_->text().trimmed().isEmpty() || !hex_->text().trimmed().isEmpty() ||
         direction_->currentText() != QStringLiteral("全部") || (!workspaceManaged_ && channel_->currentText() != QStringLiteral("全部")) ||
         frameType_->currentIndex() || idFormat_->currentIndex() || changedOnly_->isChecked();
-    const auto followText = view_->currentIndex() == 1 ? QStringLiteral("分组") : (follow_->isChecked() ? QStringLiteral("跟随") : QStringLiteral("暂停跟随"));
+    const auto followText = view_->currentIndex() == 1 ? QStringLiteral("固定 ID") : (follow_->isChecked() ? QStringLiteral("跟随") : QStringLiteral("暂停跟随"));
     const auto freezeText = frozen_ ? QStringLiteral("冻结") : QStringLiteral("更新");
     QString summary = proxy_->error().isEmpty() ? (filtered ? QStringLiteral("筛选") : QStringLiteral("全量"))
                                                : QStringLiteral("筛选错误");
-    if (view_->currentIndex() == 1) summary += QStringLiteral(" · 汇总");
     summary += QStringLiteral(" · ") + followText + QStringLiteral(" · ") + freezeText;
     // Keep exact same-frame status discoverable even when the footer is too
     // short. Only semantic changes update accessible names, not every count.
@@ -2215,14 +2234,15 @@ void TracePanel::copySelection() {
         return;
     std::sort(selected.begin(), selected.end(),
               [](const QModelIndex &a, const QModelIndex &b) { return a.row() < b.row(); });
+    const auto cols = visibleTraceColumns(table_);
     QStringList header;
-    for (int c = 0; c < proxy_->columnCount(); ++c)
+    for (const int c : cols)
         header.append(proxy_->headerData(c, Qt::Horizontal).toString());
     QStringList out{header.join('\t')};
     for (const auto &r : selected) {
         QStringList values;
-        for (int c = 0; c < proxy_->columnCount(); ++c)
-            values.append(proxy_->index(r.row(), c).data().toString());
+        for (const int c : cols)
+            values.append(clipboardCell(proxy_->index(r.row(), c).data().toString()));
         out.append(values.join('\t'));
     }
     QApplication::clipboard()->setText(out.join('\n'));
@@ -2233,18 +2253,20 @@ void TracePanel::nextMatch() {
     if (n <= 0 || needle.isEmpty())
         return;
     const int start = table_->currentIndex().isValid() ? table_->currentIndex().row() + 1 : 0;
+    const auto cols = visibleTraceColumns(table_);
     for (int offset = 0; offset < n; ++offset) {
         int r = (start + offset) % n;
-        for (int c = 0; c < proxy_->columnCount(); ++c)
+        for (const int c : cols)
             if (proxy_->index(r, c).data().toString().contains(needle, Qt::CaseInsensitive)) {
                 follow_->setChecked(false);
-                table_->setCurrentIndex(proxy_->index(r, 0));
-                table_->scrollTo(proxy_->index(r, 0), QAbstractItemView::PositionAtCenter);
+                const auto hit = proxy_->index(r, c);
+                table_->setCurrentIndex(hit);
+                table_->scrollTo(hit, QAbstractItemView::PositionAtCenter);
                 return;
             }
     }
-    setElidingStatus(status_, QStringLiteral("当前筛选结果中无匹配项"));
-    status_->setToolTip(status_->text());
+    linkMessage_ = QStringLiteral("当前可见列中无匹配项");
+    refreshStatus();
 }
 
 QJsonObject TracePanel::filterConfig() const {
@@ -2323,6 +2345,9 @@ void TracePanel::resetColumns() {
         table_->setColumnWidth(i, TraceWidths[i]);
         columnWidths_[i] = TraceWidths[i];
     }
+    // The default 720px MDI viewport must show bytes without horizontal scrolling.
+    // Persisted custom header state is restored afterwards by applyConfig().
+    header->moveSection(header->visualIndex(8), header->visualIndex(3) + 1);
     if (model_->hasNames())
         header->moveSection(header->visualIndex(21), header->visualIndex(3) + 1);
     updatePeriodColumns(view_->currentIndex() == 1);
@@ -2337,16 +2362,16 @@ void TracePanel::updatePeriodColumns(bool aggregate) {
     table_->setColumnHidden(9, !aggregate);
     table_->setColumnHidden(15, false);
     if (aggregate) {
-        int at = h->visualIndex(3) + 1;
-        if (!table_->isColumnHidden(21)) {
-            h->moveSection(h->visualIndex(21), at++);
-        }
-        h->moveSection(h->visualIndex(9), at++);
-        h->moveSection(h->visualIndex(15), at++);
-        // Keep actual payload visible before five optional statistical columns.
-        int tail = h->visualIndex(8) + 1;
+        const auto after = [h](int column, int anchor) {
+            const int from = h->visualIndex(column), base = h->visualIndex(anchor);
+            h->moveSection(from, base + (from > base ? 1 : 0));
+        };
+        after(9, 8);
+        after(15, 9);
+        int prior = 7;
         for (int c = 16; c <= 20; ++c) {
-            h->moveSection(h->visualIndex(c), tail++);
+            after(c, prior);
+            prior = c;
             table_->setColumnHidden(c, false);
         }
     } else {
@@ -2390,6 +2415,7 @@ QJsonObject TracePanel::config() const {
                                 {"hidden", table_->isColumnHidden(c)}});
     }
     o["columns"] = cols;
+    o["autoDbcNameColumn"] = !nameColumnTouched_;
     return o;
 }
 void TracePanel::applyConfig(const QJsonObject &o) {
@@ -2436,11 +2462,12 @@ void TracePanel::applyConfig(const QJsonObject &o) {
                 continue;
             seen.insert(id);
             if (id == 21)
-                nameColumnTouched_ = true;
+                nameColumnTouched_ = !o.value("autoDbcNameColumn").toBool(false); // legacy keeps exact saved choice
             header->moveSection(header->visualIndex(id), pos++);
             columnWidths_[id] = qBound(32, c.value("width").toInt(TraceWidths[id]), 1200);
             table_->setColumnWidth(id, columnWidths_[id]);
-            table_->setColumnHidden(id, !essentialColumn(id) && c.value("hidden").toBool(false));
+            table_->setColumnHidden(id, id == 21 && !nameColumnTouched_ ? !model_->hasNames()
+                                    : !essentialColumn(id) && c.value("hidden").toBool(false));
         }
     }
     setFrozen(false);

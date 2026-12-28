@@ -6,6 +6,8 @@
 #include <QColor>
 #include <QTableView>
 #include <QHeaderView>
+#include <QClipboard>
+#include <QMenu>
 #include <QPushButton>
 #include <QCheckBox>
 #include <QComboBox>
@@ -242,6 +244,43 @@ int main(int argc, char **argv) {
           rm->index(0,0).data(SeqRole).toULongLong() > oldLow &&
           rx->horizontalHeader()->visualIndex(8) < rx->horizontalHeader()->visualIndex(16),
           "latest payload updates in place and detailed interval columns never precede payload");
+    auto savedBeforeDbc = viewer.config();
+    viewer.applyConfig(savedBeforeDbc);
+    check(rx->isColumnHidden(21), "fresh workspace label remains hidden before DBC mapping");
+    viewer.setDbcNames("CAN0", {{quint64(0x091), QStringLiteral("=Engine\tNote\nLine")}, {quint64(0x231), "UniqueHiddenName"}});
+    auto *rxHeader = rx->horizontalHeader();
+    check(!rx->isColumnHidden(21), "loading DBC after saved workspace is restored exposes names");
+    rxHeader->moveSection(rxHeader->visualIndex(21), 0);
+    viewer.setDbcNames("CAN1", {{quint64(0x091), "AlternateDictionary"}});
+    check(rxHeader->visualIndex(21) == 0, "DBC remap preserves manually placed visible column");
+    rx->selectRow(0);
+    viewer.findChild<QPushButton *>("traceCopy")->click();
+    const auto selectedTsv = QApplication::clipboard()->text().split('\n');
+    check(selectedTsv.size() == 2 && selectedTsv[0].startsWith(QStringLiteral("报文 / Name\t")) &&
+          !selectedTsv[0].split('\t').contains(QStringLiteral("源序号")) &&
+          selectedTsv[1].startsWith(QStringLiteral("'=Engine Note Line\t")) &&
+          selectedTsv[0].count('\t') == selectedTsv[1].count('\t'),
+          "selected TSV follows visible header order and keeps untrusted names in one literal cell");
+    rx->setColumnHidden(21,true);
+    const auto previousRow = rx->currentIndex().row();
+    viewer.findChild<QLineEdit *>("traceSearch")->setText("UniqueHiddenName");
+    viewer.findChild<QPushButton *>("traceNext")->click();
+    check(rx->currentIndex().row() == previousRow && footer->text().contains(QStringLiteral("无匹配项")),
+          "a hidden name cannot produce an invisible search hit");
+    rx->setColumnHidden(21,false);
+    viewer.findChild<QPushButton *>("traceNext")->click();
+    check(rx->currentIndex().column() == 21 && rx->currentIndex().data().toString() == "UniqueHiddenName",
+          "shown name targets its actual matched cell");
+    auto *colMenu = viewer.findChild<QPushButton *>("traceColumns")->menu();
+    colMenu->popup(QPoint(0,0)); app.processEvents();
+    for (auto *action : colMenu->actions())
+        if (action->text() == rx->model()->headerData(21,Qt::Horizontal).toString()) action->trigger();
+    colMenu->hide();
+    const auto manualNames = viewer.config();
+    viewer.applyConfig(manualNames);
+    viewer.setDbcNames("CAN1", {{quint64(0x091), "Remapped"}});
+    check(rx->isColumnHidden(21) && !manualNames["autoDbcNameColumn"].toBool(true),
+          "manual hide via column menu persists across save/restore and later remapping");
     viewer.showAggregate(false);
     check(rx->horizontalHeader()->sortIndicatorSection() == 0 && rm->rowCount() == 4,
           "chronological order restored when leaving fixed-ID mode");
@@ -257,11 +296,29 @@ int main(int argc, char **argv) {
     restore->click();
     check(rm->rowCount() == 6 && !restore->isEnabled() && footer->text().contains("RX 6 / TX 0"),
           "restore exact retained cache without duplicate events");
+    RawEvent secondary; secondary.channel = "CAN1"; secondary.can.id = 0x091; secondary.can.data = "E";
+    monitored.injectMock(secondary);
     monitored.stopRecording();
     EventHub replay;
-    check(replay.loadReplay(receiveLog, &err) && replay.replayArchiveEventCount() == 6 &&
+    check(replay.loadReplay(receiveLog, &err) && replay.replayArchiveEventCount() == 7 &&
           !monitored.txArmed() && !replay.txArmed() && !monitored.externalCanActive(),
-          "recorded file still contains all six frames; no device or TX");
+          "recorded file retained all six original frames plus independent CAN1; no device or TX");
+    TracePanel bound(&replay);
+    auto *boundTable = bound.findChild<QTableView *>("traceTable");
+    auto *undoClear = bound.findChild<QPushButton *>("traceRestoreDisplay");
+    bound.setWorkspaceBinding("CAN0",false,0,true);
+    check(boundTable->model()->rowCount() == 6, "managed historical reader filters CAN0 including restored frame");
+    bound.findChild<QPushButton *>("traceClearDisplay")->click();
+    check(boundTable->model()->rowCount() == 0 && undoClear->isEnabled(), "managed historical clear is local");
+    bound.setWorkspaceBinding("CAN1",false,0,true);
+    check(boundTable->model()->rowCount() == 1 && !undoClear->isEnabled() &&
+          boundTable->model()->index(0,1).data().toString() == "CAN1" &&
+          boundTable->model()->index(0,8).data().toString() == hexBytes(QByteArray("E")),
+          "rebind resets display boundary and reveals only exact new source with overlapping ID");
+    bound.findChild<QPushButton *>("traceClearDisplay")->click();
+    check(replay.loadReplay(receiveLog,&err) && boundTable->model()->rowCount() == 1 &&
+          !undoClear->isEnabled() && !replay.txArmed(),
+          "reopened scene can reuse sequence numbers without inheriting prior clear");
     // Actual native rendering for visual inspection, not a hardware trace.
     bulk.resize(1170, 470);
     bulk.show();
