@@ -213,11 +213,21 @@ Function ${PREFIX}ValidateWalk
     StrCmp $3 "<" bad
     StrCmp $3 ">" bad
     StrCmp $3 "|" bad
-    System::Call 'kernel32::GetStringTypeW(i 1,w r3,i 1,*i 0 .r4)i .r5'
-    StrCpy $WalkFailure "GetStringTypeW failed or control character at index $2 in [$WalkPath]"
-    StrCmp $5 0 bad
-    IntOp $4 $4 & 0x20
-    StrCmp $4 0 0 bad
+    ; Test the UTF-16 code unit directly. Win32 GetStringTypeW writes a
+    ; WORD and proved unreliable in repeated NSIS System calls; avoid locale
+    ; classification and pointer-sized output-adapter ambiguity entirely.
+    System::Call '*(&w2 r3)p .r6'
+    StrCpy $WalkFailure "could not encode path code unit at index $2"
+    StrCmp $6 0 bad
+    System::Call '*$6(&i2 .r4)'
+    System::Free $6
+    IntOp $4 $4 & 0xffff
+    StrCpy $WalkFailure "control code unit $4 at index $2"
+    IntCmp $4 32 printable bad printable
+  printable:
+    IntCmp $4 127 bad char_ok +1
+    IntCmp $4 159 bad bad char_ok
+  char_ok:
     IntOp $2 $2 + 1
     Goto check_chars
   chars_done:
