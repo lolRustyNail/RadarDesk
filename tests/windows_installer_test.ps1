@@ -536,29 +536,61 @@ using System.Text;
 using System.Text.RegularExpressions;
 public static class RDSetupFixture {
   delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32")] static extern bool EnumWindows(EnumProc fn, IntPtr p);
   [DllImport("user32")] static extern bool EnumChildWindows(IntPtr root, EnumProc fn, IntPtr p);
   [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr h);
   [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr h,uint m,IntPtr w,StringBuilder s,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Write(IntPtr h,uint m,IntPtr w,string s,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW")] static extern IntPtr Query(IntPtr h,uint m,IntPtr w,IntPtr p,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="PostMessageW")] static extern bool Post(IntPtr h,uint m,IntPtr w,IntPtr p);
-  public static IntPtr Find(Process process,string cls,string pattern) {
-    process.Refresh(); var found=IntPtr.Zero; var pid=(uint)process.Id; var hwnd=process.MainWindowHandle;
-    if (hwnd==IntPtr.Zero) return found;
-    EnumChildWindows(hwnd,delegate(IntPtr h,IntPtr _) {
-      uint id; GetWindowThreadProcessId(h,out id);
-      if (id!=pid || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
-      var name=new StringBuilder(128); GetClassName(h,name,name.Capacity);
-      if (!String.Equals(name.ToString(),cls,StringComparison.OrdinalIgnoreCase)) return true;
-      var label=new StringBuilder(2048); IntPtr result;
-      if (Read(h,0x000d,(IntPtr)label.Capacity,label,2,1000,out result)==IntPtr.Zero) return true;
-      if (!Regex.IsMatch(label.ToString().Replace("&",""),pattern,RegexOptions.IgnoreCase)) return true;
-      found=h; return false;
+  static List<IntPtr> Controls(Process process) {
+    var windows=new List<IntPtr>(); var pid=(uint)process.Id;
+    EnumWindows(delegate(IntPtr root,IntPtr _) {
+      uint id; GetWindowThreadProcessId(root,out id);
+      if(id!=pid || !IsWindowVisible(root)) return true;
+      windows.Add(root);
+      EnumChildWindows(root,delegate(IntPtr h,IntPtr ignored) {
+        GetWindowThreadProcessId(h,out id);
+        if(id==pid && IsWindowVisible(h)) windows.Add(h);
+        return true;
+      },IntPtr.Zero);
+      return true;
     },IntPtr.Zero);
-    return found;
+    return windows;
+  }
+  static string ClassName(IntPtr h) {
+    var sb=new StringBuilder(128); GetClassName(h,sb,sb.Capacity); return sb.ToString();
+  }
+  static string Label(IntPtr h) {
+    var sb=new StringBuilder(2048); IntPtr result;
+    if(Read(h,0x000d,(IntPtr)sb.Capacity,sb,2,250,out result)==IntPtr.Zero) return "";
+    return sb.ToString();
+  }
+  public static IntPtr Find(Process process,string cls,string pattern) {
+    foreach(var h in Controls(process)) {
+      if(!IsWindowEnabled(h) || !String.Equals(ClassName(h),cls,StringComparison.OrdinalIgnoreCase)) continue;
+      if(Regex.IsMatch(Label(h).Replace("&","").Trim(),pattern,RegexOptions.IgnoreCase)) return h;
+    }
+    return IntPtr.Zero;
+  }
+  public static string Snapshot(Process process) {
+    var output=new StringBuilder();
+    if(process.HasExited) return "process exited: "+process.ExitCode;
+    foreach(var h in Controls(process)) {
+      string cls=ClassName(h);
+      if(!String.Equals(cls,"Button",StringComparison.OrdinalIgnoreCase) &&
+         !String.Equals(cls,"Static",StringComparison.OrdinalIgnoreCase) &&
+         !String.Equals(cls,"Edit",StringComparison.OrdinalIgnoreCase) &&
+         !String.Equals(cls,"#32770",StringComparison.OrdinalIgnoreCase)) continue;
+      string label=Label(h).Replace("\r"," ").Replace("\n"," ");
+      if(label.Length>400) label=label.Substring(0,400)+"...";
+      output.AppendLine("HWND=0x"+h.ToInt64().ToString("X")+" ID="+GetDlgCtrlID(h)+" class="+cls+" enabled="+IsWindowEnabled(h)+" label=["+label+"]");
+    }
+    return output.Length==0?"no visible fixture controls":output.ToString();
   }
   public static void Click(IntPtr h) {
     if (!Post(h,0x00f5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Wizard click failed");
@@ -581,6 +613,7 @@ function Get-WizardControl($Process,[string]$Class,[string]$Pattern,[int]$Second
         if ($handle -ne [IntPtr]::Zero) { return $handle }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $limit)
+    Write-Host ("Wizard snapshot on timeout:`n" + [RDSetupFixture]::Snapshot($Process))
     throw "Wizard did not show $Class/$Pattern."
 }
 $uiRoot = Join-Path $Scratch 'Chosen In Wizard 自选目录'
@@ -596,9 +629,52 @@ try {
     $edit = Get-WizardControl $wizard 'Edit' '.*'
     [RDSetupFixture]::Edit($edit,$uiRoot)
     $null = Get-WizardControl $wizard 'Static' ([regex]::Escape($uiInstall))
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)^Install$|^安装|Next|下一步'))
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)^Finish$|^完成' 120))
-    if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Wizard did not finish successfully.' }
+    $installButton=Get-WizardControl $wizard 'Button' '(?i)^(Install|安装|Next\s*>?|下一步.*)$'
+    Write-Host "Wizard selected custom path [$uiInstall]. Visible controls before Install:"
+    Write-Host ([RDSetupFixture]::Snapshot($wizard))
+    [RDSetupFixture]::Click($installButton)
+    # First verify that installation actually committed to the UI-selected
+    # version folder. A button labelled Next is not proof of completion.
+    $limit=[DateTime]::UtcNow.AddSeconds(60)
+    $committed=$false
+    while ([DateTime]::UtcNow -lt $limit) {
+        if ((Test-Path -LiteralPath $reg) -and (Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker') -PathType Leaf)) {
+            $location=(Get-ItemProperty -LiteralPath $reg).InstallLocation
+            if ($location -ine $uiInstall) { throw "Wizard registered wrong folder [$location]." }
+            if ([IO.File]::ReadAllText((Join-Path $uiInstall 'installed.marker')) -cne "RadarDesk windows-x64 installed`n") {
+                throw 'Wizard wrote wrong install marker.'
+            }
+            $committed=$true
+            break
+        }
+        if ($wizard.HasExited) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (!$committed) {
+        Write-Host ("Wizard failed to commit selected install folder. Visible controls:`n" + [RDSetupFixture]::Snapshot($wizard))
+        throw 'Wizard did not actually install to the chosen directory.'
+    }
+    Write-Host ("Wizard committed expected install folder. Visible controls:`n" + [RDSetupFixture]::Snapshot($wizard))
+    # NSIS may use a completion page, or a final Next/Close button on the
+    # install details page. Only after the real commit can we follow one of
+    # those verified non-cancel actions. Legitimate auto-close is accepted.
+    $limit=[DateTime]::UtcNow.AddSeconds(30)
+    $completionClicks=0
+    while (!$wizard.HasExited -and [DateTime]::UtcNow -lt $limit) {
+        $finish=[RDSetupFixture]::Find($wizard,'Button','(?i)^(Finish|Close|完成|关闭)(\s*[>）)]*)?$')
+        $next=[RDSetupFixture]::Find($wizard,'Button','(?i)^(Next\s*>?|下一步.*)$')
+        $action=if ($finish -ne [IntPtr]::Zero) {$finish} else {$next}
+        if ($action -ne [IntPtr]::Zero) {
+            if (++$completionClicks -gt 4) { break }
+            Write-Host ("Wizard completion action HWND=" + $action + " state:`n" + [RDSetupFixture]::Snapshot($wizard))
+            [RDSetupFixture]::Click($action)
+            Start-Sleep -Milliseconds 600
+        } else { Start-Sleep -Milliseconds 150 }
+    }
+    if (!$wizard.HasExited -or $wizard.ExitCode -ne 0) {
+        Write-Host ("Wizard completion failure, observed state:`n" + [RDSetupFixture]::Snapshot($wizard))
+        throw 'Wizard did not finish successfully.'
+    }
 } finally {
     if (!$wizard.HasExited) { $wizard.Kill(); $null = $wizard.WaitForExit(5000) }
     $wizard.Dispose()
