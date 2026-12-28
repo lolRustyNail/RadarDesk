@@ -192,6 +192,19 @@ int runFreeWorkspaceRegression(MainWindow &w,const QString &screens) {
     canvas->activateControl("trace");settle(260);
     canvas->horizontalScrollBar()->setValue(0);canvas->verticalScrollBar()->setValue(0);settle();
     const QRect a0=a->geometry(),b0=b->geometry();
+    auto *snap=w.findChild<QAction*>("workspaceSnapEdges");
+    if(!check(snap&&snap->isChecked()&&canvas->snappingEnabled(),"free layout enables snapping by default"))return 1;
+    snap->trigger();
+    check(!canvas->snappingEnabled(),"workspace menu disables snapping");
+    snap->trigger();
+    const QPoint join(b0.left()-a0.width(),b0.top());
+    if(join.x()>16){
+        drag(a,titleHandle(a),join-a0.topLeft()+QPoint(-5,3));
+        check(a->geometry()==QRect(join,a0.size())&&b->geometry()==b0&&idle(w),
+              "drag near a peer joins edges and aligns tops without moving the peer");
+        shot("02-joined-window-edges");
+        a->setGeometry(a0);settle(260);
+    }
     shot("02-before-mouse-drag");
     drag(a,titleHandle(a),QPoint(52,35));
     const QRect moved=a->geometry();
