@@ -1,3 +1,10 @@
+# RadarDesk 0.10.11-preview — Integrated title and workspace navigation
+
+- Supported platform menu/title integration with native system move/resize, explicit accessible window controls, right-click window command menu and keyboard fallback; application close follows existing device/TX shutdown path.
+- Grouped primary toolbar places the emergency Stop TX/authorization group before possible overflow. Device, DBC, analysis and record/replay commands share the existing actions and safety state.
+- Bookmark deletion from Explorer context menu, scoped Delete and the real toolbar dropdown preserves exact archive/scene identity and raw data, including identical sequence/timestamp events in separate recordings. Origin window navigation and persistence remain.
+- Preserve 0.10.10 state-file compatibility and 200U strict prerequisites, installer ownership and verified-update policy. Physical multi-monitor, native Windows 11 hover Snap Layouts and field device/updater behavior are not claimed by software regression. [Testing](TESTING.md).
+
 # RadarDesk 0.10.10-preview — ZLG 200U runtime-state reconnect fix
 
 - Permit only the optional regular local `kerneldlls/devices_property/candtu.ini` as bounded INI text; accept ordinary local-code-page bytes, empty data and BOM UTF-16, without modifying the file during inspection. Reject binary/control data, PE disguise, oversized files, directory/reparse points and alternate paths.

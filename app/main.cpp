@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include "app/mainwindow.h"
 #include "app/bookmark_window_regression.h"
+#include "app/workspace_navigation_audit.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
 #endif
@@ -128,6 +129,10 @@ int main(int argc, char **argv) {
     parser.addOption(bookmarkSmoke);
     QCommandLineOption bookmarkWindow("bookmark-window-audit", "Verify original reader window restoration through the native bookmark tree.");
     parser.addOption(bookmarkWindow);
+    QCommandLineOption navigationAudit("workspace-navigation-audit","Verify grouped commands, caption layout and session-exact bookmark deletion.");
+    parser.addOption(navigationAudit);
+    QCommandLineOption nativeFrameAudit("workspace-native-frame-audit","Verify actual native title drag, resize, minimize/maximize and restore on a disposable test desktop.");
+    parser.addOption(nativeFrameAudit);
     QCommandLineOption canDeviceSmoke(
         "can-device-smoke",
         "Verify the actual ZLG device panel and RX guards without loading any DLL or device.");
@@ -204,7 +209,8 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(bookmarkWindow) || parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
+    const bool workspaceAudit = parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
+                                parser.isSet(bookmarkWindow) || parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
@@ -214,6 +220,7 @@ int main(int argc, char **argv) {
                           parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) ||
                           parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit) || parser.isSet(sessionResultAudit);
     app.setProperty("radarTestMode", testMode);
+    app.setProperty("radardeskChromeAudit",parser.isSet(navigationAudit));
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     // Launchers and shortcuts may supply an unrelated working directory.
     // Set this once at startup, never during an active device session.
@@ -266,6 +273,8 @@ int main(int argc, char **argv) {
             w.resize(qBound(w.minimumWidth(), m.captured(1).toInt(), 3840), qBound(w.minimumHeight(), m.captured(2).toInt(), 2160));
     }
     w.show();
+    if(parser.isSet(navigationAudit))return rd::runWorkspaceNavigationAudit(w,parser.value(captures));
+    if(parser.isSet(nativeFrameAudit))return rd::runWorkspaceNativeFrameAudit(w,parser.value(captures));
     if(parser.isSet(bookmarkWindow))return rd::runBookmarkWindowRegression(w);
     if(parser.isSet(txInspectorAudit))return rd::runTxInspectorRegression(w,parser.value(captures));
     if(parser.isSet(dbcProvenanceAudit))return rd::runDbcProvenanceRegression(w,parser.value(captures));

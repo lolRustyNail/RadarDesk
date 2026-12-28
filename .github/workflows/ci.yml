@@ -15,13 +15,23 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Qt development packages
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake qt6-base-dev qt6-serialport-dev
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake qt6-base-dev qt6-serialport-dev libxcb-cursor0 xvfb xauth openbox xdotool x11-utils
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --parallel 2
       - name: Test mock and PTY
         run: ctest --test-dir build --output-on-failure
+      - name: Verify native X11 test was registered
+        run: ctest --test-dir build -N -R workspace_native_frame_xcb | grep 'Total Tests: 1'
+      - name: Upload synthetic navigation captures (Linux)
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RadarDesk-navigation-linux
+          if-no-files-found: error
+          retention-days: 7
+          path: build/navigation-captures/
       - name: Test release-policy verification without network or credentials
         run: python3 tests/release_publication_test.py
   windows:
@@ -44,6 +54,14 @@ jobs:
       - name: Build and test MSVC x64
         shell: pwsh
         run: ./build-windows.ps1 -QtPrefix "$env:QT_ROOT_DIR"
+      - name: Upload synthetic navigation captures (Windows)
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RadarDesk-navigation-windows
+          if-no-files-found: error
+          retention-days: 7
+          path: build-msvc/navigation-captures/
       # Stage a flat, explicitly allowlisted EXE-only archive. The local
       # deployment probe writes only into RUNNER_TEMP, never the artifact.
       - name: Stage EXE-only artifact and verify launcher

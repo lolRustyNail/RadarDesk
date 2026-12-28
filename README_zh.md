@@ -1,3 +1,10 @@
+# RadarDesk 0.10.11-preview — 融合标题栏、分组工具栏与书签管理
+
+- Windows/X11/Wayland 支持的工作台将菜单融入标题区域，空白位置拖动、外边缘缩放均交给 Qt 原生窗口操作；最小化/最大化/还原/关闭按钮支持键盘与无障碍名称，空白区右键或 Alt+Space 可打开窗口命令菜单。
+- 分组工具栏直达设备、DBC、报文、串口、曲线、统计、记录与回放；发送控制组在潜在溢出之前，保留文字「停止 TX」和快捷键。
+- 当前会话的书签可通过资源树右键、资源树 Delete 键或书签按钮下拉删除，不删除原始记录，也不会误删其他同序号、同时间戳的档案书签；保存工程后仍保留正确剩余状态。
+- 保留 0.10.10 的 ZLG 200U 本地 candtu.ini 兼容、固定 SDK 校验、原生分发/更新与数据保护。真实多屏混合 DPI、Win11 悬停 Snap Layouts 系统菜单、实机与在线跨版本安装不冒充验证。[测试](TESTING.md) · [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases)。
+
 # RadarDesk 0.10.10-preview — 保留 ZLG 200U 本地运行状态文件
 
 - 允许精确路径 `kerneldlls/devices_property/candtu.ini` 作为可选本地状态。正常有界文本（含本地 ANSI/GBK 或带 BOM 的 UTF-16）能通过重复只读检查，不需要删除或改写。固定 SDK、选择器、插件白名单和硬件/TX 授权门禁保持不变。

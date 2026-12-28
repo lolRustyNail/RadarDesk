@@ -252,8 +252,9 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
                .arg(QString::fromLatin1(id),b?rectText(mapped(bar,b)):QStringLiteral("missing"))
                .arg(hit));
     }
-    check(visible&&bar->height()<50&&!w.findChild<QToolBar*>("workspaceRibbonToolbar"),
-          "single compact global row keeps all project, measurement and safety actions inside the actual viewport");
+    const int rowLimit=bar->property("commandGroups").toBool()?60:50;
+    check(visible&&bar->height()<rowLimit&&!w.findChild<QToolBar*>("workspaceRibbonToolbar"),
+          "single compact global command row (with group footer when enabled) keeps all project, measurement and safety actions inside the actual viewport");
     auto *arm=actionButton(w,bar,"workspaceArmAction"),*stop=actionButton(w,bar,"stopAllTx");
     auto *measure=actionButton(w,bar,"measurementToggle");
     check(arm&&stop&&measure&&!measure->isEnabled()&&!arm->isEnabled()&&stop->isEnabled()&&

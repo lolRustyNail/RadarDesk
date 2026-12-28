@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.10 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.11 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -33,6 +33,7 @@ target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
 add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h ui/can_tx_inspector_state.h
             ui/signal_scope.cpp ui/signal_scope.h ui/dbc_browser.cpp ui/dbc_browser.h
             ui/replay_transport_strip.cpp ui/replay_transport_strip.h
+            ui/workspace_chrome.cpp ui/workspace_chrome.h
             ui/session_manager.cpp ui/session_manager.h ui/fault_trigger_panel.cpp ui/fault_trigger_panel.h
             ui/channel_stats.cpp ui/channel_stats.h ui/theme.cpp ui/theme.h ui/demo_story_panel.cpp ui/demo_story_panel.h ui/device_workspace_widgets.cpp ui/device_workspace_widgets.h ui/free_workspace_canvas.cpp ui/free_workspace_canvas.h ui/workspace_desktop_strip.cpp ui/workspace_desktop_strip.h
             ui/terminal_highlight.cpp ui/terminal_highlight.h ui/terminal_highlight_dialog.cpp ui/terminal_highlight_dialog.h
@@ -93,7 +94,8 @@ target_sources(RadarDesk PRIVATE app/dbc_provenance_regression.cpp app/dbc_prove
 target_sources(RadarDesk PRIVATE app/terminal_density_audit.cpp app/terminal_density_audit.h app/terminal_view_test_helpers.h)
 target_sources(RadarDesk PRIVATE app/data_first_workspace_regression.cpp app/data_first_workspace_regression.h)
 target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_result_regression.h
-                                app/bookmark_window_regression.cpp app/bookmark_window_regression.h)
+                                app/bookmark_window_regression.cpp app/bookmark_window_regression.h
+                                app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
@@ -338,6 +340,41 @@ if(BUILD_TESTING)
     add_test(NAME gui_smoke COMMAND RadarDesk --smoke)
     add_test(NAME acceptance_gui_smoke COMMAND RadarDesk --acceptance-smoke --window-size 1366x768)
     add_test(NAME settings_gui_smoke COMMAND RadarDesk --settings-smoke --window-size 1366x768)
+    # Logical viewport/DPI matrix exercises actual Qt widgets without falsely
+    # treating the offscreen backend as an operating-system monitor test.
+    foreach(rd_viewport IN ITEMS 900x520 1366x768 1920x1080)
+        foreach(rd_scale IN ITEMS 100 125 150)
+            if(rd_scale EQUAL 100)
+                set(rd_factor "1")
+            elseif(rd_scale EQUAL 125)
+                set(rd_factor "1.25")
+            else()
+                set(rd_factor "1.5")
+            endif()
+            set(rd_navigation "workspace_navigation_${rd_viewport}_${rd_scale}")
+            add_test(NAME "${rd_navigation}" COMMAND RadarDesk --workspace-navigation-audit --window-size "${rd_viewport}"
+                     --font-size 11 --theme light --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/${rd_navigation}")
+            set_tests_properties("${rd_navigation}" PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_factor}" TIMEOUT 120)
+        endforeach()
+    endforeach()
+    if(WIN32)
+        add_test(NAME workspace_native_frame_windows COMMAND RadarDesk --workspace-native-frame-audit --window-size 900x520 --theme light
+                 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/native-windows")
+        set_tests_properties(workspace_native_frame_windows PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=1" TIMEOUT 90 RUN_SERIAL TRUE)
+    elseif(UNIX AND NOT APPLE)
+        find_program(RD_XVFB_RUN xvfb-run)
+        find_program(RD_OPENBOX openbox)
+        find_program(RD_XDOTOOL xdotool)
+        if(RD_XVFB_RUN AND RD_OPENBOX AND RD_XDOTOOL)
+            add_test(NAME workspace_native_frame_xcb COMMAND "${RD_XVFB_RUN}" -a -s "-screen 0 1600x1000x24"
+                     bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_native_xcb_test.sh" $<TARGET_FILE:RadarDesk>
+                     --workspace-native-frame-audit --window-size 900x520 --theme light
+                     --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/native-xcb")
+            set_tests_properties(workspace_native_frame_xcb PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=xcb;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=1" TIMEOUT 90 RUN_SERIAL TRUE)
+        endif()
+    endif()
     add_test(NAME bookmark_window_gui COMMAND RadarDesk --bookmark-window-audit --window-size 1366x768)
     set_tests_properties(bookmark_window_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
     add_test(NAME bookmark_gui_smoke COMMAND RadarDesk --bookmark-smoke --window-size 1366x768)

@@ -1,3 +1,10 @@
+# RadarDesk 0.10.11-preview · Integrated workbench title, command groups and bookmark navigation
+
+- Supported Windows/X11/Wayland platforms use the workbench menu as title area. Blank space moves the window and the thin outside border resizes it through Qt's native system operations; accessible button and context-menu actions retain normal maximize, minimize, restore and close. Alt+Space provides the workbench window-command fallback.
+- Grouped command toolbar retains direct device, DBC, Trace/UART/Scope/statistics/recording commands. Safety controls are placed before potential toolbar overflow, with a written and keyboard-reachable Stop TX action.
+- Remove the selected current-session bookmark from Explorer right-click, Explorer-scoped Delete, or the bookmark button dropdown. No deletion of raw records or other same-sequence/timestamp archives; project metadata saves the surviving marks.
+- Retains ZLG 200U local `candtu.ini` fix, pinned vendor runtime and strict file-only prerequisites, all prior navigation/DBC/replay functions and version-isolated Windows installation. No claim of real physical multi-monitor, Win11 native hover Snap Layouts flyout, device or live-update installation. [Testing](TESTING.md) · [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases).
+
 # RadarDesk 0.10.10-preview · Preserve the ZLG 200U local runtime INI
 
 - The exact optional local `kerneldlls/devices_property/candtu.ini` may exist after a vendor session. A bounded ordinary-text or BOM UTF-16 file is admitted during repeated file-only checks without rewriting it. Fixed SDK hashes, selector, plugin allowlist, explicit connection consent and device/TX boundaries remain unchanged.

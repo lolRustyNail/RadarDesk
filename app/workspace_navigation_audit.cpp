@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: MIT
+#include "app/workspace_navigation_audit.h"
+#include "app/mainwindow.h"
+#include "ui/theme.h"
+#include "ui/workspace_chrome.h"
+#include <QAction>
+#include <QApplication>
+#include <QContextMenuEvent>
+#include <QCryptographicHash>
+#include <QDebug>
+#include <QDir>
+#include <QDockWidget>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QProcess>
+#include <QScreen>
+#include <QStyleOptionToolButton>
+#include <QTableView>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <QWindow>
+#include <optional>
+#include <QStyle>
+#include <QScrollBar>
+#include <QtMath>
+#include <functional>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <qt_windows.h>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#endif
+
+namespace rd {
+namespace {
+void settle(int ms=0) {
+    if(ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();}
+    QApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+    QApplication::processEvents();
+}
+struct Checks {
+    int n=0;bool good=true;
+    bool operator()(bool result,const QString &label){
+        ++n;good&=result;qInfo().noquote()<<(result?"PASS":"FAIL")<<label;return result;
+    }
+};
+QRect mapped(QWidget *outer,QWidget *inner) {
+    return QRect(outer->mapFromGlobal(inner->mapToGlobal(QPoint())),inner->size());
+}
+bool reachable(QWidget *outer,QWidget *inner) {
+    if(!outer||!inner||!inner->isVisible()||!outer->rect().contains(mapped(outer,inner)))return false;
+    const auto pt=inner->mapTo(outer,inner->rect().center());
+    auto *hit=outer->childAt(pt);
+    return hit&&(hit==inner||inner->isAncestorOf(hit));
+}
+void mouse(QWidget *widget,QEvent::Type type,const QPoint &p,Qt::MouseButton button=Qt::LeftButton){
+    QMouseEvent event(type,QPointF(p),QPointF(widget->mapToGlobal(p)),button,
+        type==QEvent::MouseButtonRelease?Qt::NoButton:button,Qt::NoModifier);
+    QApplication::sendEvent(widget,&event);
+}
+bool click(QWidget *w,const QPoint &p) {
+    if(!w||!w->isVisible()||!w->isEnabled()||!w->rect().contains(p))return false;
+    mouse(w,QEvent::MouseButtonPress,p);mouse(w,QEvent::MouseButtonRelease,p);settle();
+    return true;
+}
+void key(QWidget *w,int code,Qt::KeyboardModifiers mods=Qt::NoModifier) {
+    QKeyEvent down(QEvent::KeyPress,code,mods);QApplication::sendEvent(w,&down);
+    QKeyEvent up(QEvent::KeyRelease,code,mods);QApplication::sendEvent(w,&up);settle();
+}
+QToolButton *button(MainWindow &w,const QString &id) {
+    auto *bar=w.findChild<QToolBar *>("mainToolbar");
+    auto *a=w.findChild<QAction *>(id);
+    return bar&&a?qobject_cast<QToolButton *>(bar->widgetForAction(a)):nullptr;
+}
+bool idle(const MainWindow &w) {
+    const auto *h=w.hub();
+    return !h->externalCanActive()&&!h->txArmed()&&!h->isMockRunning()&&h->health().txDepth==0;
+}
+bool capture(MainWindow &w,const QString &screens,const QString &name){
+    if(screens.isEmpty())return true;
+    return QDir().mkpath(screens)&&w.grab().save(QDir(screens).filePath(name+".png"));
+}
+QPoint toolPoint(QToolButton *b,bool arrow) {
+    if(!b)return {};
+    if(!b->menu())return b->rect().center();
+    QStyleOptionToolButton opt;opt.initFrom(b);opt.rect=b->rect();
+    opt.subControls=QStyle::SC_ToolButton|QStyle::SC_ToolButtonMenu;
+    opt.features=QStyleOptionToolButton::HasMenu|QStyleOptionToolButton::MenuButtonPopup;
+    const auto r=b->style()->subControlRect(QStyle::CC_ToolButton,&opt,
+                            arrow?QStyle::SC_ToolButtonMenu:QStyle::SC_ToolButton,b);
+    return r.isValid()?r.center():QPoint(arrow?b->width()-3:4,b->height()/2);
+}
+bool pickMenu(const std::function<bool()> &open,const QString &name,QPointer<QAction> *stale=nullptr) {
+    QTimer poll,guard;poll.setInterval(35);guard.setSingleShot(true);
+    bool seen=false,triggered=false,invoked=false;
+    QObject::connect(&guard,&QTimer::timeout,&guard,[]{
+        if(auto *popup=qobject_cast<QMenu *>(QApplication::activePopupWidget()))popup->hide();
+    });
+    QObject::connect(&poll,&QTimer::timeout,&poll,[&]{
+        auto *menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if(!menu||!menu->isVisible())return;
+        for(auto *a:menu->actions())if(a->objectName()==name&&a->isEnabled()){
+            const QRect row=menu->actionGeometry(a);
+            if(!row.isValid()||!menu->rect().contains(row))return;
+            seen=true;poll.stop();
+            if(stale){*stale=a;menu->hide();return;}
+            QObject::connect(a,&QAction::triggered,&guard,[&]{triggered=true;});
+            menu->setActiveAction(a);key(menu,Qt::Key_Return);return;
+        }
+    });
+    poll.start();guard.start(1800);invoked=open();settle(60);poll.stop();guard.stop();
+    return invoked&&seen&&(stale?bool(*stale):triggered)&&!QApplication::activePopupWidget();
+}
+QTreeWidgetItem *markItem(QTreeWidget *tree,quint64 seq) {
+    if(tree)for(QTreeWidgetItemIterator it(tree);*it;++it)
+        if((*it)->data(0,Qt::UserRole).toString()=="mark:"+QString::number(seq))return *it;
+    return nullptr;
+}
+std::optional<QPoint> markPoint(QTreeWidget *tree,quint64 seq){
+    auto *item=markItem(tree,seq);
+    if(!item||!tree->isVisible())return {};
+    for(auto *p=item->parent();p;p=p->parent())p->setExpanded(true);
+    tree->scrollToItem(item);settle();
+    item=markItem(tree,seq);
+    if(!item)return {};
+    auto rect=tree->visualItemRect(item).intersected(tree->viewport()->rect());
+    if(!rect.isValid()||tree->itemAt(rect.center())!=item)return {};
+    return rect.center();
+}
+bool markClick(QTreeWidget *tree,quint64 seq) {
+    const auto point=markPoint(tree,seq);
+    return point&&click(tree->viewport(),*point);
+}
+bool markContext(QTreeWidget *tree,quint64 seq){
+    const auto p=markPoint(tree,seq);if(!p)return false;
+    QContextMenuEvent event(QContextMenuEvent::Mouse,*p,tree->viewport()->mapToGlobal(*p));
+    QApplication::sendEvent(tree->viewport(),&event);return true;
+}
+bool clickTrace(MainWindow &w,quint64 seq){
+    auto *pane=w.findChild<QWidget *>("workspacePane_trace");
+    auto *table=pane?pane->findChild<QTableView *>("traceTable"):nullptr;
+    if(!table||!table->isVisible())return false;
+    for(int i=0;i<table->model()->rowCount();++i){
+        const auto idx=table->model()->index(i,0);
+        if(idx.data(Qt::UserRole+1).toULongLong()!=seq)continue;
+        table->scrollTo(idx);settle();
+        const auto p=table->visualRect(idx).intersected(table->viewport()->rect());
+        return p.isValid()&&click(table->viewport(),p.center())&&w.selectedSeq()==seq;
+    }
+    return false;
+}
+QByteArray sha(const QString &path) {
+    QFile f(path);if(!f.open(QIODevice::ReadOnly))return {};
+    return QCryptographicHash::hash(f.readAll(),QCryptographicHash::Sha256);
+}
+QPoint blankCaption(QMenuBar *menu){
+    if(!menu)return {-1,-1};
+    for(int x=8;x<menu->width()-20;++x){
+        const QPoint p(x,menu->height()/2);
+        if(!menu->actionAt(p)&&!menu->childAt(p) &&
+           !menu->actionAt(p+QPoint(15,0))&&!menu->childAt(p+QPoint(15,0)))return p;
+    }
+    return {-1,-1};
+}
+bool toolbarAudit(MainWindow &w,Checks &check,const QString &label,bool longLabels=false) {
+    auto *bar=w.findChild<QToolBar *>("mainToolbar");
+    auto *stop=button(w,"stopAllTx"),*arm=button(w,"workspaceArmAction");
+    const QStringList ids{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle",
+        "recordingToggle","workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction",
+        "stopAllTx","workspaceConfigureDevice","manageDbcMappings","workspaceViewAction_trace","workspaceViewAction_uartDock",
+        "workspaceViewAction_scope","workspaceViewAction_stats"};
+    QList<QRect> rectangles;bool all=true;
+    for(const auto &id:ids){
+        auto *b=button(w,id);const bool visible=reachable(bar,b)&&reachable(&w,b)&&
+            b->focusPolicy()!=Qt::NoFocus&&(!b->toolTip().isEmpty()||!b->accessibleName().isEmpty());
+        all&=visible;if(visible){const auto r=mapped(bar,b);for(const auto &prior:rectangles)all&=!prior.intersects(r);rectangles.append(r);}
+        if(!visible)qInfo().noquote()<<"hidden or clipped"<<id<<(b?b->geometry():QRect());
+    }
+    int stopped=0;
+    if(stop&&reachable(bar,stop)){
+        const auto conn=QObject::connect(stop->defaultAction(),&QAction::triggered,[&]{++stopped;});
+        click(stop,stop->rect().center());QObject::disconnect(conn);
+    }
+    const bool safe=stop&&arm&&stop->isEnabled()&&stop->toolButtonStyle()!=Qt::ToolButtonIconOnly&&
+        arm->toolButtonStyle()!=Qt::ToolButtonIconOnly&&stopped==1&&idle(w);
+    check(all&&bar&&bar->height()<= (w.height()>=800 ? 90 : 60),
+          label+" all grouped command buttons visibly reachable and disjoint in a bounded row");
+    check(safe, label+" written stop/lock and real pointer hit on emergency stop, no TX");
+    if(!longLabels)return all&&safe;
+    return all&&safe;
+}
+}
+int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
+    Checks check;settle(80);auto *bar=w.findChild<QToolBar *>("mainToolbar");
+    auto *menu=w.findChild<QMenuBar *>("workspaceTitleMenu");
+    const QSize original=w.size();
+    if(!check(w.deviceWorkspaceMode()&&bar&&menu&&w.findChild<QToolButton *>("workspaceMaximize")&&idle(w),
+              "real integrated caption and normal workbench, no hardware or TX"))return 1;
+    const auto args=QCoreApplication::arguments();const int sizeArg=args.indexOf("--window-size");
+    if(sizeArg>=0&&sizeArg+1<args.size()){
+        const auto fields=args.at(sizeArg+1).split('x');
+        if(fields.size()==2)check(w.size()==QSize(fields[0].toInt(),fields[1].toInt()),"actual requested logical size retained");
+    }
+    qInfo()<<"NAVIGATION viewport"<<w.size()<<"DPR"<<w.devicePixelRatioF()<<"font"<<qApp->font().pointSizeF();
+    for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
+        theme::setAppearance(*qApp,appearance);settle(50);
+        const QString label=appearance==theme::Appearance::Light?"light":"dark";
+        toolbarAudit(w,check,label);
+        const auto caption=blankCaption(menu);
+        bool controls=caption.x()>=0;
+        for(const auto &name:{"workspaceMinimize","workspaceMaximize","workspaceClose"}){
+            auto *b=w.findChild<QToolButton *>(name);
+            controls&=reachable(menu,b)&&!b->accessibleName().isEmpty()&&b->focusPolicy()==Qt::StrongFocus;
+        }
+        check(controls, label+" caption has a blank drag region and accessible distinct window controls");
+        check(capture(w,screens,label+"-workspace"),label+" actual rendered full workspace capture");
+    }
+    // Worst-width active labels, purely QAction text fixtures, not an arm or
+    // device open. Exercise the exact same QToolButton layout/no-overflow path.
+    const QStringList labelIds{"measurementToggle","recordingToggle","workspaceReplayAction","workspaceArmAction"};
+    const QStringList longTexts{QStringLiteral("停止采集"),QStringLiteral("停止记录"),QStringLiteral("退出回放"),QStringLiteral("CAN TX 已授权")};
+    QStringList originals;
+    for(int i=0;i<labelIds.size();++i){
+        auto *action=w.findChild<QAction *>(labelIds[i]);if(!action)return 1;
+        originals<<action->text();action->setText(longTexts[i]);
+    }
+    QApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+    bool labels=true;for(int i=0;i<labelIds.size();++i)labels&=button(w,labelIds[i])->text()==longTexts[i];
+    check(labels,"active-width label fixture applied to actual buttons without authorizing hardware");
+    toolbarAudit(w,check,"active-width",true);
+    for(int i=0;i<labelIds.size();++i)w.findChild<QAction *>(labelIds[i])->setText(originals[i]);
+    settle();
+    QString device,error;
+    if(!check(w.addWorkspaceDevice(DeviceKind::Zlg200U,"Synthetic offline CAN",{},0,&device,&error)&&idle(w),
+               "offline profile for real device UI, not a device connection"))return 1;
+    auto *measure=button(w,"measurementToggle");auto *dbc=button(w,"manageDbcMappings");
+    auto *trace=button(w,"workspaceViewAction_trace");
+    auto *dock=w.findChild<QDockWidget *>("canDeviceDock");
+    if(!check(measure&&click(measure,measure->rect().center())&&dock&&dock->isVisible()&&idle(w),
+               "actual measurement toolbar opens offline CAN settings without connecting"))return 1;
+    for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
+        theme::setAppearance(*qApp,appearance);settle();
+        check(dock->isVisible()&&idle(w)&&capture(w,screens,appearance==theme::Appearance::Light?"light-device":"dark-device"),
+              "actual device settings in both themes remain offline");
+    }
+    dock->hide();settle();
+    if(!check(dbc&&click(dbc,dbc->rect().center())&&w.workspaceViewVisible("dbc")&&idle(w),
+               "actual DBC shortcut opens existing channel dictionary"))return 1;
+    for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
+        theme::setAppearance(*qApp,appearance);settle();
+        check(w.workspaceViewVisible("dbc")&&idle(w)&&capture(w,screens,appearance==theme::Appearance::Light?"light-dbc":"dark-dbc"),
+              "actual DBC dictionary in both themes");
+    }
+    if(!check(trace&&click(trace,trace->rect().center())&&w.workspaceViewVisible("trace")&&idle(w),
+               "actual Trace toolbar creates independent reader"))return 1;
+    QTemporaryDir dir;const auto a=dir.filePath("a.jsonl"),b=dir.filePath("b.jsonl"),project=dir.filePath("bookmarks.rdp");
+    EventHub fixture;
+    if(!check(dir.isValid()&&fixture.startRecording(a,&error),"isolated synthetic archive fixture"))return 1;
+    for(int i=0;i<3;++i){RawEvent e;e.channel="CAN0";e.can.id=0x501+i;e.can.data=QByteArray(1,char(i));fixture.injectMock(e);settle(5);}
+    settle(60);fixture.stopRecording();const auto originalHash=sha(a);
+    if(!check(!originalHash.isEmpty()&&QFile::copy(a,b)&&sha(b)==originalHash,
+              "two distinct archive paths with identical raw seq and timestamp"))return 1;
+    const auto open=[&](const QString &p){
+        if(!w.openReplayAt(p,&error)||!w.bindWorkspaceView("trace","replay:CAN0",&error))return false;
+        w.showWorkspaceView("trace");settle(50);return w.hub()->snapshot().size()==3&&idle(w);
+    };
+    if(!check(open(a),"open first verified read-only replay"))return 1;
+    auto *tree=w.findChild<QTreeWidget *>("projectTree");
+    auto *mark=button(w,"workspaceBookmarkAction");
+    const auto seq1=w.hub()->snapshot()[0].seq,seq2=w.hub()->snapshot()[1].seq;
+    const auto createMark=[&](quint64 seq){
+        w.showWorkspaceView("trace");settle();
+        return clickTrace(w,seq)&&click(mark,toolPoint(mark,false))&&markItem(tree,seq);
+    };
+    if(!check(mark&&mark->menu()&&createMark(seq1)&&createMark(seq2),
+              "actual bookmark split button main region adds first session raw marks"))return 1;
+    for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
+        theme::setAppearance(*qApp,appearance);settle();
+        check(w.hub()->replayMode()&&idle(w)&&capture(w,screens,appearance==theme::Appearance::Light?"light-replay":"dark-replay"),
+              "native replay controls and bookmark tree in both themes remain TX locked");
+    }
+    if(!check(markClick(tree,seq1),"select first session tree bookmark"))return 1;
+    QPointer<QAction> stale;
+    if(!check(pickMenu([&]{return click(mark,toolPoint(mark,true));},"removeCurrentBookmark",&stale),
+              "actual toolbar arrow opens bookmark dropdown, capture guarded stale action"))return 1;
+    if(!check(open(b)&&createMark(seq1)&&createMark(seq2),"create identical seq/time marks in second independent archive"))return 1;
+    // Late queued action from previous popup must not delete the new session.
+    if(stale)stale->trigger();
+    check(stale&&markItem(tree,seq1)&&markItem(tree,seq2),"stale first-session popup cannot delete same seq/time in second session");
+    if(!check(pickMenu([&]{return markContext(tree,seq1);},"removeTreeBookmark")&&!markItem(tree,seq1)&&markItem(tree,seq2),
+              "actual Explorer right-click removes only second-session selected bookmark"))return 1;
+    if(!check(markClick(tree,seq2)&&tree->hasFocus(),"tree click locates exact source and restores scoped keyboard focus"))return 1;
+    key(tree,Qt::Key_Delete);
+    if(!check(!markItem(tree,seq2)&&open(a)&&markItem(tree,seq1)&&markItem(tree,seq2),
+              "tree Delete removes second-session mark; reopening first keeps both identical raw marks"))return 1;
+    if(!check(markClick(tree,seq1)&&pickMenu([&]{return click(mark,toolPoint(mark,true));},"removeCurrentBookmark")&&
+              !markItem(tree,seq1)&&markItem(tree,seq2),"actual toolbar dropdown removes only current first-session mark"))return 1;
+    if(!check(w.saveProject(project,&error),"save project after bookmark deletions"))return 1;
+    QFile saved(project);if(!saved.open(QIODevice::ReadOnly))return 1;
+    const auto marks=QJsonDocument::fromJson(saved.readAll()).object().value("bookmarksV3").toArray();saved.close();
+    check(marks.size()==1&&marks[0].toObject().value("seq").toString().toULongLong()==seq2&&
+          marks[0].toObject().value("file").toString().endsWith("a.jsonl"),
+          "persisted project contains exactly surviving first-session mark and correct archive reference");
+    w.hub()->leaveReplay();settle();
+    if(!check(w.openProject(project,&error)&&open(b)&&!markItem(tree,seq1)&&!markItem(tree,seq2)&&
+              open(a)&&!markItem(tree,seq1)&&markItem(tree,seq2)&&sha(a)==originalHash&&sha(b)==originalHash&&idle(w),
+              "reopen project and both archives; deletion persisted, raw files unchanged, TX locked"))return 1;
+    check(w.size()==original && toolbarAudit(w,check,"final replay layout"),"logical viewport retained after device, DBC and replay navigation");
+    qInfo()<<"WORKSPACE NAVIGATION"<<check.n<<(check.good?"ALL PASS":"FAIL");return check.good?0:1;
+}
+
+namespace {
+bool closeGeometry(const QRect &a,const QRect &b,int tolerance=3){
+    return qAbs(a.x()-b.x())<=tolerance&&qAbs(a.y()-b.y())<=tolerance&&
+           qAbs(a.width()-b.width())<=tolerance&&qAbs(a.height()-b.height())<=tolerance;
+}
+// Only used in disposable native test runners. No injection is attempted
+// unless our exact foreground test window owns the intended pointer target.
+bool nativeGesture(MainWindow &w,QPoint local,QPoint delta){
+    w.raise();w.activateWindow();settle(160);
+    if(!w.isActiveWindow())return false;
+#ifdef Q_OS_WIN
+    const HWND hwnd=reinterpret_cast<HWND>(w.winId());
+    if(GetForegroundWindow()!=hwnd)return false;
+    RECT client{};if(!GetClientRect(hwnd,&client))return false;
+    const qreal sx=qreal(client.right-client.left)/w.width(),sy=qreal(client.bottom-client.top)/w.height();
+    POINT at{LONG(qRound(local.x()*sx)),LONG(qRound(local.y()*sy))};
+    if(!ClientToScreen(hwnd,&at))return false;
+    if(GetAncestor(WindowFromPoint(at),GA_ROOT)!=hwnd)return false;
+    const LONG dx=LONG(qRound(delta.x()*sx)),dy=LONG(qRound(delta.y()*sy));
+    std::atomic_bool done{false},success{true};
+    std::thread pointer([&]{
+        using namespace std::chrono_literals;
+        const auto send=[&](DWORD flag){INPUT input{};input.type=INPUT_MOUSE;input.mi.dwFlags=flag;return SendInput(1,&input,sizeof(input))==1;};
+        if(GetForegroundWindow()!=hwnd||!SetCursorPos(at.x,at.y)){success=false;done=true;return;}
+        std::this_thread::sleep_for(70ms);
+        if(!send(MOUSEEVENTF_LEFTDOWN)){success=false;done=true;return;}
+        std::this_thread::sleep_for(130ms);
+        if(!SetCursorPos(at.x+dx/2,at.y+dy/2))success=false;
+        std::this_thread::sleep_for(180ms);
+        if(!SetCursorPos(at.x+dx,at.y+dy))success=false;
+        std::this_thread::sleep_for(150ms);
+        if(!send(MOUSEEVENTF_LEFTUP))success=false;
+        done=true;
+    });
+    QEventLoop loop;QTimer timer;timer.setInterval(30);
+    QObject::connect(&timer,&QTimer::timeout,&loop,[&]{if(done)loop.quit();});
+    timer.start();if(!done)loop.exec();pointer.join();settle(220);
+    return success;
+#else
+    if(QGuiApplication::platformName()!="xcb")return false;
+    const QPoint start=w.mapToGlobal(local),mid=start+delta/2,end=start+delta;
+    QProcess pointer;QEventLoop loop;QTimer timer;timer.setSingleShot(true);
+    QObject::connect(&pointer,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),&loop,&QEventLoop::quit);
+    QObject::connect(&timer,&QTimer::timeout,&loop,[&]{pointer.kill();loop.quit();});
+    pointer.start("xdotool",{"mousemove",QString::number(start.x()),QString::number(start.y()),"sleep","0.07","mousedown","1","sleep","0.13",
+        "mousemove",QString::number(mid.x()),QString::number(mid.y()),"sleep","0.18",
+        "mousemove",QString::number(end.x()),QString::number(end.y()),"sleep","0.15","mouseup","1"});
+    timer.start(4000);if(pointer.state()!=QProcess::NotRunning)loop.exec();settle(220);
+    return pointer.state()==QProcess::NotRunning&&pointer.exitStatus()==QProcess::NormalExit&&pointer.exitCode()==0;
+#endif
+}
+}
+int runWorkspaceNativeFrameAudit(MainWindow &w,const QString &screens) {
+    Checks check;settle(200);
+    const QString platform=QGuiApplication::platformName();
+    auto *menu=w.findChild<QMenuBar *>("workspaceTitleMenu");
+    auto *frame=w.findChild<QWidget *>("workspaceResizeFrame");
+    auto *max=w.findChild<QToolButton *>("workspaceMaximize");
+    auto *min=w.findChild<QToolButton *>("workspaceMinimize");
+    auto *close=w.findChild<QToolButton *>("workspaceClose");
+    if(!check((platform=="windows"||platform=="xcb")&&w.windowFlags().testFlag(Qt::FramelessWindowHint)&&menu&&frame&&max&&min&&close,
+              "actual native titleless top-level window, custom controls and platform resize border"))return 1;
+    auto *screen=w.windowHandle()?w.windowHandle()->screen():nullptr;
+    if(!screen)return 1;
+    const auto avail=screen->availableGeometry();
+    qInfo()<<"native platform"<<platform<<"screen count"<<QGuiApplication::screens().size()
+           <<"screen"<<screen->geometry()<<"work area"<<avail<<"DPR"<<w.devicePixelRatioF();
+    w.resize(qMin(1100,qMax(900,avail.width()-120)),qMin(690,qMax(520,avail.height()-120)));
+    w.move(avail.topLeft()+QPoint(22,28));w.raise();w.activateWindow();settle(250);
+    const auto initial=w.geometry();
+    const QPoint blank=blankCaption(menu);
+    if(!check(blank.x()>=0&&frame->isVisible()&&frame->mask().contains(QPoint(w.width()-2,w.height()-2))&&
+              !frame->mask().contains(w.rect().center()),"real blank drag region and eight-edge/corner overlay excludes workspace content"))return 1;
+    // Actual pointer gestures on the disposable runner trigger QWindow's
+    // system move/resize, not a programmatic setGeometry shortcut.
+    const bool moved=nativeGesture(w,menu->mapTo(&w,blank),QPoint(42,34));
+    const auto afterMove=w.geometry();
+    check(moved&&(afterMove.topLeft()-initial.topLeft()).manhattanLength()>=10&&
+          afterMove.size()==initial.size(),"native empty-title drag moves real window without changing size");
+    const bool resized=nativeGesture(w,QPoint(w.width()-2,w.height()-2),QPoint(42,34));
+    const auto restored=w.geometry();
+    check(resized&&restored.width()>=afterMove.width()+8&&restored.height()>=afterMove.height()+8,
+          "native bottom-right border drag actually resizes window");
+    check(capture(w,screens,"native-normal-after-gesture"),"native restored geometry capture");
+    if(!check(click(max,max->rect().center()),"real custom maximize button click"))return 1;
+    settle(260);screen=w.windowHandle()->screen();
+    const auto work=screen->availableGeometry(),maximized=w.geometry();
+    const bool maximizedInWorkArea=w.isMaximized()&&!frame->isVisible()&&
+      work.adjusted(-3,-3,3,3).contains(maximized)&&maximized.width()>=work.width()-6&&maximized.height()>=work.height()-6;
+    check(maximizedInWorkArea&&max->accessibleName()==QStringLiteral("还原"),
+          "native maximize fills available work area (not full-screen), hides resize mask and updates accessibility");
+    check(capture(w,screens,"native-maximized"),"native maximized capture");
+    check(click(max,max->rect().center()),"real restore button click");settle(260);
+    check(!w.isMaximized()&&closeGeometry(w.geometry(),restored)&&frame->isVisible(),
+          "native restore preserves normal position and size, resize border returns");
+    // Titleless fallback menu uses the same ordinary Qt window state path.
+    const QPoint point=blankCaption(menu);
+    check(point.x()>=0&&pickMenu([&]{
+        QContextMenuEvent e(QContextMenuEvent::Mouse,point,menu->mapToGlobal(point));
+        QApplication::sendEvent(menu,&e);return true;
+    },"workspaceWindowMaximize"),"actual empty-title context menu exposes and invokes window command");
+    settle(220);check(w.isMaximized(),"window context menu maximizes natively");
+    max->setFocus(Qt::TabFocusReason);key(max,Qt::Key_Space);settle(220);
+    check(!w.isMaximized()&&closeGeometry(w.geometry(),restored),"keyboard focus and Space restore accessible maximize button");
+    check(pickMenu([&]{key(menu,Qt::Key_Space,Qt::AltModifier);return true;},"workspaceWindowMaximize"),
+          "Alt+Space keyboard route opens accessible window menu");
+    settle(180);check(w.isMaximized(),"keyboard window menu maximizes");
+    check(click(max,max->rect().center()),"restore after keyboard command");settle(180);
+    check(click(min,min->rect().center()),"real minimize button click");settle(160);
+    check(w.isMinimized(),"native minimize state reached");
+    w.showNormal();w.raise();w.activateWindow();settle(220);
+    check(!w.isMinimized()&&closeGeometry(w.geometry(),restored)&&idle(w),"native normal state restored after minimize; no device/TX");
+    check(toolbarAudit(w,check,"native restored"),"actual native emergency stop remains reachable");
+    qInfo()<<"WORKSPACE NATIVE FRAME"<<check.n<<(check.good?"ALL PASS":"FAIL")
+           <<"physical multi-monitor and OS hover snap flyout not exercised by single-screen runner";
+    return check.good?0:1;
+}
+} // namespace rd

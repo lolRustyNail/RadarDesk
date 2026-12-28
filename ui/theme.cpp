@@ -150,6 +150,10 @@ QWidget { color:@text@; selection-background-color:@selection@; selection-color:
 QWidget:disabled { color:@disabledText@; }
 QToolTip { color:@tooltipText@; background:@tooltipFill@; border:1px solid @tooltipLine@; border-radius:0px; padding:5px 8px; }
 QMenuBar { background:@chrome@; color:@text@; border-bottom:1px solid @line@; padding:2px 8px; }
+QMenuBar#workspaceTitleMenu { padding:0; }
+QMenuBar#workspaceTitleMenu QToolButton { padding:0; }
+QToolButton#workspaceClose:hover { background:@danger@; }
+QMenuBar QLabel#workbenchWordmark { color:@accent@; font-weight:600; }
 QMenuBar::item { background:transparent; padding:3px 10px; color:@secondary@; border-radius:0px; }
 QMenuBar::item:selected,QMenuBar::item:pressed { background:@hover@; color:@text@; }
 QMenu { background:@surface@; border:1px solid @line@; border-radius:0px; padding:4px; }
@@ -196,6 +200,9 @@ QToolButton[rdRole="ribbonTab"]:focus,QPushButton[rdRole="ribbonTab"]:focus,QToo
 QToolButton[rdRole="ribbonTab"]:disabled,QPushButton[rdRole="ribbonTab"]:disabled,QToolButton[rdRole="desktopTab"]:disabled,QPushButton[rdRole="desktopTab"]:disabled { color:@disabledText@; background:@disabledFill@; border-color:@disabledLine@; }
 QToolBar#mainToolbar,QWidget#mainToolbar { background:@chrome@; border:0; border-bottom:1px solid @line@; padding:1px 3px; spacing:2px; }
 QToolBar#mainToolbar QToolButton { padding:4px 7px; }
+QToolBar#mainToolbar[commandGroups="true"] { background:@surface@; padding:1px 4px; spacing:1px; }
+QToolBar#mainToolbar[commandGroups="true"] QToolButton { padding:1px 4px; }
+QToolBar#mainToolbar[commandGroups="true"]::separator { margin:3px 5px; }
 QToolButton#workspaceTxState:disabled { color:@secondary@; background:@surface@; border:1px solid @line@; }
 /* Workspace activity rail and custom toolbar containers. */
 QWidget[rdRole="rail"] { background:@chromeStrong@; border:0; border-right:1px solid @line@; }
@@ -564,6 +571,13 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         path({{5, 13}, {5, 20}, {19, 20}, {19, 13}});
         line(12, 15, 12, 3);
         path({{8, 7}, {12, 3}, {16, 7}});
+    } else if (n == "device") {
+        rect(3, 5, 18, 14, 2);
+        line(3, 12, 21, 12);
+        for (int y : {8, 16}) {
+            line(6, y, 7, y);
+            line(11, y, 17, y);
+        }
     } else if (n == "serial") {
         path({{2, 6}, {22, 6}, {19, 18}, {5, 18}, {2, 6}});
         for (int x : {7, 12, 17}) line(x, 10, x, 10.5);

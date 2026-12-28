@@ -434,6 +434,8 @@ class MainWindow final : public QMainWindow {
     void pinWatch();
     void goMarker(quint64 seq);
     void markerStep(int delta);
+    QAction *bookmarkRemovalAction(QMenu *menu, quint64 seq);
+    void removeCurrentBookmark(quint64 seq);
     void exportSession();
     void exportFaultWindow();
     void chooseRecoverTrace();
