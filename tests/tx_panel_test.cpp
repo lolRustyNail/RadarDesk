@@ -10,6 +10,8 @@
 #include <QSplitter>
 #include <QComboBox>
 #include <QTableWidget>
+#include <QHeaderView>
+#include <QFontMetrics>
 #include <QJsonArray>
 #include <QMessageBox>
 #include <QTemporaryDir>
@@ -492,6 +494,19 @@ int main(int argc, char **argv) {
                                                        && w->isVisibleTo(&managed);};
             check(clickArea(ms)&&clickArea(grid)&&clickArea(managed.findChild<QPushButton*>("txStopAll")),
                   "manual send, bytes and STOP visible in normal editor");
+            const QFont oldHeader=mt->horizontalHeader()->font();
+            QFont larger=oldHeader; larger.setPointSize(13); mt->horizontalHeader()->setFont(larger);
+            for (int w : {900, 660, 1200}) {
+                managed.resize(w,520); app.processEvents(); app.processEvents();
+                const auto *counter=managed.findChild<QLabel*>("txPlanSummary");
+                const auto headerText=mt->horizontalHeaderItem(9)->text();
+                check(mt->columnWidth(9)>=QFontMetrics(larger).horizontalAdvance(headerText)+8 &&
+                      counter->fontMetrics().horizontalAdvance(counter->text())<=counter->contentsRect().width() &&
+                      counter->toolTip().contains(QStringLiteral("SDK")) && clickArea(ms) &&
+                      clickArea(managed.findChild<QPushButton*>("txStopAll")),
+                      "HEX heading and summary remain readable without shrinking text or covering actions");
+            }
+            mt->horizontalHeader()->setFont(oldHeader); managed.resize(940,550); app.processEvents();
         }
         ms->click(); waitMs(140);
         check(!confirmations && actual.size()==1 && actual.first().id==0x011 && actual.first().fd &&
