@@ -1,0 +1,29 @@
+name: Isolated public Windows upgrade evidence
+on:
+  push:
+    branches:
+      - dot/night-updater-public-e2e
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-upgrade:
+    if: github.repository == 'lolRustyNail/RadarDesk' && github.ref_name == 'dot/night-updater-public-e2e' && github.event.repository.private == false
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Public .11 upgrade through unchanged installed application
+        shell: powershell
+        run: ./tests/windows_public_upgrade_e2e.ps1 -Scratch "$env:RUNNER_TEMP/RadarDesk public upgrade"
+      - name: Retain isolated upgrade evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: RadarDesk-public-upgrade-evidence
+          path: |
+            ${{ runner.temp }}/RadarDesk public upgrade/evidence/
+          if-no-files-found: warn
+          retention-days: 7
