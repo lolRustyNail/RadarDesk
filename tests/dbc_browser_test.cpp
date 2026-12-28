@@ -8,6 +8,10 @@
 #include <QDebug>
 #include <QApplication>
 #include <QTableView>
+#include <QHeaderView>
+#include <QScrollBar>
+#include <QStyleOptionHeader>
+#include <QStyle>
 #include <QAbstractItemModel>
 #include <QComboBox>
 #include <QLineEdit>
@@ -118,6 +122,31 @@ int main(int argc, char **argv) {
           "theme switch preserves selected field and emits no watch");
     if (argc > 2)
         check(browser.grab().save(QString::fromLocal8Bit(argv[2])), "native dark dictionary screenshot");
+    // Make each actual table as narrow as an embedded workbench pane. The
+    // sort arrow and full Chinese name must fit even when its stretch column
+    // has no free width, and remaining columns must still be scrollable.
+    const int originalPoints = app.font().pointSize();
+    theme::setInterfacePointSize(app, 11);
+    browser.refreshTheme();
+    for (const auto pair : {qMakePair(msgs, 1), qMakePair(sigs, 0)}) {
+        auto *table = pair.first;
+        auto *header = table->horizontalHeader();
+        const int oldMax = table->maximumWidth();
+        table->setMaximumWidth(190);
+        app.processEvents();
+
+        QStyleOptionHeader option;
+        option.initFrom(header);
+        option.section = pair.second;
+        option.orientation = Qt::Horizontal;
+        option.text = table->model()->headerData(pair.second, Qt::Horizontal).toString();
+        option.sortIndicator = QStyleOptionHeader::SortDown;
+        const int need = header->style()->sizeFromContents(QStyle::CT_HeaderSection, &option, {}, header).width();
+        check(header->sectionSize(pair.second) >= need && table->horizontalScrollBar()->maximum() > 0,
+              "narrow DBC column fits its complete styled heading and sorting arrow; overflow scrolls");
+        table->setMaximumWidth(oldMax);
+    }
+    theme::setInterfacePointSize(app, originalPoints);
     theme::setAppearance(app, theme::Appearance::Light);
     browser.refreshTheme();
     search->setText("Level");
