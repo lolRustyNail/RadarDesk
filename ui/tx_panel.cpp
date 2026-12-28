@@ -1365,7 +1365,9 @@ void TxPanel::rebuildSignalEditors() {
         return;
     const DbcMessage &m = databases_[currentDbIndex()].messages().at(idx);
     if (mode_->currentIndex() == 0) {
-        const QSignalBlocker bi(id_), bf(idFormat_), bt(frame_);
+        // A long DBC message may force Classic -> FD. Let the RAW payload
+        // editor observe that format change so its next DLC menu is accurate.
+        const QSignalBlocker bi(id_), bf(idFormat_);
         id_->setText(formatId(m.id));
         idFormat_->setCurrentIndex(m.extended ? 1 : 0);
         if (m.length > 8)

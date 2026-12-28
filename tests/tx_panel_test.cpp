@@ -730,6 +730,24 @@ int main(int argc, char **argv) {
         guarded.endExternalCan();
 
     }
+    {
+        EventHub offline;
+        offline.setMockAllowed(false);
+        TxPanel editor(&offline);
+        editor.setWorkspaceBinding("CAN0",false);
+        QString err;
+        check(editor.loadDbc("CAN0",fixture,&err),"offline transition fixture has a 12-byte DBC message");
+        auto *modeBox=editor.findChild<QComboBox *>("txMode");
+        auto *formatBox=editor.findChild<QComboBox *>("txFrameFormat");
+        auto *lengthBox=editor.findChild<QComboBox *>("txLength");
+        auto *payload=editor.findChild<QLineEdit *>("txRawHex");
+        modeBox->setCurrentIndex(1); formatBox->setCurrentIndex(1); payload->setText("01 02");
+        check(lengthBox->findData(64)<0,"classic editor offers only valid short lengths");
+        modeBox->setCurrentIndex(0); modeBox->setCurrentIndex(1);
+        check(formatBox->currentIndex()==0 && lengthBox->findData(64)>=0 && lengthBox->currentData().toInt()==2 &&
+              payload->text()=="01 02" && !offline.txArmed() && offline.health().txDepth==0,
+              "return from long DBC to RAW refreshes FD DLC choices without modifying any bytes or sending");
+    }
     dialogGuard.stop();
     check(confirmations==0,"no editor, saved row or CAN CLI send confirmation dialogs");
     return failures ? 1 : 0;
