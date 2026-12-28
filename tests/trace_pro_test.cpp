@@ -5,6 +5,8 @@
 #include <QImage>
 #include <QColor>
 #include <QTableView>
+#include <QHeaderView>
+#include <QPushButton>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
@@ -212,6 +214,54 @@ int main(int argc, char **argv) {
     bulkHub.eventBatch({ev(10002, 10002, 10002, 0x300, QByteArray("B"))});
     check(value(bm, 10002, 9).toULongLong() == 10000 && value(bm, 10002, 8, MaskRole).toULongLong() == 1,
           "incremental aggregate changes and rolling stats");
+    // Opposite arrival and ID order, then a new payload for the earlier ID.
+    // A grouped table that still sorts by arrival passes row-count checks but jumps here.
+    EventHub monitored;
+    TracePanel viewer(&monitored), peer(&monitored);
+    auto *rx = viewer.findChild<QTableView *>("traceTable");
+    auto *other = peer.findChild<QTableView *>("traceTable");
+    auto *clearView = viewer.findChild<QPushButton *>("traceClearDisplay");
+    auto *restore = viewer.findChild<QPushButton *>("traceRestoreDisplay");
+    auto *empty = viewer.findChild<QLabel *>("traceEmptyHint");
+    auto *footer = viewer.findChild<QLabel *>("traceStatus");
+    check(rx && other && clearView && restore && empty && footer, "native RX controls");
+    QString receiveLog = temp.filePath("receive.jsonl");
+    check(monitored.startRecording(receiveLog, &err), "record isolated synthetic source through real hub");
+    auto deliver = [&](quint32 id, const QByteArray &data) {
+        RawEvent e; e.channel = "CAN0"; e.can.id = id; e.can.data = data; monitored.injectMock(e);
+        QEventLoop wait; QTimer::singleShot(100, &wait, &QEventLoop::quit); wait.exec();
+    };
+    viewer.showAggregate(true);
+    deliver(0x231, "B"); deliver(0x091, "A");
+    auto *rm = rx->model();
+    check(rx->horizontalHeader()->sortIndicatorSection() == 3 && rm->rowCount() == 2 &&
+          rm->index(0,3).data().toString() == formatId(0x091), "fixed numerical IDs independent of arrival");
+    const auto oldLow = rm->index(0,0).data(SeqRole).toULongLong();
+    deliver(0x231, "b"); deliver(0x091, "a");
+    check(rm->index(0,3).data().toString() == formatId(0x091) && rm->index(0,9).data().toInt() == 2 &&
+          rm->index(0,0).data(SeqRole).toULongLong() > oldLow &&
+          rx->horizontalHeader()->visualIndex(8) < rx->horizontalHeader()->visualIndex(16),
+          "latest payload updates in place and detailed interval columns never precede payload");
+    viewer.showAggregate(false);
+    check(rx->horizontalHeader()->sortIndicatorSection() == 0 && rm->rowCount() == 4,
+          "chronological order restored when leaving fixed-ID mode");
+    viewer.setFrozen(true); deliver(0x300, "C");
+    check(rm->rowCount() == 4 && other->model()->rowCount() == 5, "freeze is local while recording continues");
+    clearView->click();
+    check(rm->rowCount() == 0 && empty->text().contains(QStringLiteral("已清屏")) &&
+          other->model()->rowCount() == 5 && restore->isEnabled(), "clear display only, including frames arriving while frozen");
+    deliver(0x300, "D"); viewer.setFrozen(false);
+    check(rm->rowCount() == 1 && rm->index(0,8).data().toString() == hexBytes(QByteArray("D")) &&
+          !rm->index(0,8).data(ComparedRole).toBool() && other->model()->rowCount() == 6 &&
+          footer->text().contains("RX 1 / TX 0"), "unfreeze keeps cutoff and never compares with a pre-clear byte");
+    restore->click();
+    check(rm->rowCount() == 6 && !restore->isEnabled() && footer->text().contains("RX 6 / TX 0"),
+          "restore exact retained cache without duplicate events");
+    monitored.stopRecording();
+    EventHub replay;
+    check(replay.loadReplay(receiveLog, &err) && replay.replayArchiveEventCount() == 6 &&
+          !monitored.txArmed() && !replay.txArmed() && !monitored.externalCanActive(),
+          "recorded file still contains all six frames; no device or TX");
     // Actual native rendering for visual inspection, not a hardware trace.
     bulk.resize(1170, 470);
     bulk.show();

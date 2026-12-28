@@ -114,7 +114,16 @@ class TracePanel : public QWidget {
     QCheckBox *frozenCheck_, *follow_, *changedOnly_;
     QTimer *filterTimer_;
     QLineEdit *search_;
-    QLabel *status_, *filterStatus_;
+    QLabel *status_, *filterStatus_, *emptyHint_;
+    QPushButton *restoreDisplay_;
+    // A display boundary is local to this instance and source/session; never saved to a project.
+    quint64 displayCutoff_ = 0, lastObserved_ = 0;
+    int chronologicalSort_ = 0;
+    Qt::SortOrder chronologicalOrder_ = Qt::AscendingOrder;
+    bool switchingSort_ = false;
+    void changeViewSort(bool aggregate);
+    void clearDisplayedFrames();
+    void restoreDisplayedFrames();
     // Same actual controls move between wide rows and compact tools. The table,
     // proxy/model, filters and selection never change as a result of layout.
     QWidget *wideFilterHost_ = nullptr, *wideActionHost_ = nullptr, *compactHost_ = nullptr;

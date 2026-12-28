@@ -61,7 +61,7 @@ namespace rd {
 namespace {
 struct ViewInfo { ViewKind kind; const char *id; const char *name; const char *icon; const char *hint; };
 const ViewInfo views[] = {
-    {ViewKind::Trace,"trace","CAN Trace · 报文监视","trace","按已绑定 CAN 通道查看原始帧及聚合统计"},
+    {ViewKind::Trace,"trace","CAN 接收 · 报文监视","trace","按通道监视原始帧或固定 ID；方向可筛选 RX / TX；仅改变显示"},
     {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，发送需真实设备会话单独授权"},
     {ViewKind::Log,"logDock","CAN Log · 只收日志","log","独立 RX ID；此控件永不发送"},
     {ViewKind::Uart,"uartDock","UART · 串口终端","serial","绑定一个真实串口；收发权限独立"},
@@ -393,7 +393,8 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     configureDevice->setObjectName("workspaceConfigureDevice");configureDevice->setIconText(QStringLiteral("设备"));
     configureDevice->setToolTip(QStringLiteral("配置设备 · 空工程中添加设备"));
     manageDbc->setIconText(QStringLiteral("DBC"));
-    viewCommands[ViewKind::Trace]->setIconText(QStringLiteral("报文"));
+    viewCommands[ViewKind::Trace]->setIconText(QStringLiteral("CAN RX"));
+    viewCommands[ViewKind::Trace]->setToolTip(QStringLiteral("CAN 接收 · 报文监视：按时间或固定 ID 显示；不打开设备、不发送"));
     viewCommands[ViewKind::Uart]->setIconText(QStringLiteral("串口"));
     viewCommands[ViewKind::Scope]->setIconText(QStringLiteral("曲线"));
     viewCommands[ViewKind::Statistics]->setIconText(QStringLiteral("统计"));

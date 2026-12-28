@@ -816,6 +816,7 @@ class TraceModel : public QAbstractTableModel {
         const auto &r = visibleRows().at(row);
         return r.compared && (r.mask || r.lengthChanged);
     }
+    int txCount() const { return txCount_; }
     int rawCount() const {
         return raw_.size();
     }
@@ -831,6 +832,7 @@ class TraceModel : public QAbstractTableModel {
     QHash<QString, QHash<quint64, QString>> dbcNames_;
     bool aggregate_ = false;
     quint64 rolled_ = 0, highestSeq_ = 0, nextSegment_ = 0;
+    int txCount_ = 0;
     const QVector<Row> &visibleRows() const {
         return aggregate_ ? groups_ : raw_;
     }
@@ -846,6 +848,7 @@ class TraceModel : public QAbstractTableModel {
         stats_.clear();
         progress_.clear();
         rolled_ = highestSeq_ = nextSegment_ = 0;
+        txCount_ = 0;
     }
     quint64 observe(const RawEvent &e, QString &gap) {
         if (e.sourceKey.isEmpty()) {
@@ -919,6 +922,7 @@ class TraceModel : public QAbstractTableModel {
         return true;
     }
     void addStat(const Row &r) {
+        txCount_ += int(r.event.tx);
         auto &g = stats_[key(r.event)];
         ++g.count;
         g.latest = r;
@@ -929,6 +933,7 @@ class TraceModel : public QAbstractTableModel {
         }
     }
     void removeStat(const Row &r) {
+        txCount_ -= int(r.event.tx);
         auto it = stats_.find(key(r.event));
         if (it == stats_.end())
             return;
@@ -1002,6 +1007,18 @@ class TraceProxy : public QSortFilterProxyModel {
     }
 
   protected:
+    // Do not use the changing timestamp as a tiebreaker for equal numeric IDs.
+    bool lessThan(const QModelIndex &a, const QModelIndex &b) const override {
+        if (a.column() != 3 || b.column() != 3) return QSortFilterProxyModel::lessThan(a, b);
+        const auto *m = static_cast<const TraceModel *>(sourceModel());
+        const auto &x = m->eventAt(a.row()), &y = m->eventAt(b.row());
+        if (x.can.id != y.can.id) return x.can.id < y.can.id;
+        if (x.channel != y.channel) return x.channel < y.channel;
+        if (x.can.extended != y.can.extended) return x.can.extended < y.can.extended;
+        if (x.can.fd != y.can.fd) return x.can.fd < y.can.fd;
+        if (x.tx != y.tx) return x.tx < y.tx;
+        return x.sourceKey < y.sourceKey;
+    }
     bool filterAcceptsRow(int row, const QModelIndex &) const override {
         const auto *model = static_cast<const TraceModel *>(sourceModel());
         return acceptsEvent(model->eventAt(row), model->changedAt(row));
@@ -1103,12 +1120,13 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     hex_->setMaximumWidth(170);
     hex_->setMinimumWidth(80);
     hex_->setMaxLength(512);
-    view_ = choices(this, {QStringLiteral("时间顺序"), QStringLiteral("按 ID 汇总")});
+    view_ = choices(this, {QStringLiteral("时间顺序"), QStringLiteral("固定 ID 汇总")});
     view_->setObjectName("traceView");
     view_->setToolTip(QStringLiteral("汇总按来源、通道、ID、帧格式、方向分组；次数为原始滚动缓存内的组计数，"
                                      "筛选基于该组最新帧。原始帧追溯和 CSV 请切换时间顺序。"));
     frozenCheck_ = new QCheckBox(QStringLiteral("冻结显示"), this);
     frozenCheck_->setObjectName("traceFreeze");
+    frozenCheck_->setToolTip(QStringLiteral("暂停本窗口显示，后台接收和记录继续；解除冻结后显示当前缓存。"));
     changedOnly_ = new QCheckBox(QStringLiteral("仅变化"), this);
     changedOnly_->setObjectName("traceChangedOnly");
     changedOnly_->setToolTip(
@@ -1215,6 +1233,17 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     auto *morePanel = new QWidget(moreMenu);
     auto *moreLayout = new QVBoxLayout(morePanel);
     moreLayout->setContentsMargins(5, 5, 5, 5);
+    auto *clearDisplay = new QPushButton(QStringLiteral("清空本窗显示"), morePanel);
+    clearDisplay->setObjectName(QStringLiteral("traceClearDisplay"));
+    clearDisplay->setToolTip(QStringLiteral("仅从此刻重新观察；不删除原始记录，不影响其他窗口。"));
+    restoreDisplay_ = new QPushButton(QStringLiteral("恢复保留帧"), morePanel);
+    restoreDisplay_->setObjectName(QStringLiteral("traceRestoreDisplay"));
+    restoreDisplay_->setToolTip(QStringLiteral("重新显示当前来源仍在缓存内的帧；不会打开、回退或改写记录。"));
+    restoreDisplay_->setEnabled(false);
+    moreLayout->addWidget(clearDisplay);
+    moreLayout->addWidget(restoreDisplay_);
+    connect(clearDisplay, &QPushButton::clicked, this, [this, moreMenu] { moreMenu->hide(); clearDisplayedFrames(); });
+    connect(restoreDisplay_, &QPushButton::clicked, this, [this, moreMenu] { moreMenu->hide(); restoreDisplayedFrames(); });
     moreLayout->addWidget(copy);
     moreLayout->addWidget(exportCsv);
     auto *moreAction = new QWidgetAction(moreMenu);
@@ -1381,6 +1410,17 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
             columnWidths_[logical] = size;
         emit configChanged();
     });
+    // Inside the native viewport: no rows displaced and no fabricated data.
+    emptyHint_ = new QLabel(table_->viewport());
+    emptyHint_->setObjectName(QStringLiteral("traceEmptyHint"));
+    theme::setRole(emptyHint_, QStringLiteral("muted"));
+    emptyHint_->setWordWrap(true);
+    emptyHint_->setAlignment(Qt::AlignCenter);
+    emptyHint_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    emptyHint_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    auto *emptyLayout = new QVBoxLayout(table_->viewport());
+    emptyLayout->setContentsMargins(4, 0, 4, 0);
+    emptyLayout->addWidget(emptyHint_);
     layout->addWidget(table_, 1);
     status_ = elidingStatusLabel(QStringLiteral("单接收源 / 只过滤显示"), this);
     status_->setObjectName("traceStatus");
@@ -1413,7 +1453,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     connect(id_, &QLineEdit::textChanged, this, delayed);
     connect(hex_, &QLineEdit::textChanged, this, delayed);
     connect(follow_, &QCheckBox::toggled, this, [this](bool on) {
-        if (on) {
+        if (on && view_->currentIndex() == 0) {
             if (table_->horizontalHeader()->sortIndicatorSection() != 0)
                 table_->sortByColumn(0, Qt::AscendingOrder);
             followLatest();
@@ -1429,6 +1469,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     });
     connect(table_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this,
             [this](int col, Qt::SortOrder) {
+                if (switchingSort_ || view_->currentIndex() == 1) return;
                 if (col != 0)
                     follow_->setChecked(false);
                 else
@@ -1441,6 +1482,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     connect(copyAction, &QAction::triggered, this, &TracePanel::copySelection);
     connect(view_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int i) {
         QSignalBlocker selection(table_->selectionModel());
+        changeViewSort(i == 1);
         model_->aggregate(i == 1);
         updatePeriodColumns(i == 1);
         refreshStatus();
@@ -1460,15 +1502,16 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         filtersChanged();
     });
     connect(hub_, &EventHub::eventBatch, this, [this](const QVector<RawEvent> &b) {
+        if (!b.isEmpty()) lastObserved_ = std::max(lastObserved_, b.constLast().seq);
         if (!workspaceManaged_)
             for (const auto &e : b)
                 if (!e.serial && channel_->findText(e.channel) < 0)
                     channel_->addItem(e.channel);
         if (!frozen_) {
             QSignalBlocker selection(table_->selectionModel());
-            if (!workspaceManaged_)
+            if (!workspaceManaged_ && !displayCutoff_)
                 model_->append(b);
-            else if ((workspaceReplay_ && hub_->replayMode()) ||
+            else if (!workspaceManaged_ || (workspaceReplay_ && hub_->replayMode()) ||
                      (workspaceOnline_ && !workspaceReplay_ && !hub_->replayMode() &&
                       hub_->externalCanGeneration() == workspaceGeneration_ &&
                       hub_->externalCanChannels().contains(workspaceChannel_))) {
@@ -1483,6 +1526,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         refreshStatus();
     });
     connect(hub_, &EventHub::reset, this, [this] {
+        displayCutoff_ = lastObserved_ = 0; // sequence numbers can repeat after a seek or a new scene
         lastNotifiedSeq_ = sharedCursorSeq_ = 0;
         ++sceneGeneration_;
         linkMessage_.clear();
@@ -1538,7 +1582,7 @@ void TracePanel::refreshStatus() {
         cursor = (exact ? QStringLiteral("联动 #%1 · 准确同帧（时间列青线）")
                         : QStringLiteral("联动 #%1 · 当前视图无准确同帧")).arg(sharedCursorSeq_);
     }
-    setElidingStatus(status_,
+    const QString summary =
         (err.isEmpty() ? QString() : err + QStringLiteral(" · ")) +
         (cursor.isEmpty() ? QString() : cursor + QStringLiteral(" | ")) +
         (linkMessage_.isEmpty() ? QString() : linkMessage_ + QStringLiteral(" | ")) +
@@ -1564,7 +1608,25 @@ void TracePanel::refreshStatus() {
             .arg(model_->rolled() ? QStringLiteral(" · 视图裁剪 %1 帧（非采集丢包）").arg(model_->rolled())
                                   : QString())
             .arg((frozen_ ? QStringLiteral(" · 显示已冻结") : QString()) +
-                 (changedOnly_->isChecked() ? QStringLiteral(" · 仅已知变化") : QString())));
+                 (changedOnly_->isChecked() ? QStringLiteral(" · 仅已知变化") : QString()));
+    const auto tally = QStringLiteral(" · RX %1 / TX %2").arg(model_->rawCount() - model_->txCount()).arg(model_->txCount());
+    const auto local = displayCutoff_ ? QStringLiteral(" · 已清屏") : QString();
+    setElidingStatus(status_, summary + tally + local);
+    restoreDisplay_->setEnabled(displayCutoff_ != 0);
+    if (proxy_->rowCount()) {
+        emptyHint_->hide();
+    } else {
+        const QString hint = !err.isEmpty() ? QStringLiteral("筛选格式有误，请检查 ID 或 HEX")
+            : workspaceManaged_ && workspaceChannel_.isEmpty() ? QStringLiteral("未绑定来源 · 请在窗口上方选择 CAN 通道")
+            : model_->rawCount() ? QStringLiteral("没有符合筛选的报文 · 可点“重置”清除筛选")
+            : displayCutoff_ ? QStringLiteral("本窗已清屏 · 更多 → 恢复保留帧")
+            : frozen_ ? QStringLiteral("显示已冻结 · 取消冻结以查看当前缓存")
+            : workspaceReplay_ || hub_->replayMode() ? QStringLiteral("此回放位置暂无 CAN 报文")
+            : workspaceManaged_ && !workspaceOnline_ ? QStringLiteral("通道离线 · 可配置只听采集或打开回放")
+            : QStringLiteral("等待 CAN 报文");
+        if (emptyHint_->text() != hint) emptyHint_->setText(hint);
+        emptyHint_->show();
+    }
     status_->setToolTip(status_->text() +
         QStringLiteral("\n橙底标出与已知前帧不同的字节。周期按 PC 到达时间计算，不代表总线负载。"));
     refreshCompactSummary(cursor);
@@ -1578,6 +1640,7 @@ void TracePanel::refreshTheme() {
     scheduleAdaptiveLayout();
 }
 bool TracePanel::acceptsWorkspaceEvent(const RawEvent &e) const {
+    if (displayCutoff_ && e.seq <= displayCutoff_) return false;
     if (!workspaceManaged_)
         return true;
     if (workspaceChannel_.isEmpty() || e.serial || e.channel != workspaceChannel_)
@@ -1591,7 +1654,7 @@ bool TracePanel::acceptsWorkspaceEvent(const RawEvent &e) const {
 }
 QVector<RawEvent> TracePanel::workspaceSnapshot() const {
     auto events = hub_->snapshot();
-    if (workspaceManaged_)
+    if (workspaceManaged_ || displayCutoff_)
         events.erase(std::remove_if(events.begin(), events.end(),
                                     [this](const RawEvent &e) { return !acceptsWorkspaceEvent(e); }), events.end());
     return events;
@@ -1622,6 +1685,7 @@ void TracePanel::setWorkspaceBinding(const QString &channel, bool online, quint6
     workspaceReplay_ = replaySource;
     workspaceOnline_ = active;
     if (newIdentity || newSession) {
+        displayCutoff_ = lastObserved_ = 0;
         workspaceHadSession_ = false;
         workspaceEpoch_ = workspaceGeneration_ = 0;
     }
@@ -1675,6 +1739,44 @@ void TracePanel::setChannelFilter(const QString &ch) {
         return;
     }
     choose(channel_, ch.isEmpty() ? QStringLiteral("全部") : ch);
+}
+void TracePanel::changeViewSort(bool aggregate) {
+    QScopedValueRollback<bool> guard(switchingSort_, true);
+    auto *header = table_->horizontalHeader();
+    if (aggregate) {
+        chronologicalSort_ = header->sortIndicatorSection();
+        chronologicalOrder_ = header->sortIndicatorOrder();
+        table_->sortByColumn(3, Qt::AscendingOrder);
+    } else {
+        table_->sortByColumn(chronologicalSort_, chronologicalOrder_);
+    }
+    follow_->setEnabled(!aggregate);
+    follow_->setToolTip(aggregate ? QStringLiteral("固定 ID 不随到达时间滚动；可点击表头更改排序。")
+                                  : QStringLiteral("自动滚动到最新时间；手动滚动暂停跟随。"));
+}
+void TracePanel::clearDisplayedFrames() {
+    // Frozen/filtered views might be older than the hub. Capture both already
+    // observed and retained frames; neither can reappear on unfreeze.
+    const auto retained = hub_->snapshot();
+    const auto cutoff = std::max(lastObserved_, retained.isEmpty() ? quint64(0) : retained.constLast().seq);
+    if (!cutoff) return;
+    displayCutoff_ = cutoff;
+    ++sceneGeneration_;
+    sharedCursorSeq_ = lastNotifiedSeq_ = 0;
+    linkMessage_.clear();
+    QSignalBlocker selection(table_->selectionModel());
+    model_->clear();
+    refreshStatus();
+}
+void TracePanel::restoreDisplayedFrames() {
+    if (!displayCutoff_) return;
+    displayCutoff_ = 0;
+    ++sceneGeneration_;
+    linkMessage_.clear();
+    QSignalBlocker selection(table_->selectionModel());
+    model_->replace(workspaceSnapshot());
+    followLatest();
+    refreshStatus();
 }
 void TracePanel::showAggregate(bool on) {
     view_->setCurrentIndex(on ? 1 : 0);
@@ -2064,7 +2166,7 @@ void TracePanel::refreshCompactSummary(const QString &cursor) {
     const bool filtered = !id_->text().trimmed().isEmpty() || !hex_->text().trimmed().isEmpty() ||
         direction_->currentText() != QStringLiteral("全部") || (!workspaceManaged_ && channel_->currentText() != QStringLiteral("全部")) ||
         frameType_->currentIndex() || idFormat_->currentIndex() || changedOnly_->isChecked();
-    const auto followText = follow_->isChecked() ? QStringLiteral("跟随") : QStringLiteral("暂停跟随");
+    const auto followText = view_->currentIndex() == 1 ? QStringLiteral("分组") : (follow_->isChecked() ? QStringLiteral("跟随") : QStringLiteral("暂停跟随"));
     const auto freezeText = frozen_ ? QStringLiteral("冻结") : QStringLiteral("更新");
     QString summary = proxy_->error().isEmpty() ? (filtered ? QStringLiteral("筛选") : QStringLiteral("全量"))
                                                : QStringLiteral("筛选错误");
@@ -2095,7 +2197,7 @@ void TracePanel::showEvent(QShowEvent *event) {
     scheduleAdaptiveLayout();
 }
 void TracePanel::followLatest() {
-    if (!isVisible() || !follow_->isChecked() || frozen_ ||
+    if (!isVisible() || view_->currentIndex() == 1 || !follow_->isChecked() || frozen_ ||
         table_->horizontalHeader()->sortIndicatorSection() != 0)
         return;
     // Do not block valueChanged: the view itself relies on scrollbar signals.
@@ -2240,8 +2342,11 @@ void TracePanel::updatePeriodColumns(bool aggregate) {
             h->moveSection(h->visualIndex(21), at++);
         }
         h->moveSection(h->visualIndex(9), at++);
-        for (int c = 15; c <= 20; ++c) {
-            h->moveSection(h->visualIndex(c), at++);
+        h->moveSection(h->visualIndex(15), at++);
+        // Keep actual payload visible before five optional statistical columns.
+        int tail = h->visualIndex(8) + 1;
+        for (int c = 16; c <= 20; ++c) {
+            h->moveSection(h->visualIndex(c), tail++);
             table_->setColumnHidden(c, false);
         }
     } else {
@@ -2292,6 +2397,7 @@ void TracePanel::applyConfig(const QJsonObject &o) {
     {
         QSignalBlocker a(view_), b(follow_);
         bool aggregate = o.value("aggregate").toBool(false);
+        if ((view_->currentIndex() == 1) != aggregate) changeViewSort(aggregate);
         view_->setCurrentIndex(aggregate ? 1 : 0);
         model_->aggregate(aggregate);
         follow_->setChecked(o.value("follow").toBool(true));
@@ -2338,7 +2444,7 @@ void TracePanel::applyConfig(const QJsonObject &o) {
         }
     }
     setFrozen(false);
-    if (follow_->isChecked() && header->sortIndicatorSection() != 0)
+    if (view_->currentIndex() == 0 && follow_->isChecked() && header->sortIndicatorSection() != 0)
         table_->sortByColumn(0, Qt::AscendingOrder);
     applyFilterConfig(o);
 }
