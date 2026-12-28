@@ -25,6 +25,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSlider>
+#include <QStatusBar>
 #include <QStyleOptionSlider>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -113,13 +114,14 @@ bool popupItem(QToolButton *more, QAction *action, bool keyboard = false) {
     guard.stop();
     return selected && invoked && !menu->isVisible();
 }
-bool saveCsvFromUi(const QString &path, const std::function<bool()> &open) {
+bool selectSaveFromUi(const QString &path, const std::function<bool()> &open,
+                      bool expectFileNow = true, const std::function<void()> &whilePicking = {}) {
     QTimer pick, guard;
     bool dialogShown = false, accepted = false;
     guard.setSingleShot(true);
     QObject::connect(&guard, &QTimer::timeout, &guard, [] {
         if (auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
-            if (auto *message = qobject_cast<QMessageBox *>(dlg)) qWarning().noquote()<<"CSV native dialog warning:"<<message->text();
+            if (auto *message = qobject_cast<QMessageBox *>(dlg)) qWarning().noquote()<<"native save dialog warning:"<<message->text();
             dlg->reject();
         }
     });
@@ -142,11 +144,12 @@ bool saveCsvFromUi(const QString &path, const std::function<bool()> &open) {
         if(auto *entry=dlg->findChild<QLineEdit*>("fileNameEdit")){entry->setFocus();entry->setText(target.fileName());}
         settle(50);
         const auto selected=dlg->selectedFiles();
-        qInfo()<<"CSV native dialog selected filename"<<selected<<target.absoluteFilePath()<<save->isEnabled();
+        qInfo()<<"Native save dialog selected filename"<<selected<<target.absoluteFilePath()<<save->isEnabled();
         if(selected.size()!=1||QFileInfo(selected.first()).absoluteFilePath()!=target.absoluteFilePath()||!save->isEnabled()){
             dlg->reject();return;
         }
         QObject::connect(dlg, &QFileDialog::accepted, &pick, [&] { accepted = true; });
+        if (whilePicking) whilePicking();
         click(save);
     });
     pick.start(75);
@@ -155,8 +158,8 @@ bool saveCsvFromUi(const QString &path, const std::function<bool()> &open) {
     settle();
     guard.stop();
     pick.stop();
-    qInfo() << "native CSV dialog invoked/shown/accepted/file" << invoked << dialogShown << accepted << QFile::exists(path);
-    return invoked && dialogShown && accepted && QFile::exists(path);
+    qInfo() << "native save dialog invoked/shown/accepted/file" << invoked << dialogShown << accepted << QFile::exists(path);
+    return invoked && dialogShown && accepted && (!expectFileNow || QFile::exists(path));
 }
 bool locked(const MainWindow &w) {
     const auto *h = w.hub();
@@ -497,7 +500,7 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
     check(!w.hub()->replayPlaying() && paused == w.hub()->replayPositionNs() && locked(w),
           "paused position remains stable with TX still locked");
     const bool freshDestination=!QFileInfo::exists(csvPath);
-    const bool saved = saveCsvFromUi(csvPath, [&] {
+    const bool saved = selectSaveFromUi(csvPath, [&] {
         return bar->property("replayTransportDensity") == "wide" ? click(bar->exportButton())
                                                                  : popupItem(more, exportAction, true);
     });
@@ -522,6 +525,81 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
     check(!bar->isVisible() && !previousAction->isEnabled() && !nextAction->isEnabled() &&
               !exportAction->isEnabled() && locked(w) && hash(path) == before,
           "exit replay hides transport, invalidates menu and keeps raw data and safety gate unchanged");
+    if (!narrow) {
+        // This is the EventHub's receive-only input boundary. No driver,
+        // adapter, serial port or actual bus is opened or transmitted to.
+        auto *hub = w.hub();
+        QString reason;
+        auto input = [&](char value) {
+            CanPacket p;
+            p.id = 0x123;
+            p.fd = false;
+            p.data = QByteArray(1, value);
+            const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            return hub->injectExternalCan("CAN0", p, -1, now, &reason);
+        };
+        QAction *fault = nullptr;
+        for (auto *action : w.findChildren<QAction *>())
+            if (action->shortcut() == QKeySequence("Ctrl+Shift+F") && action->isEnabled()) {
+                fault = action;
+                break;
+            }
+        const auto selectLatest = [&] {
+            const auto seq = hub->snapshot().last().seq;
+            return QMetaObject::invokeMethod(&w, "chooseEvent", Qt::DirectConnection, Q_ARG(quint64, seq)) &&
+                   w.selectedSeq() == seq;
+        };
+        const auto invoke = [&] {
+            if (!fault) return false;
+            fault->trigger();
+            return true;
+        };
+        if (check(fault && hub->beginExternalCan({"CAN0"}, &reason) && input('A'),
+                  "offline feed starts synthetic RX at application boundary, no adapter or TX")) {
+            check(selectLatest(), "select actual event in synthetic RX scene");
+            const auto anchor = hub->snapshot().last().monoNs;
+            const auto slice = tmp.filePath("synthetic-can-window.jsonl");
+            const bool accepted = selectSaveFromUi(slice, invoke, false);
+            const bool waiting = !QFile::exists(slice);
+            settle(250);
+            const bool laterFrame = input('B');
+            check(selectLatest(), "select actual event in synthetic RX scene"); // must not retarget the pending selection
+            settle(3200);
+            EventHub review;
+            const bool loaded = review.loadReplay(slice, &reason);
+            const auto rows = review.snapshot();
+            check(accepted && waiting && laterFrame && loaded && rows.size() == 2 &&
+                      rows.first().data == "A" && rows.last().data == "B" &&
+                      review.replayConfig().value("centerMonoNs").toString() == QString::number(anchor) &&
+                      !hub->txArmed() && !review.txArmed(),
+                  "CAN-only fault export waits for post-trigger RX and pins the original event");
+            const auto stopped = tmp.filePath("cancelled-can-window.jsonl");
+            const bool another = input('C');
+            check(selectLatest(), "select actual event in synthetic RX scene");
+            const bool picked = selectSaveFromUi(stopped, invoke, false);
+            hub->endExternalCan();
+            settle(3150);
+            check(another && picked && !QFile::exists(stopped) &&
+                      w.statusBar()->currentMessage().contains(QStringLiteral("取消")),
+                  "disconnect during post-trigger window cancels rather than publishing incomplete capture");
+            const auto replaced = tmp.filePath("replaced-can-window.jsonl");
+            if (check(hub->beginExternalCan({"CAN0"}, &reason) && input('D'),
+                      "start a new synthetic RX epoch for chooser lifecycle check")) {
+                check(selectLatest(), "select actual event in synthetic RX scene");
+                bool swapped = false;
+                const bool chosen = selectSaveFromUi(replaced, invoke, false, [&] {
+                    hub->endExternalCan();
+                    swapped = hub->beginExternalCan({"CAN0"}, &reason) && input('E');
+                });
+                settle(80);
+                check(chosen && swapped && !QFile::exists(replaced) &&
+                          w.statusBar()->currentMessage().contains(QStringLiteral("取消")),
+                      "replacing CAN epoch while file dialog is open cancels original export");
+                hub->endExternalCan();
+            }
+        }
+    }
     qInfo() << (ok ? "RADARDESK REPLAY TRANSPORT PASS" : "RADARDESK REPLAY TRANSPORT FAIL") << checks;
     return ok ? 0 : 1;
 }
