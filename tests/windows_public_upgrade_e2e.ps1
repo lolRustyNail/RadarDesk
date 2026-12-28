@@ -133,7 +133,10 @@ function Fetch-Release([string]$Version) {
     # copy. Never Unblock-File; the normal Windows shell and its security
     # policy remain in force. The old application's own download uses the
     # application's original Attachment Services flow, untouched.
-    [IO.File]::WriteAllText($setup+':Zone.Identifier',"[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=$setupUrl`r`n")
+    # .NET Framework's File.WriteAllText rejects alternate-stream paths.
+    # The native Windows filesystem provider supports explicit ADS safely.
+    Set-Content -LiteralPath $setup -Stream 'Zone.Identifier' -Encoding ASCII -Value "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=$setupUrl"
+    if((Get-Content -LiteralPath $setup -Stream 'Zone.Identifier' -Raw) -notmatch '(?m)^ZoneId=3\s*$') {throw 'Internet zone not preserved; no execution.'}
     Record ('official-'+$Version) 'PASS' @{commit=$p.commit;setupSize=$p.setupSize;setupSha=$p.setupSha;manifestSha=$p.manifestSha;source=$setupUrl;authenticode='not asserted'}
     return [pscustomobject]@{Version=$Version;Setup=$setup;SetupName=$setupName;Size=$p.setupSize;Sha=$p.setupSha;Source=$setupUrl}
 }
