@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.12 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.13 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -96,6 +96,7 @@ target_sources(RadarDesk PRIVATE app/data_first_workspace_regression.cpp app/dat
 target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_result_regression.h
                                 app/bookmark_window_regression.cpp app/bookmark_window_regression.h
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
+target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
@@ -142,6 +143,9 @@ if(BUILD_TESTING)
     # Windows GUI-subsystem executables normally log to the debugger instead
     # of CTest's stderr pipe. Force real native assertion output in all CI.
     set(_rd_gui_test_env "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+    if(WIN32)
+        list(APPEND _rd_gui_test_env "RADARDESK_TEST_WINDOWS_CJK=1")
+    endif()
     # The Qt offscreen plugin on Windows uses FreeType's directory font
     # database, not the native Windows font database. Official Qt kits no
     # longer bundle fonts. Supply existing system fonts to headless tests,
@@ -154,6 +158,34 @@ if(BUILD_TESTING)
             list(APPEND _rd_gui_test_env "QT_QPA_FONTDIR=${_rd_windows_test_fonts}")
         endif()
     endif()
+
+    # Probe glyphs actually shaped by Qt (family names alone do not establish coverage).
+    add_executable(font_coverage_tests tests/font_coverage_test.cpp)
+    target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
+    add_test(NAME font_coverage_offscreen COMMAND font_coverage_tests)
+    set_tests_properties(font_coverage_offscreen PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 30)
+    if(WIN32)
+        add_test(NAME font_coverage_native_windows COMMAND font_coverage_tests)
+        set_tests_properties(font_coverage_native_windows PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)
+    endif()
+
+    # Actual RX/TX workbench at each 9/10/11pt setting, light and dark.
+    # On Windows capture both the deterministic offscreen and native platform
+    # plugin; QT_SCALE_FACTOR is synthetic scaling, not a physical monitor test.
+    foreach(rd_font_case IN ITEMS "900x520,1.5" "1366x768,1.25" "1920x1080,1")
+        string(REPLACE "," ";" rd_params "${rd_font_case}")
+        list(GET rd_params 0 rd_size)
+        list(GET rd_params 1 rd_scale)
+        set(rd_name "workbench_font_${rd_size}")
+        add_test(NAME ${rd_name} COMMAND RadarDesk --workbench-font-audit --window-size "${rd_size}"
+                 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/font-${rd_size}")
+        set_tests_properties(${rd_name} PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_scale}" TIMEOUT 90)
+        if(WIN32)
+            add_test(NAME ${rd_name}_native COMMAND RadarDesk --workbench-font-audit --window-size "${rd_size}"
+                     --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/font-native-${rd_size}")
+            set_tests_properties(${rd_name}_native PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=${rd_scale}" TIMEOUT 90)
+        endif()
+    endforeach()
 
     # The public-release parser is network-free and runs on all platforms.
     add_executable(update_release_tests tests/update_release_test.cpp)
@@ -210,6 +242,10 @@ if(BUILD_TESTING)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx")
+    set_property(TEST tx_panel_tests APPEND PROPERTY ENVIRONMENT
+        "RD_MANAGED_TX_SCREENSHOT=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx/managed-editor.png")
 
     add_executable(terminal_wrap_cache_tests tests/terminal_wrap_cache_test.cpp)
     target_link_libraries(terminal_wrap_cache_tests PRIVATE radardesk_ui)

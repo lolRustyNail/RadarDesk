@@ -5,6 +5,8 @@
 #include "ui/free_workspace_canvas.h"
 #include "ui/workspace_chrome.h"
 #include <QAction>
+#include <QComboBox>
+#include <QHeaderView>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
@@ -316,7 +318,7 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     QTemporaryDir dir;const auto a=dir.filePath("a.jsonl"),b=dir.filePath("b.jsonl"),project=dir.filePath("bookmarks.rdp");
     EventHub fixture;
     if(!check(dir.isValid()&&fixture.startRecording(a,&error),"isolated synthetic archive fixture"))return 1;
-    for(int i=0;i<3;++i){RawEvent e;e.channel="CAN0";e.can.id=0x501+i;e.can.data=QByteArray(1,char(i));fixture.injectMock(e);settle(5);}
+    for(int i=0;i<3;++i){RawEvent e;e.channel="CAN0";e.can.id=0x501+(i+1)%3;e.can.data=QByteArray::fromHex("0010203040506070");e.can.data[1]=char(0x60+i);fixture.injectMock(e);settle(5);}
     settle(60);fixture.stopRecording();const auto originalHash=sha(a);
     if(!check(!originalHash.isEmpty()&&QFile::copy(a,b)&&sha(b)==originalHash,
               "two distinct archive paths with identical raw seq and timestamp"))return 1;
@@ -325,6 +327,37 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
         w.showWorkspaceView("trace");settle(50);return w.hub()->snapshot().size()==3&&idle(w);
     };
     if(!check(open(a),"open first verified read-only replay"))return 1;
+    auto *rxPane=w.findChild<QWidget *>("workspacePane_trace");
+    auto *rxTable=rxPane?rxPane->findChild<QTableView *>("traceTable"):nullptr;
+    auto *rxMode=rxPane?rxPane->findChild<QComboBox *>("traceView"):nullptr;
+    auto *rxCount=rxPane?rxPane->findChild<QLabel *>("traceStatus"):nullptr;
+    if(!check(rxMode&&rxTable&&rxCount&&rxTable->isVisible()&&trace->defaultAction()->iconText()=="CAN RX"&&
+              rxCount->text().contains("RX 3 / TX 0"),"CAN RX toolbar reaches actual bound archive monitor with honest counts"))return 1;
+    rxMode->setCurrentIndex(1);settle();
+    check(rxTable->horizontalHeader()->sortIndicatorSection()==3&&rxTable->model()->rowCount()==3&&
+          rxTable->model()->index(0,3).data().toString()==formatId(0x501)&&idle(w),
+          "fixed-ID mode in real managed window uses numerical order, not arrival");
+    // A full model row is insufficient evidence if its payload is off-screen.
+    // In a regular-width receiver require all eight sample bytes, not arbitrary cells.
+    const auto *head = rxTable->horizontalHeader();
+    const int payloadLeft = head->sectionViewportPosition(8);
+    const int exposed = qMax(0, qMin(head->viewport()->width() - payloadLeft, head->sectionSize(8)));
+    const bool leftAligned = rxTable->model()->headerData(8,Qt::Horizontal,Qt::TextAlignmentRole).toInt() & Qt::AlignLeft;
+    check(leftAligned && (exposed < rxTable->fontMetrics().horizontalAdvance("DATA HEX")+8 ||
+                         (payloadLeft >= 0 && payloadLeft < head->viewport()->width())),
+          "wide payload heading remains anchored to the first visible bytes instead of the off-screen column center");
+    if (rxTable->viewport()->width() >= 665) {
+        const auto bytes = rxTable->model()->index(0,8);
+        const auto cell = rxTable->visualRect(bytes).intersected(rxTable->viewport()->rect());
+        check(cell.isValid() && cell.width() >= rxTable->fontMetrics().horizontalAdvance(bytes.data().toString()) + 8,
+              "eight actual hex bytes fit inside the default nonmaximized receive viewport without scrolling");
+    }
+    for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
+        w.setWorkbenchAppearance(appearance,false);settle(50);
+        check(capture(w,screens,appearance==theme::Appearance::Light?"can-receive-fixed-light":"can-receive-fixed-dark"),
+              "native receive page with synthetic frames, both themes");
+    }
+    rxMode->setCurrentIndex(0);settle();
     auto *tree=w.findChild<QTreeWidget *>("projectTree");
     auto *mark=button(w,"workspaceBookmarkAction");
     const auto seq1=w.hub()->snapshot()[0].seq,seq2=w.hub()->snapshot()[1].seq;

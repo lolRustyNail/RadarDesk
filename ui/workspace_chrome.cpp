@@ -268,7 +268,9 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
     const bool tight = compact && size.width()*9 < 1020*fontSize;
     const Mode mode = expanded ? Mode::Expanded : tight ? Mode::Tight : compact ? Mode::Compact : Mode::Inline;
     QFont caption = font();
-    caption.setPixelSize(expanded ? qBound(11,fontMetrics().height()-4,13) : 11);
+    // Follow the selected interface point size and screen DPI. A fixed
+    // 11-pixel caption ignored the 10/11 pt accessibility settings.
+    caption.setPointSizeF(qMax(8.0, font().pointSizeF() - (expanded ? 0.0 : 1.0)));
     if (mode == mode_ && caption == caption_) return;
     mode_ = mode;
     caption_ = caption;
@@ -308,8 +310,15 @@ void WorkspaceCommandBar::paintEvent(QPaintEvent *event) {
         auto *last = widgetForAction(group.last);
         if (!first || !last || !first->isVisible() || !last->isVisible()) continue;
         const QRect bounds = actionGeometry(group.first).united(actionGeometry(group.last));
-        painter.drawText(QRect(bounds.left(),height()-footer-1,bounds.width(),footer),
-                         Qt::AlignCenter,group.title);
+        const QFontMetrics fm(caption_);
+        QString label=group.title;
+        if (fm.horizontalAdvance(label)>bounds.width()) {
+            if (label==QStringLiteral("发送控制")) label=QStringLiteral("发送");
+            else if (label==QStringLiteral("数据分析")) label=QStringLiteral("分析");
+            else if (label==QStringLiteral("记录与回放")) label=QStringLiteral("录放");
+        }
+        painter.drawText(QRect(bounds.left(),height()-footer-1,bounds.width(),footer), Qt::AlignCenter,
+                         fm.elidedText(label,Qt::ElideRight,bounds.width()));
     }
 }
 } // namespace rd

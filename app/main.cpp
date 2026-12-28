@@ -4,6 +4,7 @@
 #include "app/mainwindow.h"
 #include "app/bookmark_window_regression.h"
 #include "app/workspace_navigation_audit.h"
+#include "app/workspace_font_audit.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
 #endif
@@ -59,6 +60,7 @@
 #include <QMessageBox>
 #include <QInputDialog>
 #include <QTextBrowser>
+#include <QTextDocument>
 #include <QSlider>
 #include <QSpinBox>
 #include <QElapsedTimer>
@@ -131,6 +133,8 @@ int main(int argc, char **argv) {
     parser.addOption(bookmarkWindow);
     QCommandLineOption navigationAudit("workspace-navigation-audit","Verify grouped commands, caption layout and session-exact bookmark deletion.");
     parser.addOption(navigationAudit);
+    QCommandLineOption fontAudit("workbench-font-audit","Offline rendered-glyph, density and safety-control audit on CAN receive/transmit pages.");
+    parser.addOption(fontAudit);
     QCommandLineOption nativeFrameAudit("workspace-native-frame-audit","Verify actual native title drag, resize, minimize/maximize and restore on a disposable test desktop.");
     parser.addOption(nativeFrameAudit);
     QCommandLineOption canDeviceSmoke(
@@ -209,7 +213,7 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
+    const bool workspaceAudit = parser.isSet(fontAudit) || parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
                                 parser.isSet(bookmarkWindow) || parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit);
@@ -220,7 +224,7 @@ int main(int argc, char **argv) {
                           parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) ||
                           parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit) || parser.isSet(sessionResultAudit);
     app.setProperty("radarTestMode", testMode);
-    app.setProperty("radardeskChromeAudit",parser.isSet(navigationAudit));
+    app.setProperty("radardeskChromeAudit",parser.isSet(navigationAudit) || parser.isSet(fontAudit));
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     // Launchers and shortcuts may supply an unrelated working directory.
     // Set this once at startup, never during an active device session.
@@ -238,9 +242,7 @@ int main(int argc, char **argv) {
     rd::theme::apply(app, rd::theme::Density::Compact,
                      requested == "dark" ? rd::theme::Appearance::Dark : rd::theme::Appearance::Light);
     if (!testMode) {
-        auto font = app.font();
-        font.setPointSize(qBound(9, uiPreferences.value("ui/fontPt", 9).toInt(), 11));
-        app.setFont(font);
+        rd::theme::setInterfacePointSize(app,qBound(9, uiPreferences.value("ui/fontPt", 9).toInt(), 11));
     }
 
     if (parser.isSet(fontSize)) {
@@ -250,9 +252,7 @@ int main(int argc, char **argv) {
             qCritical() << "--font-size must be 9, 10 or 11";
             return 2;
         }
-        auto font = app.font();
-        font.setPointSize(pt);
-        app.setFont(font);
+        rd::theme::setInterfacePointSize(app,pt);
     }
     const bool guided = parser.isSet(acceptanceDir) || parser.isSet(acceptanceSmoke);
     std::unique_ptr<QTemporaryDir> automaticFolder;
@@ -274,6 +274,7 @@ int main(int argc, char **argv) {
     }
     w.show();
     if(parser.isSet(navigationAudit))return rd::runWorkspaceNavigationAudit(w,parser.value(captures));
+    if(parser.isSet(fontAudit))return rd::runWorkspaceFontAudit(w,parser.value(captures));
     if(parser.isSet(nativeFrameAudit))return rd::runWorkspaceNativeFrameAudit(w,parser.value(captures));
     if(parser.isSet(bookmarkWindow))return rd::runBookmarkWindowRegression(w);
     if(parser.isSet(txInspectorAudit))return rd::runTxInspectorRegression(w,parser.value(captures));
@@ -883,6 +884,16 @@ int main(int argc, char **argv) {
             check(qApp->font().pointSize() == 10 && !w.hub()->txArmed(),
                   "Theme toggle preserves configured font size and TX lock");
 
+            auto *font10 = w.findChild<QAction *>("workbenchFont10");
+            auto *font11 = w.findChild<QAction *>("workbenchFont11");
+            check(font10 && font10->isChecked() && font11 && !font11->isChecked(),
+                  "Preferences Apply also updates the View density menu");
+            if (font11) font11->trigger();
+            wait(40);
+            auto *inspector = w.findChild<QTextBrowser *>("eventInspector");
+            check(font11 && font11->isChecked() && font10 && !font10->isChecked() && inspector &&
+                      inspector->document()->defaultFont().pointSize()==11 && qApp->font().pointSize()==11 && !w.hub()->txArmed(),
+                  "View menu immediately updates the inspector and keeps TX locked");
             qInfo().noquote() << (ok ? "RADARDESK SETTINGS PASS" : "RADARDESK SETTINGS FAIL");
             w.close();
             app.exit(ok ? 0 : 1);

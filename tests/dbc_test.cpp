@@ -133,11 +133,44 @@ BO_ 10 Malformed: 8 N
     bom.write(QByteArray::fromHex("EFBBBF") + "BO_ 1 Valid: 8 N\n SG_ A : 0|8@1+ (1,0) [0|255] \"\" N\n");
     bom.flush();
     check(db.loadFile(bom.fileName(), &err) && db.find(1)->sendable, "UTF-8 BOM accepted");
+    // A CANdb++ database may store free-standing signals in a virtual, zero-
+    // length container. It has no bus ID and cannot be interpreted as CAN ID 0.
+    const QByteArray independentInput =
+        "BO_ 0 RealZero: 1 ECU\n SG_ Before : 0|8@1+ (1,0) [0|255] \"\" ECU\n"
+        "BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n"
+        " SG_ Unassigned : 63|32@1+ (1,0) [0|255] \"\" Vector__XXX\n"
+        "BO_ 2147483648 RealExtendedZero: 1 ECU\n SG_ After : 0|8@1+ (1,0) [0|255] \"\" ECU\n"
+        "VAL_ 3221225472 Unassigned 0 \"unused\";\n"
+        "SIG_VALTYPE_ 3221225472 Unassigned : 1;\n"
+        "VAL_ 2147483648 After 17 \"observed\";\n";
+    QTemporaryFile vectorFile;
+    check(vectorFile.open() && vectorFile.write(independentInput) == independentInput.size() &&
+              vectorFile.flush(), "write original synthetic CANdb++ fixture");
+    check(db.loadFile(vectorFile.fileName(), &err), "import ordinary DBC with CANdb++ independent signals");
+    const auto *standardZero = db.find(0), *extendedZero = db.find(0, true);
+    check(db.messages().size() == 2 && standardZero && extendedZero &&
+              standardZero->name == "RealZero" && extendedZero->name == "RealExtendedZero" &&
+              standardZero->fields.size() == 1 && extendedZero->fields.size() == 1 &&
+              !db.warnings().isEmpty(), "virtual container has no standard/extended frame slot");
+    check(db.decode(*extendedZero, QByteArray(1, char(17)), &out, &err) && out.size() == 1 &&
+              out.value("After") == 17 && extendedZero->fields.first().choices.value(17) == "observed",
+          "unbound signal metadata does not affect real-frame decode");
+    const auto previousHash = db.fingerprint();
+    auto checkRejected = [&](const QByteArray &text, const char *name) {
+        check(!db.loadText(QString::fromUtf8(text), &err) && db.fingerprint() == previousHash, name);
+    };
+    checkRejected("BO_ 3221225472 RealFrame: 0 ECU\n", "reserved ID on real message still rejected");
+    checkRejected("BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 8 Vector__XXX\n",
+                  "nonzero-size reserved container rejected");
+    checkRejected("BO_ 1 RealFrame: 1 ECU\n VAL_ 3221225472 Missing 1 \"x\";\n",
+                  "orphan metadata without reserved container rejected");
+    checkRejected("BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n",
+                  "independent signals alone are not an importable bus database");
     QTemporaryFile invalid;
     check(invalid.open(), "temporary invalid encoding DBC");
     invalid.write(QByteArray::fromHex("FFFE00"));
     invalid.flush();
-    check(!db.loadFile(invalid.fileName(), &err) && db.find(1) != nullptr,
+    check(!db.loadFile(invalid.fileName(), &err) && db.fingerprint() == previousHash && db.find(0) != nullptr,
           "invalid encoding rejected transactionally");
     return 0;
 }

@@ -993,8 +993,11 @@ void EventHub::completeExternalCanTx(quint64 requestId, const QString &channel, 
         publish(event);
     } else {
         ++m_health.txRejected;
+        const quint64 generation = externalCanGeneration();
+        const QString reason = detail.isEmpty() ? QStringLiteral("Physical CAN TX not confirmed; queue stopped") : detail;
         stopAllTx();
-        emit notice(detail.isEmpty() ? QStringLiteral("Physical CAN TX not confirmed; queue stopped") : detail);
+        emit notice(reason);
+        emit physicalCanTxUnconfirmed(event.txOwner, generation, event.channel, event.can, reason);
     }
 }
 void EventHub::accountExternalCanDrops(quint64 count) {

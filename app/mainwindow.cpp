@@ -1173,11 +1173,8 @@ void MainWindow::buildMenusAndToolbar() {
         action->setCheckable(true);
         group->addAction(action);
         action->setChecked(QApplication::font().pointSize() == points);
-        connect(action, &QAction::triggered, this, [points] {
-            auto font = QApplication::font();
-            font.setPointSize(points);
-            QApplication::setFont(font);
-        });
+        action->setObjectName(QStringLiteral("workbenchFont%1").arg(points));
+        connect(action, &QAction::triggered, this, [this, points] { setWorkbenchFontSize(points, true); });
     }
     viewMenu_->addAction(QStringLiteral("工作台设置…"), this, &MainWindow::showPreferences);
     viewMenu_->addSeparator();
@@ -2140,8 +2137,11 @@ void MainWindow::updateInspector() {
     if (!inspector_)
         return;
     const auto &p = theme::tokens();
-    const QString body =
-        QStringLiteral("<body style='color:%1;font-family:sans-serif;font-size:9pt'>").arg(p.text.name());
+    // The inspector shares the user's chosen family and point size with the
+    // workbench. An explicit 9pt HTML body used to override both indefinitely.
+    if (inspector_->document()->defaultFont() != inspector_->font())
+        inspector_->document()->setDefaultFont(inspector_->font());
+    const QString body = QStringLiteral("<body style='color:%1'>").arg(p.text.name());
     auto head = [&p](const QString &s) {
         return QStringLiteral("<h3 style='color:%1;margin-top:5px;margin-bottom:6px'>%2</h3>")
             .arg(p.text.name(), html(s));
@@ -2755,7 +2755,9 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     if (serialPanel_)
         serialPanel_->closePort();
 #endif
-    triggerPanel_->resetScene();
+    // Validation may fail or be cancelled. Passive rule state and its hit
+    // list belong to the current scene; EventHub::reset clears them when
+    // the validated replay is actually installed. TX was already stopped.
     openingReplayPath_ = normalized;
     // Associate attempts only with the same bounded preflight summary;
     // this observation never replaces the full EventHub validation.
@@ -3230,11 +3232,12 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
     // project at that expected definition path.
     QStringList sources{tx_->configuredDbcPath(QStringLiteral("CAN0")),
                         tx_->configuredDbcPath(QStringLiteral("CAN1"))};
-    if (deviceFirst_) {
-        sources << recordPath_ << liveRecordPath_ << referencedRecordPath_;
-        for (const auto &mark : bookmarks_)
-            if (!mark.file.isEmpty()) sources.append(mark.file);
-    }
+    // Raw sessions have the same lifetime and format in both workspaces.
+    // Saving a demo project over an active/linked replay would silently
+    // replace its source bytes just as it would in a device-first project.
+    sources << recordPath_ << liveRecordPath_ << referencedRecordPath_;
+    for (const auto &mark : bookmarks_)
+        if (!mark.file.isEmpty()) sources.append(mark.file);
     for (const auto &source : sources)
         if (sameLocalFile(path, source)) {
             if (error) *error = QStringLiteral("工程文件不得覆盖已关联原始记录或 DBC 文件");
@@ -3889,35 +3892,59 @@ void MainWindow::exportFaultWindow() {
         statusBar()->showMessage(QStringLiteral("所选事件已不在当前会话历史中，请选择可用事件"), 4500);
         return;
     }
+    // Pin the request before the native picker enters a nested event loop.
+    // Selecting another row does not retarget the export. Device replacement,
+    // project changes or leaving the scene do invalidate the original request.
+    const auto liveSerials = [this] {
+        QMap<QString, quint64> ports;
+#ifdef RADARDESK_HAVE_SERIALPORT
+        if (serialPanel_)
+            for (const auto &source : serialPanel_->activeSources())
+                ports.insert(source, serialPanel_->sourceGeneration(source));
+#endif
+        return ports;
+    };
+    const auto ports = liveSerials();
+    const auto canGeneration = hub_->externalCanGeneration();
+    const auto wasReplay = hub_->replayMode();
+    const auto wasMock = hub_->isMockRunning();
+    const auto sameScene = [this, liveSerials, ports, canGeneration, wasReplay, wasMock,
+                            generation = sceneGeneration_, rec = recordPath_, project = projectPath_] {
+        return generation == sceneGeneration_ && rec == recordPath_ && project == projectPath_ &&
+               wasReplay == hub_->replayMode() && wasMock == hub_->isMockRunning() &&
+               canGeneration == hub_->externalCanGeneration() && ports == liveSerials();
+    };
+    const auto cancelChanged = [this] {
+        statusBar()->showMessage(QStringLiteral("采集连接、会话或工程已切换，取消故障片段写入"), 5000);
+    };
+    constexpr qint64 postNs = 3000000000LL;
+    const bool capturing = !wasReplay && (wasMock || canGeneration || !ports.isEmpty());
+    const qint64 waitNs = capturing
+        ? postNs - qBound<qint64>(0, es.last().monoNs - center, postNs) : 0;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    faultExportPending_ = true;
     const auto path =
         QFileDialog::getSaveFileName(this, QStringLiteral("导出原始故障片段（前5s/后3s，可用历史范围）"),
                                      QStringLiteral("RadarDesk_fault_%1.jsonl")
                                          .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
                                      QStringLiteral("RadarDesk trace (*.jsonl)"));
-    if (path.isEmpty())
+    if (path.isEmpty() || !sameScene()) {
+        faultExportPending_ = false;
+        if (!path.isEmpty()) cancelChanged();
         return;
-    // Future collection is explicit. Under bounded retention the file records the requested and available
-    // range.
-    int delay = 0;
-    bool capturing = hub_->isMockRunning();
-#ifdef RADARDESK_HAVE_SERIALPORT
-    capturing = capturing || (serialPanel_ && serialPanel_->isOpen());
-#endif
-    if (!hub_->replayMode() && capturing && es.last().monoNs < center + 3000000000LL)
-        delay = qBound(0, int((center + 3000000000LL - es.last().monoNs) / 1000000), 3000);
-    faultExportPending_ = true;
-    const bool wasReplay = hub_->replayMode();
-    const auto generation = sceneGeneration_;
-    const auto rec = recordPath_;
-    const auto project = projectPath_;
-    statusBar()->showMessage(delay ? QStringLiteral("正在等待后3秒的可用事件，随后写入故障片段")
+    }
+    // Time spent choosing the destination already counts towards the post-
+    // trigger window. Round up; a coarse timer may otherwise fire early.
+    const auto remainingNs = qMax<qint64>(0, waitNs - elapsed.nsecsElapsed());
+    const int delay = int((remainingNs + 999999) / 1000000);
+    statusBar()->showMessage(delay ? QStringLiteral("正在等待后3秒的可用事件，随后写入原始片段…")
                                    : QStringLiteral("正在导出可用原始故障片段…"),
                              qMax(3500, delay + 1000));
-    QTimer::singleShot(delay, this, [this, path, center, wasReplay, generation, rec, project] {
+    QTimer::singleShot(delay, Qt::PreciseTimer, this, [this, path, center, sameScene, cancelChanged] {
         faultExportPending_ = false;
-        if (hub_->replayMode() != wasReplay || sceneGeneration_ != generation || recordPath_ != rec ||
-            projectPath_ != project) {
-            statusBar()->showMessage(QStringLiteral("会话已切换，取消故障片段写入，避免混合不同来源"), 5000);
+        if (!sameScene()) {
+            cancelChanged();
             return;
         }
         QString error;

@@ -225,6 +225,10 @@ int main(int argc, char **argv) {
     check(!send->isEnabled() && !panel.findChild<QPushButton *>("txAddJob")->isEnabled(),
           "invalid raw draft disables immediate send and save");
     raw->setText("11 22");
+    check(panel.findChild<QLineEdit *>("txId")->text().isEmpty() &&
+          !panel.findChild<QPushButton *>("txAddJob")->isEnabled(),
+          "new raw draft does not inherit an old CAN ID, including in the demo workspace");
+    panel.findChild<QLineEdit *>("txId")->setText("0x226");
     check(panel.findChild<QPushButton *>("txAddJob")->isEnabled(),
           "valid raw draft may be saved without dispatch");
     auto *name = panel.findChild<QLineEdit *>("txJobName");
@@ -418,10 +422,11 @@ int main(int argc, char **argv) {
         ma->click();
         check(mt->rowCount() == 1 && mt->item(0,1)->text() == "CAN0", "disconnected configured draft saved for exact bound channel");
         QVector<CanPacket> actual;
+        bool rejectFake = false;
         QObject::connect(&normal,&EventHub::physicalCanTxRequested,&managed,[&](quint64 token,const QString &ch,const CanPacket &pkt){
             const auto cc=ch; const auto pp=pkt; actual.append(pp);
             const auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            normal.completeExternalCanTx(token,cc,pp,true,now,"fake only");
+            normal.completeExternalCanTx(token,cc,pp,!rejectFake,now,rejectFake ? "simulated adapter refusal" : "fake only");
         });
         check(normal.beginExternalCan({"CAN0"},true,&reason), "fake physical open remains possible with mock disabled");
         const auto gen=normal.externalCanGeneration();
@@ -430,6 +435,8 @@ int main(int argc, char **argv) {
         managed.setWorkspaceBinding("CAN1", true, gen);
         normal.setExternalCanTxAuthorized(true);
         check(!ms->isEnabled() && !marm->isEnabled(), "wrong physical alias never sends even with forged online flag and arm");
+        check(!managed.findChild<QLabel *>("txGateState")->text().contains(QStringLiteral("已授权")),
+              "unavailable endpoint never displays another channel's permission");
         const auto wrongInspector=managed.inspectorBinding();
         check(wrongInspector.channel=="CAN1" && !wrongInspector.sourceAvailable && !wrongInspector.channelAuthorized,
               "Inspector rejects unavailable alias despite unrelated global authorization");
@@ -511,6 +518,69 @@ int main(int argc, char **argv) {
               "Inspector never treats same-name stale generation as a current source despite the new global grant");
         managed.setWorkspaceBinding("CAN0",true,normal.externalCanGeneration());
         check(!normal.txArmed()&&!managed.inspectorBinding().channelAuthorized&&actual.size()==2, "rebinding a new generation needs a fresh grant");
+        // All operations below use the existing in-process fake CAN sink.
+        normal.setExternalCanTxAuthorized(true);
+        mt->setCurrentCell(0,0);
+        auto *editSelection=managed.findChild<QPushButton *>("txEditSelected");
+        auto *cancel=managed.findChild<QPushButton *>("txCancelEdit");
+        auto *copy=managed.findChild<QPushButton *>("txCopySelected");
+        auto *name=managed.findChild<QLineEdit *>("txJobName");
+        auto rowButton=[&](int row){ return mt->cellWidget(row,7)->findChild<QPushButton *>("txStartJob"); };
+        copy->click();
+        check(mt->rowCount()==2 && mt->currentRow()==1 && mt->item(1,0)->text().endsWith(QStringLiteral("副本")),
+              "copy selects the new saved draft, not the source");
+        editSelection->click(); mhex->setText("AA BB"); name->setText("Copy edit");
+        const auto *snapshot=managed.findChild<QLabel *>("txSelectedTask");
+        check(!snapshot->isHidden() && snapshot->text().contains("01 02") && !snapshot->text().contains("AA BB") &&
+              mhex->text()=="AA BB", "saved selection preview is distinct from unsaved editor bytes");
+        check(mt->item(1,6)->text()==QStringLiteral("编辑中") && !rowButton(1)->isEnabled() &&
+              !mstart->isEnabled() && rowButton(0)->isEnabled() && ms->isEnabled(),
+              "edited saved row is marked and cannot transmit stale saved bytes; other rows are unaffected");
+        rowButton(1)->click(); mstart->click(); waitMs(80);
+        check(actual.size()==2 && normal.health().txDepth==0, "neither saved-row action sends while editing");
+        ma->click();
+        check(mt->item(0,9)->text()=="01 02" && mt->item(1,9)->text()=="AA BB" && rowButton(1)->isEnabled() &&
+              actual.size()==2, "saving updates only the copy and does not transmit");
+        editSelection->click(); mhex->setText("DE AD"); cancel->click();
+        check(mid->text().isEmpty() && mhex->text().isEmpty() && !ms->isEnabled() &&
+              mt->item(1,9)->text()=="AA BB" && rowButton(1)->isEnabled(),
+              "cancel discards unsaved editor bytes and keeps original saved row");
+        mid->setText("0x456"); mhex->setText("DE AD"); name->setText("Previous project");
+        auto nextProject=managed.config();
+        managed.applyConfig(nextProject);
+        check(mt->rowCount()==2 && mt->currentRow()==-1 && mid->text().isEmpty() && mhex->text().isEmpty() &&
+              name->text().isEmpty() && !normal.txArmed() && !ms->isEnabled() && actual.size()==2,
+              "loading another project forgets editor, selection and permission even on same live fake channel");
+        normal.setExternalCanTxAuthorized(true);
+        check(!ms->isEnabled() && rowButton(1)->isEnabled() && actual.size()==2,
+              "subsequent explicit permission never makes the previous project's unsaved payload sendable");
+        auto rows=nextProject.value("jobs").toArray();
+        const auto valid=rows.at(0).toObject();
+        auto badSequence=valid; badSequence["sequence"]="true";
+        auto badOffset=valid; badOffset["offset"]="40";
+        auto badDbc=valid; badDbc["dbcDraft"]=1;
+        auto lostDbcMarker=valid; lostDbcMarker.remove("dbcDraft"); lostDbcMarker["dbcRevision"]=QString(64,'0');
+        auto legacy=valid; legacy.remove("sequence"); legacy.remove("offset"); legacy.remove("dbcDraft"); legacy.remove("dbcRevision");
+        nextProject["jobs"]=QJsonArray{badSequence,badOffset,badDbc,lostDbcMarker,legacy};
+        managed.applyConfig(nextProject);
+        check(mt->rowCount()==1 && managed.findChild<QLabel *>("txNotice")->text().contains(QStringLiteral("忽略 4 条")) &&
+              !normal.txArmed() && actual.size()==2, "ignore mistyped plan metadata, preserve legitimate legacy rows");
+        rejectFake=true;
+        normal.setExternalCanTxAuthorized(true);
+        rowButton(0)->click(); waitMs(140);
+        auto *feedback=managed.findChild<QLabel *>("txNotice");
+        check(actual.size()==3 && !normal.txArmed() && normal.health().txDepth==0 &&
+              mt->item(0,6)->text()==QStringLiteral("未确认") && mt->item(0,5)->text()=="1 / 0" &&
+              feedback->text().contains("simulated adapter refusal") && !rowButton(0)->isEnabled(),
+              "fake SDK rejection marks just the saved row unconfirmed, never accepted or retried");
+        normal.setExternalCanTxAuthorized(true);
+        mid->setText("0x654"); mhex->setText("12"); ms->click(); waitMs(140);
+        bool acceptedRefusal=false;
+        for (const auto &ev : normal.snapshot()) acceptedRefusal |= ev.tx && ev.can.id==0x654;
+        check(actual.size()==4 && !acceptedRefusal && !normal.txArmed() && !ms->isEnabled() &&
+              feedback->text().contains("0x654") && feedback->text().contains(QStringLiteral("未确认")) &&
+              feedback->text().contains("simulated adapter refusal") && !feedback->text().contains(QStringLiteral("等待 SDK")),
+              "editor exposes fake SDK rejection and does not leave a pending/success label");
         normal.endExternalCan();
     }
     {
@@ -659,6 +729,24 @@ int main(int argc, char **argv) {
               "explicit TX control removal clears task/editor, preserves both DBC mappings and revokes TX");
         guarded.endExternalCan();
 
+    }
+    {
+        EventHub offline;
+        offline.setMockAllowed(false);
+        TxPanel editor(&offline);
+        editor.setWorkspaceBinding("CAN0",false);
+        QString err;
+        check(editor.loadDbc("CAN0",fixture,&err),"offline transition fixture has a 12-byte DBC message");
+        auto *modeBox=editor.findChild<QComboBox *>("txMode");
+        auto *formatBox=editor.findChild<QComboBox *>("txFrameFormat");
+        auto *lengthBox=editor.findChild<QComboBox *>("txLength");
+        auto *payload=editor.findChild<QLineEdit *>("txRawHex");
+        modeBox->setCurrentIndex(1); formatBox->setCurrentIndex(1); payload->setText("01 02");
+        check(lengthBox->findData(64)<0,"classic editor offers only valid short lengths");
+        modeBox->setCurrentIndex(0); modeBox->setCurrentIndex(1);
+        check(formatBox->currentIndex()==0 && lengthBox->findData(64)>=0 && lengthBox->currentData().toInt()==2 &&
+              payload->text()=="01 02" && !offline.txArmed() && offline.health().txDepth==0,
+              "return from long DBC to RAW refreshes FD DLC choices without modifying any bytes or sending");
     }
     dialogGuard.stop();
     check(confirmations==0,"no editor, saved row or CAN CLI send confirmation dialogs");

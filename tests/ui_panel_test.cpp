@@ -379,10 +379,11 @@ int main(int argc, char **argv) {
     QJsonObject hide = cols[0].toObject();
     hide["hidden"] = true;
     cols[0] = hide;
-    QJsonObject width = cols[8].toObject();
+    const int payloadPosition = pt->horizontalHeader()->visualIndex(8);
+    QJsonObject width = cols[payloadPosition].toObject();
     width["width"] = 456;
     width["hidden"] = true;
-    cols.removeAt(8);
+    cols.removeAt(payloadPosition);
     cols.insert(2, width);
     cfgPro["columns"] = cols;
     pro.applyConfig(cfgPro);
@@ -395,7 +396,8 @@ int main(int argc, char **argv) {
             remembered = v.toObject()["width"].toInt() == 456;
     check(remembered, "hidden column retains saved width");
     pro.resetColumns();
-    check(!pt->isColumnHidden(8) && pt->horizontalHeader()->visualIndex(8) == 8, "column reset");
+    check(!pt->isColumnHidden(8) && pt->horizontalHeader()->visualIndex(8) == pt->horizontalHeader()->visualIndex(3) + 1,
+          "column reset restores usable default payload immediately after CAN ID");
     pif->setCurrentIndex(0);
     pft->setCurrentIndex(0);
     pid->setText("0x100");

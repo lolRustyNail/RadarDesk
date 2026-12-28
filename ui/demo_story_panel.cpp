@@ -413,17 +413,17 @@ QWidget#demoStoryPanel { background:@surface@; color:@text@; }
 QFrame[storyRow="true"] { background:transparent; border:none; border-radius:5px; }
 QFrame[storyRow="true"][storyCurrent="true"] { background:@accentWash@; }
 QFrame[storyArtifact="true"] { background:transparent; border:none; border-top:1px solid @line@; }
-QLabel[storyRole="eyebrow"] { color:@muted@; font-size:9pt; font-weight:600; background:transparent; }
+QLabel[storyRole="eyebrow"] { color:@muted@; font-weight:600; background:transparent; }
 QLabel[storyRole="heading"] { color:@text@; font-size:15pt; font-weight:700; background:transparent; }
 QLabel[storyRole="title"] { color:@text@; font-weight:600; background:transparent; }
-QLabel[storyRole="group"] { color:@muted@; font-size:9pt; font-weight:600; padding:7px 4px 3px; background:transparent; }
-QLabel[storyRole="note"] { color:@secondary@; font-size:9pt; background:transparent; }
-QLabel[storyRole="evidence"] { color:@accent@; font-size:9pt; font-weight:600; background:transparent; }
-QLabel[storyRole="badge"] { color:@muted@; border:none; padding:1px 1px; font-size:9pt; background:transparent; }
+QLabel[storyRole="group"] { color:@muted@; font-weight:600; padding:7px 4px 3px; background:transparent; }
+QLabel[storyRole="note"] { color:@secondary@; background:transparent; }
+QLabel[storyRole="evidence"] { color:@accent@; font-weight:600; background:transparent; }
+QLabel[storyRole="badge"] { color:@muted@; border:none; padding:1px 1px; background:transparent; }
 QLabel[storyRole="badge"][storyState="running"] { color:@accent@; font-weight:600; }
 QLabel[storyRole="badge"][storyState="pass"] { color:@teal@; font-weight:600; }
 QLabel[storyRole="badge"][storyState="fail"] { color:@danger@; font-weight:600; }
-QLabel[storyRole="boundary"] { color:@warning@; border:none; border-left:2px solid @warning@; padding:1px 0 1px 6px; font-size:9pt; background:transparent; }
+QLabel[storyRole="boundary"] { color:@warning@; border:none; border-left:2px solid @warning@; padding:1px 0 1px 6px; background:transparent; }
 QPushButton[storyAction="true"] { padding:3px 4px; border:1px solid transparent; border-radius:4px; background:transparent; color:@accent@; }
 QPushButton[storyAction="true"]:hover { background:@accentWash@; border-color:@line@; }
 QPushButton[storyAction="true"]:disabled { background:transparent; border-color:transparent; color:@disabledText@; }

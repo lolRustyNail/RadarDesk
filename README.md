@@ -1,3 +1,10 @@
+# RadarDesk 0.10.13-preview · Integrated receive workspace, TX editing and typography
+
+- **CAN RX** upgrades the existing Trace without duplicating controls; payload appears next to ID/DBC name, stable per-ID summary, visible-column search/copy and view-local clear/restore preserve original events and other readers. Existing projects retain their source binding and chosen columns.
+- **CAN TX** editing and saved-row actions clearly distinguish drafts from submitted frames. Unconfirmed adapter handoffs stop/revoke TX and report the result to the originating workbench; manual grant, listen-only, replay and Stop TX boundaries remain intact.
+- Actual 9/10/11 pt typography, installed CJK font fallback and bookmark indicator fixes are audited with real rendered Qt glyphs, both themes and synthetic bindings. No font or device library is silently downloaded or installed.
+- DBC independent-signal containers no longer appear as physical frames. Project Save As protects source recordings; rejected/cancelled replay keeps passive observations; fault exports collect the permitted window and cancel on session changes. See [RX](docs/CAN_RECEIVE_WORKBENCH.md), [typography](docs/workbench-typography.md), [testing](TESTING.md).
+
 # RadarDesk 0.10.12-preview · CAN TX workbench and compact docked readers
 
 - Open **CAN TX** from the workbench toolbar. See the saved frame list and live editor with byte grid, HEX, CAN ID, frame format, byte count and DLC. One click sends the current valid frame or the selected saved row; no repeated dialog after a separate deliberate session grant. Connection, selecting a source and loading a project never authorize or send.

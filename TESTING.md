@@ -1,3 +1,9 @@
+# Software verification — RadarDesk v0.10.13-preview candidate
+
+This candidate integrates the verified `add56cf8cae0fc8faa6c4cdb4ad7b5685f0c34cf` v0.10.12 base (candidate run 52331083628: Linux 104/104, Windows 103/103, portable/fresh install gates) and the four frozen review heads: RX `1eae8c52cf8eb2e90448441224d022eb354155b2`; system/data-integrity `97ea1749864354bee3cd920d2bbaccd6c4634526`; TX `d854a1a1e2c44284a4bd55e01ec768bff0f459b2`; typography `b97f7c17721556880dfc213ffd71cb57052dd9bf`. All must be independently accepted and then validated together, including Linux and Windows full CTest, native window and font/glyph audits, actual portable extraction/launcher, installer, update manifest, and release policy. The .12 handoff or independent job results alone do not certify this merged build.
+
+All physical-CAN regression fixtures are in-memory fake hardware or offline synthetic records. The independent device/session grant and Stop TX are checked together with saved-frame edits and rejection reporting; no device is automatically opened or real frame sent. Typography and source-integrity tests exercise genuine Qt entry points, not an image mock-up. Real physical 200U and live update transitions remain outside CI evidence.
+
 # Software verification — RadarDesk v0.10.12-preview candidate
 
 Candidate combines the independently verified Windows handoff tree `2058f716c34ea4aed5d59f792220bfc1c65f75bc` from `dot/local-tx-workbench-20261228` (101/101 offscreen tests, one native-desktop test deliberately omitted on the owner's physical desktop, no real hardware opened) and test-only navigation capture commit `2bcf70189d6655b65f00f565504c0bebc3a43059`. Candidate CI must re-run the full Linux and Windows suites, native disposable-runner navigation/appearance/DPI checks, offline package self-check, full extracted portable and real Windows installer/update-manifest gates. Previous handoff evidence is not a substitute for this integrated run.
