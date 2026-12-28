@@ -1,6 +1,6 @@
 # Windows 10/11 x64 · 下载与启动 / Download and run
 
-**另一种下载 / Separate portable option:** 当成功 main CI 提供 RadarDesk-windows-x64-portable 时，可下载完整便携 ZIP，解压后直接运行 RadarDesk.exe，无须单独安装 Qt SDK。见 [Windows portable instructions](WINDOWS-PORTABLE.md)。下文专用于原 EXE-only 包。
+**另一种下载 / Separate portable option:** 当成功 main CI 提供 RadarDesk-windows-x64-portable 时，可下载完整便携 ZIP，解压后直接运行 RadarDesk.exe，无须单独安装 Qt SDK。见 [Windows portable instructions](WINDOWS-PORTABLE.md)。0.10.7 起全量版内置 200U SDK；下文专用于原 EXE-only 包（含原始厂商许可说明但不附厂商 DLL，真实 200U 请使用完整绿色包或安装版）。
 
 ## 中文快速使用
 
@@ -49,4 +49,4 @@ Use `-CheckOnly` for known dependency checks, `-OfflineSmoke` for the existing s
 
 If Windows reports a missing runtime/platform plugin or an unexpected runtime file, use the matching official kit and a fresh EXE-only folder. Check the file architecture and the precise error rather than combining DLLs obtained from unrelated sources. The launcher checks known dependencies and does not guarantee all transitive dependencies or authenticate files. Respect organization execution policy.
 
-The public hosted Windows workflow builds/tests the native application, stages the exact flat allowlist, then checks the actual staged artifact's startup, rejection of a mismatched kit/existing deployment, local deployment, and Windows PowerShell 5.1 compatibility. This is software verification; optional ZLG hardware SDK work remains separate. Source builders may still use the existing `build-windows.ps1` workflow.
+The public hosted Windows workflow builds/tests the native application, stages the exact flat allowlist, then checks the actual staged artifact's startup, rejection of a mismatched kit/existing deployment, local deployment, and Windows PowerShell 5.1 compatibility. This is software verification; the EXE-only artifact includes the original ZLG notice but deliberately excludes vendor DLLs. Use the complete portable ZIP or setup for the compiled 200U adapter; physical hardware remains unverified. Source builders may still use the existing `build-windows.ps1` workflow.

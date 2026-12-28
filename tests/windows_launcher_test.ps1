@@ -133,7 +133,7 @@ if ($HelpersOnly) {
 if (!$Kit) { throw 'Windows test requires the official installed Qt kit.' }
 $artifact = Split-Path $Launcher -Parent
 $expectedFiles = @('BUILD-INFO.txt','LICENSE','README.md','README_zh.md','RadarDesk.exe','Run-RadarDesk.cmd',
-                   'Run-RadarDesk.ps1','THIRD_PARTY_NOTICES.md','WINDOWS-LAUNCH.md','examples/Demo_Radar.dbc') | Sort-Object
+                   'Run-RadarDesk.ps1','THIRD_PARTY_NOTICES.md','WINDOWS-LAUNCH.md','examples/Demo_Radar.dbc','zlgcan License.txt') | Sort-Object
 $actualFiles = @(Get-ChildItem -LiteralPath $artifact -Recurse -File | ForEach-Object {
     $_.FullName.Substring($artifact.Length+1).Replace('\','/')
 } | Sort-Object)

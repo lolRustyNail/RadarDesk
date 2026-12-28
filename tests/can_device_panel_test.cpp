@@ -45,13 +45,25 @@ int main(int argc,char **argv){
     check(path&&probe&&start&&stop&&status&&build&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&arm&&disarm&&armStatus&&modeWarning&&counters,"native CAN device controls");
     if(failures)return 1;
     check(!panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive(),"starts disconnected, no physical access");
-    check(!start->isEnabled()&&!stop->isEnabled()&&!probe->isEnabled(),"initial no connection or probe");
+    auto *advanced=panel.findChild<QPushButton*>("canSdkAdvanced");
+    check(advanced&&!stop->isEnabled(),"advanced file diagnostics available; no active connection");
+    if(rd::drivers::zlgBackendBuilt()){
+        check(path->text()==rd::drivers::bundledZlgLibraryPath()&&probe->isEnabled()&&
+              !advanced->isChecked()&&!path->isVisible(),"app-local default; file picker not required");
+        QString detail,err;
+        const bool verified=rd::drivers::inspectZlgDeployment(path->text(),&detail,&err);
+        check(status->text().contains(verified?QStringLiteral("检查通过"):QStringLiteral("未通过")),
+              "initial file probe matches actual app-local files without loading the DLL");
+        advanced->click();
+    } else {
+        check(!start->isEnabled()&&!probe->isEnabled()&&advanced->isChecked(),"offline-only backend keeps file probe optional");
+    }
     check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed()&&!panel.isActiveBench(),"default Listen-only and physical TX locked");
     check(!arm->isEnabled()&&!disarm->isEnabled()&&armStatus->text().contains(QStringLiteral("锁定")),"disconnected arm controls fail closed");
     check(counters->text().contains(QStringLiteral("SDK 接受不等于"))&&counters->text().contains(QStringLiteral("ACK")),"SDK accepted is never labeled wire/ACK delivery");
     mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
     app.processEvents();
-    check(modeWarning->text().contains(QStringLiteral("ACK"))&&!start->isEnabled()&&!panel.physicalTxArmed(),"choosing active mode warns electrical participation but does not connect or arm");
+    check(modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxArmed(),"choosing active mode warns electrical participation but does not connect or arm");
     check(modeWarning->hasHeightForWidth()&&modeWarning->height()>=modeWarning->heightForWidth(modeWarning->width()),"active warning wraps without clipping");
     check(!panel.requestPhysicalArm()&&!panel.physicalTxArmed()&&!hub.txArmed(),"explicit physical arm refuses disconnected mode");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);check(panel.grab().save(dir+"/can_active_selection_light.png"),"actual unconnected active-mode panel image");}

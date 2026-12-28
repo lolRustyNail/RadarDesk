@@ -1,3 +1,10 @@
+# RadarDesk 0.10.7-preview — ZLG 设备库内置与安装体验改进
+
+- Windows x64 默认编译启用经过固定哈希核验的致远 USBCANFD-200U 适配器。完整绿色包与安装包内置所需的官方 DLL、配置子集和原始许可；设备页自动定位程序目录下的 SDK，普通使用不再需要手动选择库。
+- 安装向导可选基础目录，显示实际的版本独立安装路径；默认勾选创建桌面快捷方式，可取消。开始菜单、旧版本、工程、日志及设置仍保留。
+- 适配器还需要系统中适用的致远设备驱动与微软 VC++ 2013 **x64** 运行库，缺失时明确提示，不自动安装、不自动打开设备或发送数据。标准 CI 仅验证软件和包装，真实 200U 现场测试仍待完成。
+- [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases) · [ZLG 接入说明](docs/ZLG_200U_INTEGRATION.md) · [安装说明](WINDOWS-INSTALL.md) · [测试](TESTING.md)。
+
 # RadarDesk 0.10.6-preview — Windows 安装与可验证的应用内更新
 
 **Windows x64 下载：** [0.10.6-preview 已验证发布](https://github.com/lolRustyNail/RadarDesk/releases/tag/v0.10.6-preview)，附约 59.3 MiB 的 Setup.exe、65.7 MiB 的完整绿色 ZIP 及精确更新清单。[安装与卸载说明](WINDOWS-INSTALL.md)。

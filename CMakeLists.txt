@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.6 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.7 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -40,10 +40,17 @@ add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_
             ui/compact_dock_title.cpp ui/compact_dock_title.h)
 target_link_libraries(radardesk_ui PUBLIC radardesk_core Qt6::Widgets)
 
-# Optional ZLG 200U adapter: default listen-only; active bench separately authorized. The vendor package is NOT bundled,
-# not downloaded at configure time, and no vendor import library is linked.
-option(RADARDESK_ENABLE_ZLG_RX "Compile verified official ZLG Win64 adapter (legacy option name; default listen-only)" OFF)
-set(RADARDESK_ZLG_SDK_ROOT "" CACHE PATH "User-provided official CAN_lib.zip extracted zlgcan_x64 directory")
+# Win64 uses the reviewed 200U subset. No configure-time download, import library,
+# hardware open, or change to the separate listen-only/active-bench consent gates.
+set(_rd_zlg_default OFF)
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+   (CMAKE_GENERATOR_PLATFORM MATCHES "^[xX]64$" OR
+    (NOT CMAKE_GENERATOR_PLATFORM AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")))
+    set(_rd_zlg_default ON)
+endif()
+option(RADARDESK_ENABLE_ZLG_RX "Compile verified official ZLG Win64 adapter (default listen-only)" ${_rd_zlg_default})
+set(RADARDESK_ZLG_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlg/200u-x64" CACHE PATH
+    "Pinned bundled SDK subset, or the exact same official extracted zlgcan_x64 directory")
 add_library(radardesk_can_rx STATIC drivers/can_rx_backend.h drivers/zlg_adapter.cpp
     drivers/zlg_rx_policy.cpp drivers/zlg_rx_policy.h
     drivers/can_rx_controller.cpp drivers/can_rx_controller.h
@@ -56,23 +63,21 @@ if(RADARDESK_ENABLE_ZLG_RX)
     if(NOT RADARDESK_ZLG_SDK_ROOT)
         message(FATAL_ERROR "Set RADARDESK_ZLG_SDK_ROOT to the official extracted zlgcan_x64 directory.")
     endif()
-    set(_zlg_files zlgcan.h canframe.h config.h typedef.h zlgcan.dll)
-    set(_zlg_hashes
-        f6c5a4cbc392c081660a1156f0e7d56025a3affbc3400e284bf2d053f0aca609
-        69d2eabaa0f5a9f01f59e5f3d5e104d3bcb629113b1162ffbc3dfcd8cdbee8b2
-        c54a2de183d47ee2511691f3c412ece7be4637d37ca3a717c52ff86995bb0b8e
-        c9e63b6ed634815eb1dae365d3b9c0a1d1d154ff4f2447a519ade7eab44472ac
-        ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c)
-    foreach(_i RANGE 0 4)
-        list(GET _zlg_files ${_i} _file)
-        list(GET _zlg_hashes ${_i} _expected)
-        if(NOT EXISTS "${RADARDESK_ZLG_SDK_ROOT}/${_file}")
-            message(FATAL_ERROR "Missing official SDK file ${_file}")
+    # Manifest lives in project source, never in an untrusted SDK override. Only exact
+    # vendor files in the list are verified and only runtime entries are deployed.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/Zlg200uBundle.cmake")
+    foreach(_entry IN LISTS RD_ZLG_HEADERS RD_ZLG_RUNTIME)
+        string(REPLACE "|" ";" _parts "${_entry}")
+        list(GET _parts 0 _file)
+        list(GET _parts 1 _expected)
+        if(NOT EXISTS "${RADARDESK_ZLG_SDK_ROOT}/${_file}" OR IS_SYMLINK "${RADARDESK_ZLG_SDK_ROOT}/${_file}")
+            message(FATAL_ERROR "Missing or linked pinned SDK file: ${_file}")
         endif()
         file(SHA256 "${RADARDESK_ZLG_SDK_ROOT}/${_file}" _actual)
         if(NOT _actual STREQUAL _expected)
-            message(FATAL_ERROR "Official SDK hash mismatch: ${_file}. This preview validates only the verified 2025-08-06 x64 SDK; do not substitute a guessed ABI.")
+            message(FATAL_ERROR "Official 200U SDK hash mismatch: ${_file}; do not substitute an unreviewed ABI.")
         endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RADARDESK_ZLG_SDK_ROOT}/${_file}")
     endforeach()
     target_sources(radardesk_can_rx PRIVATE drivers/zlg_win.cpp)
     target_include_directories(radardesk_can_rx PRIVATE "${RADARDESK_ZLG_SDK_ROOT}")
@@ -91,6 +96,28 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
+if(RADARDESK_ENABLE_ZLG_RX)
+    # Also materialize the runtime beside an ordinary native developer build, not
+    # only inside the portable package. All targets sharing bin/<config> see it.
+    set(_zlg_notice "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlg/200u-x64/zlgcan License.txt")
+    file(SHA256 "${_zlg_notice}" _zlg_notice_actual)
+    if(NOT _zlg_notice_actual STREQUAL "97015eff9462b088e19acf0d411f389dfe246e42e236d42e97ef4fae1acc2873")
+        message(FATAL_ERROR "The original ZLG copyright notice and license is missing or altered")
+    endif()
+    add_custom_command(TARGET RadarDesk POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:RadarDesk>/licenses/zlg"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_zlg_notice}"
+                "$<TARGET_FILE_DIR:RadarDesk>/licenses/zlg/zlgcan License.txt" VERBATIM)
+    foreach(_entry IN LISTS RD_ZLG_RUNTIME)
+        string(REPLACE "|" ";" _parts "${_entry}")
+        list(GET _parts 0 _file)
+        get_filename_component(_subdir "${_file}" DIRECTORY)
+        add_custom_command(TARGET RadarDesk POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:RadarDesk>/${_subdir}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RADARDESK_ZLG_SDK_ROOT}/${_file}"
+                    "$<TARGET_FILE_DIR:RadarDesk>/${_file}" VERBATIM)
+    endforeach()
+endif()
 if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_link_libraries(RadarDesk PRIVATE Qt6::Network ole32 shell32 uuid)
 endif()
@@ -230,6 +257,9 @@ if(BUILD_TESTING)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 40)
     endforeach()
+    # The file-only test reads original PE bytes on Linux too; it never executes a vendor binary.
+    set_property(TEST zlg_adapter_tests APPEND PROPERTY ENVIRONMENT
+        "RD_TEST_ZLG_SDK=${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlg/200u-x64/zlgcan.dll")
     if(TARGET radardesk_serial AND UNIX AND NOT APPLE)
         add_executable(serial_tests tests/serial_test.cpp)
         target_link_libraries(serial_tests PRIVATE radardesk_serial util)

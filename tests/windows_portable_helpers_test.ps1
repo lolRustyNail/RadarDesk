@@ -15,7 +15,7 @@ function Expect-PortableFailure([scriptblock]$Action, [string]$Pattern) {
 }
 # The names are fake plain text, not actual runtime/license files. Replace
 # expected source hashes only in this helper test scope.
-$files = @('RadarDesk.exe') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys)
+$files = @('RadarDesk.exe') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys) + @($PortableZlgHashes.Keys)
 foreach ($module in @('qtbase','qtserialport')) {
     $files += @("licenses/qt-notices/$module/LICENSES/LGPL-3.0-only.txt", "licenses/qt-notices/$module/LICENSES/GPL-3.0-only.txt")
 }
@@ -26,9 +26,14 @@ foreach ($name in $files) {
 }
 Assert-PortableFileSet $Scratch $files
 foreach ($name in @($PortableSourceHashes.Keys)) { $PortableSourceHashes[$name] = Get-PortableHash (Join-Path $Scratch $name) }
+foreach ($name in @($PortableZlgHashes.Keys)) { $PortableZlgHashes[$name] = Get-PortableHash (Join-Path $Scratch $name) }
 Write-PortableManifest $Scratch
 Assert-PortableContents $Scratch
 Write-Host 'PASS: complete synthetic package and manifest'
+$zlg = Join-Path $Scratch 'kerneldlls/USBCANFD.dll'
+[IO.File]::AppendAllText($zlg, 'changed')
+Expect-PortableFailure { Assert-PortableContents $Scratch } '200U component or notice hash mismatch'
+[IO.File]::WriteAllText($zlg, 'synthetic kerneldlls/USBCANFD.dll')
 $sourceName = @($PortableSourceHashes.Keys)[0]
 $source = Join-Path $Scratch $sourceName
 [IO.File]::AppendAllText($source, 'changed')

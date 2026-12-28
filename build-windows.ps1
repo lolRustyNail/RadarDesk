@@ -2,7 +2,8 @@
 param(
   [Parameter(Mandatory=$true)][string]$QtPrefix,
   [switch]$Deploy,
-  [switch]$EnableZlgRx,
+  [switch]$EnableZlgRx, # compatible explicit ON; default is ON for native x64
+  [switch]$DisableZlgRx,
   [string]$ZlgSdkRoot = ""
 )
 $ErrorActionPreference = "Stop"
@@ -12,16 +13,15 @@ if (!(Test-Path (Join-Path $QtPrefix "lib/cmake/Qt6/Qt6Config.cmake"))) {
 }
 $QtPrefix = (Resolve-Path -LiteralPath $QtPrefix).Path
 $BuildDir = "build-msvc"
-$ZlgArgs = @("-DRADARDESK_ENABLE_ZLG_RX=OFF")
-if ($EnableZlgRx) {
-    if ([string]::IsNullOrWhiteSpace($ZlgSdkRoot) -or !(Test-Path -LiteralPath (Join-Path $ZlgSdkRoot "zlgcan.h"))) {
-        throw "-EnableZlgRx requires -ZlgSdkRoot pointing to official extracted zlgcan_x64."
-    }
+if($DisableZlgRx -and ($EnableZlgRx -or $ZlgSdkRoot)) { throw 'Do not combine -DisableZlgRx with an enable/override option.' }
+$ZlgArgs = @('-DRADARDESK_ENABLE_ZLG_RX=ON', "-DRADARDESK_ZLG_SDK_ROOT=$Root/third_party/zlg/200u-x64")
+if($DisableZlgRx) {
+    $BuildDir = "build-msvc-no-zlg"
+    $ZlgArgs = @('-DRADARDESK_ENABLE_ZLG_RX=OFF')
+} elseif($ZlgSdkRoot) {
     $ZlgSdkRoot = (Resolve-Path -LiteralPath $ZlgSdkRoot).Path
     $BuildDir = "build-msvc-zlg-rx"
-    $ZlgArgs = @("-DRADARDESK_ENABLE_ZLG_RX=ON", "-DRADARDESK_ZLG_SDK_ROOT=$ZlgSdkRoot")
-} elseif ($ZlgSdkRoot) {
-    throw "Supply -EnableZlgRx explicitly if you intend to compile the optional adapter (default listen-only; explicit ActiveBench TX)."
+    $ZlgArgs = @('-DRADARDESK_ENABLE_ZLG_RX=ON', "-DRADARDESK_ZLG_SDK_ROOT=$ZlgSdkRoot")
 }
 $PreviousPath = $env:Path
 $PreviousPluginPath = $env:QT_PLUGIN_PATH
@@ -53,7 +53,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "windeployqt failed." }
     }
     Write-Host "RadarDesk: $BuildDir/bin/Release/RadarDesk.exe"
-    if ($EnableZlgRx) { Write-Host "Official SDK DLL and kerneldlls are not copied. See docs/ZLG_200U_INTEGRATION.md for explicit local deployment." }
+    if (!$DisableZlgRx) { Write-Host "Verified app-local 200U runtime staged. Device driver and Microsoft VC++ 2013 x64 remain system prerequisites. No device was opened." }
 } finally {
     $env:Path = $PreviousPath
     $env:QT_PLUGIN_PATH = $PreviousPluginPath

@@ -22,3 +22,7 @@ The included Microsoft-signed release runtime DLLs are selected only from the ac
 Microsoft's [Visual Studio 2022 redistributable list](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) and [Visual C++ redistribution information](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170) govern the runtime distribution under the applicable Microsoft Visual Studio license terms. No independent redistribution rights to Microsoft's files or other Microsoft components are granted here. Microsoft and Visual Studio are trademarks of Microsoft; no endorsement is implied. The package does not contain Windows system DLLs, a compiler, development SDK, or a redistributable installer.
 
 For other project dependency information, see THIRD_PARTY_NOTICES.md.
+
+## ZLG USBCANFD-200U
+
+The adjacent zlgcan.dll, the single 200U device plugin, its original selector and its 200U property/locale files are unmodified from the audited 2025-08-06 Win64 SDK release. See [original bilingual license](licenses/zlg/zlgcan%20License.txt) and [source, file hashes and prerequisites](licenses/zlg/README.md). These are not MIT, Qt or Microsoft components. No vendor endorsement is implied. The package does not include the ZLG USB driver, ZCANPRO, ZXDoc, firmware, or Microsoft VC++ 2013 x64 system redistributable.

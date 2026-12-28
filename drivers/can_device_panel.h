@@ -67,7 +67,7 @@ class CanDevicePanel final : public QWidget {
     bool workspaceManaged_=false,workspaceResetPending_=false;
     int workspaceDeviceIndex_=-1;
     CanRxConfig activeConfig_;
-    QString probePath_,probeDetail_,localError_;
+    QString probePath_,probeDetail_,runtimeIssue_,localError_;
     CanRxConfig configuration()const;
     QString connectionBlocker()const;
     QString armBlocker()const;

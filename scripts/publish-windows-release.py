@@ -24,6 +24,17 @@ QT_SOURCES = {
 }
 
 
+ZLG_RUNTIME = {
+    "zlgcan.dll": (310272, "ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c"),
+    "kerneldlls/USBCANFD.dll": (342528, "219c820ee17523431cc62157340d1002da760ece0ede8835458930526ba5bcc4"),
+    "kerneldlls/dll_cfg.ini": (2125, "2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd"),
+    "kerneldlls/devices_property/usbcanfd-200u.xml": (29091, "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94"),
+    "kerneldlls/devices_property/default/usbcanfd-200u.xml": (29091, "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94"),
+    "kerneldlls/devices_property/device_locale_strings.xml": (14409, "63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b"),
+    "kerneldlls/devices_property/default/device_locale_strings.xml": (14409, "63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b"),
+    "licenses/zlg/zlgcan License.txt": (2792, "97015eff9462b088e19acf0d411f389dfe246e42e236d42e97ef4fae1acc2873"),
+}
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -86,7 +97,7 @@ REQUIRED_PORTABLE = {
 }
 
 
-def verify_portable(folder, version, commit, source_hashes=QT_SOURCES):
+def verify_portable(folder, version, commit, source_hashes=QT_SOURCES, zlg_hashes=ZLG_RUNTIME):
     path = folder / f"RadarDesk-{version}-windows-x64-portable.zip"
     require(set(folder.iterdir()) == {path} and path.is_file() and not path.is_symlink(),
             "Unexpected portable release artifact file set")
@@ -128,6 +139,13 @@ def verify_portable(folder, version, commit, source_hashes=QT_SOURCES):
         for name, (size, digest) in source_hashes.items():
             require(name in files and files[name].file_size == size and seen.get(name) == digest,
                     f"Incorrect corresponding source: {name}")
+        for name, (size, digest) in zlg_hashes.items():
+            require(name in files and files[name].file_size == size and seen.get(name) == digest,
+                    f"Incorrect pinned ZLG runtime or original notice: {name}")
+        # The reviewed subset is the entire allowed vendor runtime tree; a
+        # manifest that was rewritten to include another vendor DLL is not enough.
+        vendor_entries = {name for name in seen if name == "zlgcan.dll" or name.startswith("kerneldlls/") or name.startswith("licenses/zlg/")}
+        require(vendor_entries == set(zlg_hashes), "Unexpected vendor runtime contents")
         require(files["BUILD-INFO.txt"].file_size < 65536, "Oversized build information")
         info = archive.read(files["BUILD-INFO.txt"]).decode("utf-8-sig")
         require([line for line in info.splitlines() if line.startswith("Source commit:")] == [f"Source commit: {commit}"],

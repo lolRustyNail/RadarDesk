@@ -1,3 +1,10 @@
+# RadarDesk 0.10.7-preview · Bundled ZLG 200U and configurable Windows installation
+
+- Windows x64 builds enable the pinned official ZLG USBCANFD-200U adapter by default. The complete portable ZIP and installer include the reviewed vendor DLLs/configuration subset and original BSD-style notice; the device panel checks the exact application-local SDK automatically. No SDK file picker is required for normal use.
+- The installer offers a base-folder choice and shows the actual version-specific subfolder; a desktop shortcut is selected by default and can be deselected. Start menu, version isolation and preservation of prior versions/settings/project files remain. A ZLG device is never automatically opened or sent data.
+- The Microsoft VC++ 2013 **x64** runtime and applicable ZLG device driver remain separate vendor prerequisites, not redistributed or silently installed. Missing prerequisites are reported. The standard native offline tests do not certify real hardware, bus behavior or cross-version update installation.
+- Use [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases) for published versions after CI. [200U integration](docs/ZLG_200U_INTEGRATION.md) · [Installer](WINDOWS-INSTALL.md) · [Verification](TESTING.md).
+
 # RadarDesk 0.10.6-preview · Windows installation and verified application updates
 
 **Windows x64 downloads:** [verified 0.10.6-preview Release](https://github.com/lolRustyNail/RadarDesk/releases/tag/v0.10.6-preview) includes a 59.3 MiB Setup.exe, 65.7 MiB full portable ZIP and exact update manifest. See [Windows installer instructions](WINDOWS-INSTALL.md).

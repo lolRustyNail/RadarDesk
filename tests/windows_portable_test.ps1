@@ -85,6 +85,9 @@ $expectedVersion = 'RadarDesk ' + $productMatch.Groups[1].Value.Replace('${PROJE
 $versionResult = Invoke-PortableProbe (New-PortableProbe '--version' (Join-Path $Scratch 'version-profile')) 30000
 if ($versionResult.Out -cne $expectedVersion) { throw "Unexpected portable version: $($versionResult.Out); $($versionResult.Err)" }
 Write-Host "PASS: direct portable version via native qwindows: $($versionResult.Out)"
+$zlg = Invoke-PortableProbe (New-PortableProbe '--zlg-package-check' (Join-Path $Scratch 'zlg-profile')) 30000
+if (($zlg.Out + ' ' + $zlg.Err) -notmatch 'RADARDESK ZLG PACKAGE PASS') { throw 'App-local 200U probe failed.' }
+Write-Host ('PASS: exact 200U files from the extracted portable package, no hardware; ' + $zlg.Err)
 $tlsInfo = New-PortableProbe '--update-tls-check' (Join-Path $Scratch 'tls-profile')
 $tlsInfo.EnvironmentVariables['QT_DEBUG_PLUGINS'] = '1'
 $tls = Invoke-PortableProbe $tlsInfo 30000
@@ -108,6 +111,7 @@ try {
         try { $modules = @($process.Modules) } catch { continue }
         $loaded = @{}
         foreach ($module in $modules) {
+            if ($module.ModuleName -in @('zlgcan.dll','USBCANFD.dll')) { throw "Startup must not load vendor driver: $($module.ModuleName)" }
             if ($module.ModuleName -match '^(Qt6.*\.dll|qwindows\.dll|qschannelbackend\.dll|msvcp140.*\.dll|vcruntime140.*\.dll|concrt140\.dll)$') {
                 $name = $module.ModuleName
                 $relative = if ($name -ieq 'qwindows.dll') { 'platforms/qwindows.dll' } elseif ($name -ieq 'qschannelbackend.dll') { 'tls/qschannelbackend.dll' } else { $name }

@@ -77,15 +77,22 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent)
     auto *warning=textLabel(QStringLiteral("仅在已授权的隔离台架操作，不扫描、不自动连接或重连。默认 Listen-only；主动台架模式即使未授权发送，也可能参与总线 ACK/错误处理，不能当成被动监听。SDK 和实物行为待验证。"),body);
     theme::setState(warning,"warning");layout->addWidget(warning);
     configWidget_=new QWidget(body);auto *cfg=new QVBoxLayout(configWidget_);cfg->setContentsMargins(0,0,0,0);cfg->setSpacing(6);
-    cfg->addWidget(heading(QStringLiteral("01  本地 SDK"),configWidget_));
+    cfg->addWidget(heading(QStringLiteral("01  设备运行库"),configWidget_));
+    auto *advanced=new QPushButton(QStringLiteral("高级：检查其他路径"),configWidget_);
+    advanced->setObjectName("canSdkAdvanced");advanced->setCheckable(true);
     sdkPath_=new QLineEdit(configWidget_);sdkPath_->setObjectName("canSdkPath");sdkPath_->setPlaceholderText(QStringLiteral("绝对路径：官方 zlgcan.dll"));sdkPath_->setMaxLength(4096);sdkPath_->setClearButtonEnabled(true);
     browse_=new QPushButton(theme::icon("open"),QStringLiteral("选择 DLL"),configWidget_);browse_->setObjectName("canSdkBrowse");
     auto *sdkRow=new QHBoxLayout;sdkRow->addWidget(sdkPath_,1);sdkRow->addWidget(browse_);cfg->addLayout(sdkRow);
-    auto *probeRow=new QHBoxLayout;probe_=new QPushButton(theme::icon("check"),QStringLiteral("文件检查"),configWidget_);probe_->setObjectName("canSdkProbe");probeRow->addWidget(probe_);probeRow->addStretch(1);cfg->addLayout(probeRow);
+    sdkPath_->hide();browse_->hide();
+    connect(advanced,&QPushButton::toggled,this,[this](bool open){
+        sdkPath_->setVisible(open);browse_->setVisible(open);
+        if(!open&&!isBusy()&&buildOk_){sdkPath_->setText(bundledZlgLibraryPath());checkSdk();}
+    });
+    auto *probeRow=new QHBoxLayout;probe_=new QPushButton(theme::icon("check"),QStringLiteral("文件检查"),configWidget_);probe_->setObjectName("canSdkProbe");probeRow->addWidget(probe_);probeRow->addWidget(advanced);probeRow->addStretch(1);cfg->addLayout(probeRow);
     probeStatus_=textLabel(QStringLiteral("尚未检查本地文件。检查不会加载 DLL、打开设备或发送数据。"),configWidget_);probeStatus_->setObjectName("canSdkStatus");probeStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);theme::setState(probeStatus_,"muted");cfg->addWidget(probeStatus_);
-    auto *sdkHelp=new QLabel(QStringLiteral("DLL 需由操作者合法部署；软件不会复制或安装 SDK。<br>请自行取得 SDK：<a href=\"https://www.zlg.cn/index/video/detail/id/260.html\">官方二次开发说明 / 下载指引</a>"),configWidget_);
+    auto *sdkHelp=new QLabel(QStringLiteral("自动检查程序目录中的 200U 运行库，不扫描或打开设备。真机还需 <a href=\"https://www.zlg.cn/can/down/down/id/223.html\">ZLG 设备驱动</a> 和 <a href=\"https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/\">微软 VC++ 2013 x64 运行库</a>，不会自动安装。"),configWidget_);
     sdkHelp->setTextFormat(Qt::RichText);sdkHelp->setWordWrap(true);QSizePolicy helpPolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);helpPolicy.setHeightForWidth(true);sdkHelp->setSizePolicy(helpPolicy);sdkHelp->setOpenExternalLinks(false);
-    connect(sdkHelp,&QLabel::linkActivated,this,[](const QString &link){if(link==QStringLiteral("https://www.zlg.cn/index/video/detail/id/260.html"))QDesktopServices::openUrl(QUrl(link));});
+    connect(sdkHelp,&QLabel::linkActivated,this,[](const QString &link){if(link==QStringLiteral("https://www.zlg.cn/can/down/down/id/223.html")||link==QStringLiteral("https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/"))QDesktopServices::openUrl(QUrl(link));});
     cfg->addWidget(sdkHelp);
     cfg->addWidget(heading(QStringLiteral("02  接口配置"),configWidget_));
     auto *devRow=new QFormLayout;devRow->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);devRow->setRowWrapPolicy(QFormLayout::WrapLongRows);
@@ -173,6 +180,9 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent)
         if(wrongLive||replaySelected){resetSafetyState();return;}
         refresh();
     });
+    // File-only probe of a fixed app-relative allowlist. Never call the vendor library here.
+    if(buildOk_){sdkPath_->setText(bundledZlgLibraryPath());checkSdk();}
+    else advanced->setChecked(true);
     refreshTheme();refresh();refreshCounters();
 }
 CanDevicePanel::~CanDevicePanel(){
@@ -345,7 +355,8 @@ QString CanDevicePanel::connectionBlocker()const{
     if(hub_->externalCanActive())return QStringLiteral("已有真实 CAN 接收源，禁止重复开启。");
     if(hub_->txArmed())return QStringLiteral("请先恢复 TX 锁定状态。");
     const auto config=configuration();
-    if(!probeOk_||probePath_!=config.sdkLibraryPath)return QStringLiteral("请先选择并检查本地 SDK 文件。");
+    if(!probeOk_||probePath_!=config.sdkLibraryPath)return QStringLiteral("设备运行库缺失或文件检查未通过。请重新检查或重新安装完整包。");
+    if(!runtimeIssue_.isEmpty())return runtimeIssue_;
     const QString sdkDir=QFileInfo(config.sdkLibraryPath).canonicalPath();
     const QString appDir=QDir(QCoreApplication::applicationDirPath()).canonicalPath();
     if(sdkDir.isEmpty()||appDir.isEmpty()||QDir::cleanPath(sdkDir).compare(QDir::cleanPath(appDir),Qt::CaseInsensitive)!=0)
@@ -356,19 +367,22 @@ QString CanDevicePanel::connectionBlocker()const{
 void CanDevicePanel::invalidateProbe(){
     ++sessionGeneration_;
     if(isBusy()||armRequested_)resetSafetyState();
-    probeOk_=false;probePath_.clear();probeDetail_.clear();localError_.clear();
+    probeOk_=false;probePath_.clear();probeDetail_.clear();runtimeIssue_.clear();localError_.clear();
     probeStatus_->setToolTip(QString());probeStatus_->setText(QStringLiteral("路径已变更，请重新执行只读文件检查。"));theme::setState(probeStatus_,"muted");refresh();
 }
 void CanDevicePanel::checkSdk(){
     if(isBusy())return;
-    probeOk_=false;probePath_.clear();probeDetail_.clear();localError_.clear();
+    probeOk_=false;probePath_.clear();probeDetail_.clear();runtimeIssue_.clear();localError_.clear();
     const QString path=sdkPath_->text().trimmed();
     if(path.isEmpty()||!QFileInfo(path).isAbsolute()){
         probeStatus_->setText(QStringLiteral("请选择本地官方 DLL 的绝对路径。"));theme::setState(probeStatus_,"danger");refresh();return;
     }
-    QString detail,error;const bool ok=inspectZlgSdk(path,&detail,&error);
+    QString detail,error;const bool ok=(buildOk_&&path==bundledZlgLibraryPath())?
+        inspectZlgDeployment(path,&detail,&error):inspectZlgSdk(path,&detail,&error);
     probeOk_=ok;probePath_=ok?path:QString();probeDetail_=detail;
     QString msg=ok?QStringLiteral("只读文件检查通过（未加载；不代表真实 SDK/硬件已验收）"):QStringLiteral("只读文件检查未通过");
+    if(ok&&buildOk_&&!inspectZlgSystemRuntime(&runtimeIssue_))
+        msg+=QStringLiteral("\n")+runtimeIssue_;
     if(!detail.isEmpty())msg+=QStringLiteral("\n")+detail;
     if(!error.isEmpty())msg+=QStringLiteral("\n")+error;
     // Show the selected file's SHA-256 for local review only, not as a new trust claim.
@@ -376,7 +390,7 @@ void CanDevicePanel::checkSdk(){
         QCryptographicHash hash(QCryptographicHash::Sha256);
         if(hash.addData(&file))msg+=QStringLiteral("\nDLL SHA-256: %1").arg(QString::fromLatin1(hash.result().toHex()));
     }
-    probeStatus_->setText(msg);probeStatus_->setToolTip(msg);theme::setState(probeStatus_,ok?"success":"danger");refresh();
+    probeStatus_->setText(msg);probeStatus_->setToolTip(msg);theme::setState(probeStatus_,!ok?"danger":runtimeIssue_.isEmpty()?"success":"warning");refresh();
 }
 QString CanDevicePanel::configSummary(const CanRxConfig &config)const{
     QStringList rows;rows.append(QStringLiteral("USBCANFD-200U · 设备索引 %1").arg(config.deviceIndex));

@@ -28,43 +28,24 @@
 
 静态 PE 核对：x64 DLL 是 PE32+（AMD64），x86 DLL 是 PE32（i386）；x64 主 DLL 与 `kerneldlls/USBCANFD.dll` 依赖 `MSVCR120.dll` 和 `MSVCP120.dll`。因此本次样本对应 Visual C++ 2013 运行库，不能仅依据手册介绍部分较旧的 VS2008 说明。USBCANFD.dll 另导入 WinUSB、SetupAPI、User32、WinMM、Kernel32。主 DLL 具有 Open/Init/Start、Receive、ReceiveFD、GetReceiveNum、Reset/Close、设备信息/在线状态/属性接口等必要导出；发送导出仅 ActiveBench 初始化才解析，默认监听的新实例不解析发送导出。PE 静态检查不是实际 Windows ABI 联调。其他动态加载依赖与完整驱动部署仍以厂商文档及实机为准。
 
-**许可**：包随附 2012–2025 厂商版权的 BSD 三条款式许可证，允许在保留版权、条件与免责声明等要求下使用及再分发，未经书面许可不得用厂商或贡献者名称为衍生品背书。RadarDesk 不随附、不上传公开仓库、不混入任何厂商头文件、DLL、LIB、属性 XML 或 SDK PDF；用户自行从官网取得并保留原始许可。后续独立分发如要包含 SDK，需先审查完整许可和所有传递依赖、保留法定通知。本项目不获致远官方认可或授权背书。
+**许可与范围**：已对上面相同 SHA 的官方 ZIP 原件重新核验。包根随附的中英文 `zlgcan License.txt` 明确涵盖 zlgcan 文件，许可再发布并要求保留版权、条件、免责声明且不得以厂商名称背书。当前 Windows x64 安装包与便携包仅包含经审核的 200U 运行子集，不是 ZCANPRO/ZXDoc、硬件驱动、VC120 或整套 SDK 的再分发许可。四个头文件仅用于编译；原始许可证及精确哈希见 [200U 来源和清单](../third_party/zlg/200u-x64/README.md)。
 
-## 3. Windows x64 自行构建
+## 3. Windows x64 安装与构建
 
-前提：Windows x64、Visual Studio 2022 的 MSVC x64 C++ 工具链、CMake ≥3.21、Qt 6.4+ 对应 MSVC x64 构建（可选 Qt SerialPort）、致远官方当前 Windows 驱动、适配 SDK 的微软官方 x64 VC++ 2013 运行库，以及 Qt/MSVC 构建所要求的自身运行库。从官网取得完整包，解压后保留 `zlgcan_x64` 目录原样。切勿混合 x86/x64，也不要从第三方 DLL 网站下载缺失依赖。
+普通用户：从本项目 Releases 取得完整 **setup.exe** 或 **portable ZIP**，后者需完整解压。启动 RadarDesk 后，在设备页选择 200U 即可自动检查程序目录中的库，无需指定 DLL 或安装 Qt SDK。正常启动不打开设备，不会自动连接、重连或授权发送。若需现场验证，请使用授权且隔离的台架手动选择**默认监听**连接。
 
-PowerShell（在源码根目录中；路径替换为本机实际路径）：
+- 安装 [ZLG 官方硬件驱动](https://www.zlg.cn/can/down/down/id/223.html)；在 Windows 设备管理器确认设备能被系统识别。安装过其他工具并不能代替检查。
+- ZLG 两个 DLL 导入 `MSVCR120.dll`/`MSVCP120.dll`，需要 [微软 VC++ 2013 x64 运行库](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)。它与 RadarDesk/Qt 自身使用的 VC143 不同。程序只读检查系统目录中的 x64 文件；不会下载或安装驱动/VC120，不要从第三方 DLL 站点取得单文件。
+- 若检查报告文件损坏、缺失或未知插件，重新安装/完整解压同一版本；不要将完整 SDK、旧软件目录或其他模块混入 `kerneldlls`。高级路径仅用于诊断其他文件。文件检查通过≠硬件验收。
+- 可在安装目录执行 `RadarDesk.exe --zlg-package-check` 做文件与界面离线检查（不会加载厂商 DLL）。现场仍需要独立验证驱动、固件、连接及收帧。
 
-```powershell
-$Sdk = "D:\VendorSDK\CAN_lib\zlgcan_x64"
-$Qt = "D:\Qt\6.8.3\msvc2022_64"
-Get-FileHash -Algorithm SHA256 "$Sdk\zlgcan.h"
-Get-FileHash -Algorithm SHA256 "$Sdk\canframe.h"
-Get-FileHash -Algorithm SHA256 "$Sdk\zlgcan.dll"
-cmake -S . -B build-win-zlg -G "Visual Studio 17 2022" -A x64 `
-  "-DCMAKE_PREFIX_PATH=$Qt" `
-  -DRADARDESK_ENABLE_ZLG_RX=ON `
-  "-DRADARDESK_ZLG_SDK_ROOT=$Sdk" `
-  -DBUILD_TESTING=ON
-cmake --build build-win-zlg --config Release --parallel
-ctest --test-dir build-win-zlg -C Release --output-on-failure
-```
-
-交叉构建证据不是上述 MSVC 现场构建、安装或真机通过的证明。CMake 保留 `RADARDESK_ENABLE_ZLG_RX` 选项名，v0.8 编译包含受隔离台架与授权门控的主动发送候选路径。
-
-在本机将 Qt 依赖部署到可执行文件目录（Qt 官方 `windeployqt.exe`），然后**由使用者手动**把对应 `zlgcan.dll` 及整个 `kerneldlls` 目录复制到同一位置（只复制到自己的软件运行目录，不要加入公开源码或插件仓库）。不把 SDK 放入系统目录、不使用来自不明路径的 DLL。
+开发者：Windows x64 使用 VS 2022 MSVC、CMake 3.21+ 及匹配的 Qt。仓库自带审核过的头文件及运行所需文件，无须手动拷贝厂商目录；Linux 继续为无真实硬件的构建。构建示例：
 
 ```powershell
-$Bin = Resolve-Path "build-win-zlg\bin\Release"
-& "$Qt\bin\windeployqt.exe" --release "$Bin\RadarDesk.exe"
-Copy-Item -LiteralPath "$Sdk\zlgcan.dll" -Destination $Bin
-Copy-Item -LiteralPath "$Sdk\kerneldlls" -Destination $Bin -Recurse
-Get-FileHash -Algorithm SHA256 "$Bin\zlgcan.dll"
-& "$Bin\RadarDesk.exe"
+.\build-windows.ps1 -QtPrefix "D:\Qt\6.8.3\msvc2022_64" -Deploy
+# 显式构建不含硬件后端的调试版（在独立目录中输出）：
+.\build-windows.ps1 -QtPrefix "D:\Qt\6.8.3\msvc2022_64" -DisableZlgRx
 ```
-
-以上是 Windows 构建/部署步骤，并非已执行成功的证明。如果使用 Ninja 单配置生成器，可执行文件一般在 `build-win-zlg/bin`。默认不启用 ZLG RX 的构建不需要厂商 SDK。完成 Windows 实机测试前保留纯 Mock 运行方式；未安装 DLL、位数或依赖不符时应显示不可用，不得回落到仿真并标成真实设备。
 
 ## 4. 200U SDK 契约与不确定性
 

@@ -1,3 +1,9 @@
+# Software verification — RadarDesk v0.10.7-preview
+
+## 200U bundled runtime and installer directory/desktop changes
+
+The official pinned CAN_lib.zip (18,903,880 bytes, SHA-256 `5cf5900cdb5cc0c4d304d9dcad5f593268859112f9aa77d008fc88ec093fdab6`) was retrieved independently and its original bilingual BSD-style redistribution notice, PE bitness/import metadata and exact selected 12 file hashes verified in [read-only evidence run 52205079053](https://github.com/lolRustyNail/RadarDesk/actions/runs/52205079053). Only the reviewed USBCANFD-200U x64 subset is included. Git blob byte identities were independently verified against the original vendor files; no manufacturer executable was run during the evidence pass. The separate system driver and VC++ 2013 x64 runtime are not bundled. The release candidate must pass Linux and native Windows software regressions, offline product-entry SDK package check, portable isolation, interactive setup path and desktop shortcut, real install/launch/uninstall and preservation checks. Real 200U hardware, bus behavior and cross-version online installation remain pending field verification.
+
 # Software verification — RadarDesk v0.10.6-preview
 
 ## 0.10.6-preview integrated software verification — Windows distribution and application updates

@@ -138,8 +138,10 @@ class ReleaseTests(unittest.TestCase):
                 "BUILD-INFO.txt": f"RADARDESK SOURCE\nSource commit: {COMMIT}\n".encode(),
                 "PORTABLE-THIRD-PARTY-NOTICES.md": b"synthetic notice",
                 source: b"synthetic source",
+                **{name: b"synthetic vendor/runtime notice" for name in PUBLISH["ZLG_RUNTIME"]},
             }
             pins = {source: (len(payload[source]), digest(payload[source]))}
+            zlg_pins = {name: (len(payload[name]), digest(payload[name])) for name in PUBLISH["ZLG_RUNTIME"]}
             manifest = "".join(f"{digest(body)}  {name}\n" for name, body in payload.items()).encode()
 
             def make_zip(files):
@@ -148,16 +150,25 @@ class ReleaseTests(unittest.TestCase):
                         archive.writestr(name, content)
 
             make_zip({**payload, "SHA256SUMS.txt": manifest})
-            self.assertEqual(PUBLISH["verify_portable"](folder, VERSION, COMMIT, pins), path)
+            self.assertEqual(PUBLISH["verify_portable"](folder, VERSION, COMMIT, pins, zlg_pins), path)
             with self.assertRaisesRegex(RuntimeError, "provenance"):
-                PUBLISH["verify_portable"](folder, VERSION, "b" * 40, pins)
+                PUBLISH["verify_portable"](folder, VERSION, "b" * 40, pins, zlg_pins)
             for altered in ({**payload, "RadarDesk.exe": b"changed"},
                             {**payload, "../outside": b"escape"},
                             {**payload, "radardesk.exe": b"case collision"},
                             {**payload, "unexpected.dll": b"extra"}):
                 make_zip({**altered, "SHA256SUMS.txt": manifest})
                 with self.assertRaises(RuntimeError):
-                    PUBLISH["verify_portable"](folder, VERSION, COMMIT, pins)
+                    PUBLISH["verify_portable"](folder, VERSION, COMMIT, pins, zlg_pins)
+            # Even if a ZIP has a completely rewritten internally consistent
+            # manifest, it cannot replace or add an unreviewed vendor payload.
+            for altered in ({**payload, "zlgcan.dll": b"wrong vendor DLL"},
+                            {**payload, "kerneldlls/Unexpected.dll": b"unreviewed helper"},
+                            {name: body for name, body in payload.items() if name != "licenses/zlg/zlgcan License.txt"}):
+                altered_manifest = "".join(f"{digest(body)}  {name}\n" for name, body in altered.items()).encode()
+                make_zip({**altered, "SHA256SUMS.txt": altered_manifest})
+                with self.assertRaisesRegex(RuntimeError, "ZLG runtime|vendor runtime"):
+                    PUBLISH["verify_portable"](folder, VERSION, COMMIT, pins, zlg_pins)
 
     def test_publish_only_verified_new_draft(self):
         with tempfile.TemporaryDirectory() as temp:

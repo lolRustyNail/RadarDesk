@@ -214,6 +214,30 @@ int main(int argc, char **argv) {
         if (!verified)
             std::fprintf(stderr, "probe: %s\n", error.toUtf8().constData());
         check(verified, "privately supplied exact official SDK fingerprint and sibling checks, no execution");
+        const QString deployed = temp.filePath("isolated/zlgcan.dll");
+        const QDir source(QFileInfo(privateSdk).absolutePath()), dest(QFileInfo(deployed).absolutePath());
+        bool copiedAll=true;
+        const QStringList files{
+            QStringLiteral("zlgcan.dll"),
+            QStringLiteral("kerneldlls/USBCANFD.dll"),
+            QStringLiteral("kerneldlls/dll_cfg.ini"),
+            QStringLiteral("kerneldlls/devices_property/usbcanfd-200u.xml"),
+            QStringLiteral("kerneldlls/devices_property/default/usbcanfd-200u.xml"),
+            QStringLiteral("kerneldlls/devices_property/device_locale_strings.xml"),
+            QStringLiteral("kerneldlls/devices_property/default/device_locale_strings.xml")
+        };
+        for(const auto &name:files){
+            const QString target=dest.filePath(name);
+            copiedAll = QDir().mkpath(QFileInfo(target).absolutePath()) &&
+                        QFile::copy(source.filePath(name),target) && copiedAll;
+        }
+        check(copiedAll && inspectZlgDeployment(deployed,&detail,&error),
+              "exact 200U app-local tree passes inspection without loading");
+        QFile extra(dest.filePath("kerneldlls/unreviewed.dll"));
+        const bool planted=extra.open(QIODevice::WriteOnly)&&extra.write("synthetic")==9;
+        extra.close();
+        check(planted && !inspectZlgDeployment(deployed,&detail,&error) && error.contains("Unexpected"),
+              "unexpected plugin in a separately copied temp tree fails closed");
         const QString copied = temp.filePath("official-copy/zlgcan.dll");
         QDir().mkpath(QFileInfo(copied).absolutePath());
         check(QFile::copy(privateSdk, copied) && !inspectZlgSdk(copied, &detail, &error),

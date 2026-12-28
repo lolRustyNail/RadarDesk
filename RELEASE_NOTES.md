@@ -1,3 +1,9 @@
+# RadarDesk 0.10.7-preview — Bundled ZLG 200U and configurable installation
+
+- The standard Windows x64 build enables the reviewed USBCANFD-200U adapter; exact official 200U runtime files are now bundled in portable/setup with the original binary redistribution notice. The device panel locates the app-local runtime automatically. Required ZLG system driver and official VC++ 2013 x64 runtime remain separate prerequisites, diagnosed without silent installation.
+- Windows setup: choose a local base folder with the exact version path preview; desktop shortcut defaults to selected with opt-out. Installation and uninstall retain other versions, project files, preferences and unrelated or edited shortcuts; no forced process termination or automatic elevation.
+- All device and TX authorization gates remain independent; no automatic real device open, transmission, or hardware certification. Preview CI exercises software-only workflows and actual disposable Windows distribution tests; Eric will separately validate physical 200U hardware. [Installer](WINDOWS-INSTALL.md) · [200U integration](docs/ZLG_200U_INTEGRATION.md) · [Testing](TESTING.md).
+
 # RadarDesk 0.10.6-preview — Windows installation and verified application updates
 
 - Windows x64: standalone portable ZIP with adjacent runtime and complete Qt corresponding source; version-isolated per-user setup adds a Start menu entry and uninstall registration without elevation, overwriting older versions, or removing unrelated user data. No vendor hardware SDK bundled.

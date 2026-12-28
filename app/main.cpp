@@ -170,9 +170,32 @@ int main(int argc, char **argv) {
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
     QCommandLineOption updateTlsCheck("update-tls-check", "Verify the native Schannel update TLS backend without contacting a server.");
     parser.addOption(updateTlsCheck);
+    QCommandLineOption zlgPackageCheck("zlg-package-check", "Check the installed 200U panel and exact app-local SDK files, without opening hardware.");
+    parser.addOption(zlgPackageCheck);
 #endif
     parser.process(app);
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
+    if(parser.isSet(zlgPackageCheck)) {
+        rd::EventHub hub;
+        rd::drivers::CanDevicePanel panel(&hub);
+        auto *status=panel.findChild<QLabel *>("canSdkStatus");
+        auto *path=panel.findChild<QLineEdit *>("canSdkPath");
+        auto *advanced=panel.findChild<QPushButton *>("canSdkAdvanced");
+        auto *mode=panel.findChild<QComboBox *>("canBusMode");
+        QString details, error, runtimeError;
+        const bool files=rd::drivers::inspectZlgDeployment(rd::drivers::bundledZlgLibraryPath(), &details, &error);
+        const bool runtime=rd::drivers::inspectZlgSystemRuntime(&runtimeError);
+        const bool ok=rd::drivers::zlgBackendBuilt()&&files&&path&&advanced&&status&&mode&&
+            path->text()==rd::drivers::bundledZlgLibraryPath()&&!advanced->isChecked()&&
+            status->text().contains(QStringLiteral("只读文件检查通过"))&&
+            (runtime||(!runtimeError.isEmpty()&&status->text().contains(runtimeError)))&&
+            mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&
+            !panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive()&&!panel.physicalTxArmed();
+        qInfo().noquote()<<"RADARDESK ZLG PACKAGE"<<(ok?"PASS":"FAIL")
+                         <<"app-local, file-only, no hardware; VC120 files:"
+                         <<(runtime?QStringLiteral("present (not loaded)"):runtimeError)<<error;
+        return ok?0:1;
+    }
     if(parser.isSet(updateTlsCheck)) {
         const bool ok=rd::updates::nativeTlsReady();
         qInfo()<<"RADARDESK UPDATE TLS"<<QSslSocket::activeBackend()<<(ok?"PASS":"FAIL");

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT
 #include "drivers/can_rx_backend.h"
 #include "drivers/zlg_rx_policy.h"
+#include <QCoreApplication>
 #include <QCryptographicHash>
+#if defined(Q_OS_WIN)
+#include <qt_windows.h>
+#endif
 #include <QDir>
+#include <QDirIterator>
+#include <QSet>
 #include <QFile>
 #include <QFileInfo>
 #include <QtEndian>
@@ -111,12 +117,70 @@ bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
         !fingerprint(root.filePath("kerneldlls/dll_cfg.ini"),
                      "2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd", false, error) ||
         !fingerprint(root.filePath("kerneldlls/devices_property/usbcanfd-200u.xml"),
-                     "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94", false, error))
+                     "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94", false, error) ||
+        !fingerprint(root.filePath("kerneldlls/devices_property/default/usbcanfd-200u.xml"),
+                     "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94", false, error) ||
+        !fingerprint(root.filePath("kerneldlls/devices_property/device_locale_strings.xml"),
+                     "63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b", false, error) ||
+        !fingerprint(root.filePath("kerneldlls/devices_property/default/device_locale_strings.xml"),
+                     "63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b", false, error))
         return false;
     if (detail)
         *detail = QStringLiteral("Verified official zlgcan_x64 (2025-08-06), x64 PE and 200U files; "
                                  "inspection only, no DLL executed");
     return true;
+}
+bool inspectZlgDeployment(const QString &path, QString *details, QString *error) {
+    if (!inspectZlgSdk(path, details, error)) return false;
+    // The reviewed binary bundle supports model 200U only. Do not let the
+    // vendor selector discover another DLL, reparse point or unreviewed config.
+    const QDir base(QFileInfo(path).absolutePath());
+    const QSet<QString> allowed{
+        QStringLiteral("kerneldlls/USBCANFD.dll"), QStringLiteral("kerneldlls/dll_cfg.ini"),
+        QStringLiteral("kerneldlls/devices_property"), QStringLiteral("kerneldlls/devices_property/default"),
+        QStringLiteral("kerneldlls/devices_property/usbcanfd-200u.xml"),
+        QStringLiteral("kerneldlls/devices_property/default/usbcanfd-200u.xml"),
+        QStringLiteral("kerneldlls/devices_property/device_locale_strings.xml"),
+        QStringLiteral("kerneldlls/devices_property/default/device_locale_strings.xml")
+    };
+    const QFileInfo kernelRoot(base.filePath(QStringLiteral("kerneldlls")));
+    if (kernelRoot.isSymLink() || !samePath(kernelRoot.absoluteFilePath(), kernelRoot.canonicalFilePath()))
+        return fail(error, QStringLiteral("Unexpected 200U plugin directory link"));
+    QDirIterator entries(kernelRoot.absoluteFilePath(), QDir::AllEntries | QDir::Hidden | QDir::System |
+                         QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (entries.hasNext()) {
+        const QString entry=entries.next();
+        const QFileInfo &info=entries.fileInfo();
+        if (info.isSymLink() || !samePath(info.absoluteFilePath(), info.canonicalFilePath()) ||
+            !allowed.contains(base.relativeFilePath(entry)))
+            return fail(error, QStringLiteral("Unexpected file or directory in 200U deployment: ") + base.relativeFilePath(entry));
+    }
+    return true;
+}
+QString bundledZlgLibraryPath() {
+    return QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("zlgcan.dll"));
+}
+
+bool inspectZlgSystemRuntime(QString *error) {
+    if (error) error->clear();
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    // File evidence only: never execute vendor code or load a CRT during discovery.
+    // GetSystemDirectoryW is not a user-controlled process environment variable.
+    wchar_t path[MAX_PATH + 1] = {};
+    const UINT length = GetSystemDirectoryW(path, MAX_PATH + 1);
+    if (!length || length > MAX_PATH)
+        return fail(error, QStringLiteral("无法检查 Windows 系统运行库目录。"));
+    const QDir system(QString::fromWCharArray(path, int(length)));
+    for (const QString &name : {QStringLiteral("msvcr120.dll"), QStringLiteral("msvcp120.dll")}) {
+        QFile file(system.filePath(name));
+        QString ignored;
+        if (!file.open(QIODevice::ReadOnly) || !pe64(file, &ignored))
+            return fail(error, QStringLiteral("缺少或不匹配微软 Visual C++ 2013 x64 运行库（%1）。请从微软官网安装 x64 版，然后重新检查。").arg(name));
+    }
+    return true;
+#else
+    return fail(error, QStringLiteral("真实 ZLG 200U 接入需要 Windows x64。"));
+#endif
 }
 bool zlgBackendBuilt() {
 #if defined(RADARDESK_HAVE_ZLG_RX) && defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)

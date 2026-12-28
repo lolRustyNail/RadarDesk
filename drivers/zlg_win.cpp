@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Proprietary SDK headers are user-supplied, never redistributed.
+// Uses original pinned ZLG declarations; see third_party/zlg/200u-x64/zlgcan License.txt.
 // This TU is compiled only for the explicitly enabled Windows x64 CAN boundary.
 #ifdef RADARDESK_HAVE_ZLG_RX
 #ifndef _WIN32
@@ -58,6 +58,15 @@ QString statusError(const QString &stage, UINT value) {
 bool samePath(const QString &a, const QString &b) {
     return QString::compare(QDir::cleanPath(a), QDir::cleanPath(b), Qt::CaseInsensitive) == 0;
 }
+bool runtimeFromSystem32(HMODULE module, const QString &name) {
+    wchar_t sys[MAX_PATH+1]={}, resolved[32768]={};
+    const UINT s=GetSystemDirectoryW(sys,MAX_PATH+1);
+    const DWORD n=GetModuleFileNameW(module,resolved,32768);
+    if(!s || s>MAX_PATH || !n || n>=32768) return false;
+    const QFileInfo expected(QDir(QString::fromWCharArray(sys,int(s))).filePath(name));
+    const QFileInfo loaded(QString::fromWCharArray(resolved,int(n)));
+    return !expected.canonicalFilePath().isEmpty() && samePath(expected.canonicalFilePath(),loaded.canonicalFilePath());
+}
 qint64 captureNow() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -88,7 +97,7 @@ class WindowsCalls final : public Calls {
             return fail(error,
                         QStringLiteral("Prior vendor release failed; SDK quarantined until process exit"));
         QString verified;
-        if (!inspectZlgSdk(path, &verified, error))
+        if (!inspectZlgDeployment(path, &verified, error))
             return false;
         const QFileInfo explicitFile(path);
         const QString appDir = QDir(QCoreApplication::applicationDirPath()).canonicalPath();
@@ -122,12 +131,12 @@ class WindowsCalls final : public Calls {
         // Official PE import audit: zlgcan.dll and USBCANFD.dll depend on VC++ 2013 x64 runtime.
         // Resolve installed Microsoft runtime from System32 only; no app-directory substitute.
         runtimeC_ = LoadLibraryExW(L"msvcr120.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!runtimeC_) {
+        if (!runtimeC_ || !runtimeFromSystem32(runtimeC_, QStringLiteral("msvcr120.dll"))) {
             unload();
             return fail(error, QStringLiteral("Microsoft VC++ 2013 x64 runtime (System32) unavailable"));
         }
         runtimeCpp_ = LoadLibraryExW(L"msvcp120.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!runtimeCpp_) {
+        if (!runtimeCpp_ || !runtimeFromSystem32(runtimeCpp_, QStringLiteral("msvcp120.dll"))) {
             unload();
             return fail(error, QStringLiteral("Microsoft VC++ 2013 x64 C++ runtime (System32) unavailable"));
         }

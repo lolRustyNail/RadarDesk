@@ -17,7 +17,19 @@ $PortableCrtAllowed = $PortableCrtRequired + @(
     'msvcp140_1.dll','msvcp140_2.dll','msvcp140_atomic_wait.dll',
     'msvcp140_codecvt_ids.dll','concrt140.dll'
 )
-$PortableDocs = @('LICENSE','README.md','README_zh.md','THIRD_PARTY_NOTICES.md',
+# Pinned application-local 200U files. No device drivers, V120 CRT, SDK headers,
+# other model plugins, or SDK import libraries are part of a binary distribution.
+$PortableZlgHashes = [ordered]@{
+    'zlgcan.dll' = 'ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c'
+    'kerneldlls/USBCANFD.dll' = '219c820ee17523431cc62157340d1002da760ece0ede8835458930526ba5bcc4'
+    'kerneldlls/dll_cfg.ini' = '2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd'
+    'kerneldlls/devices_property/usbcanfd-200u.xml' = 'e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94'
+    'kerneldlls/devices_property/default/usbcanfd-200u.xml' = 'e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94'
+    'kerneldlls/devices_property/device_locale_strings.xml' = '63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b'
+    'kerneldlls/devices_property/default/device_locale_strings.xml' = '63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b'
+    'licenses/zlg/zlgcan License.txt' = '97015eff9462b088e19acf0d411f389dfe246e42e236d42e97ef4fae1acc2873'
+}
+$PortableDocs = @('licenses/zlg/README.md','LICENSE','README.md','README_zh.md','THIRD_PARTY_NOTICES.md',
     'WINDOWS-PORTABLE.md','PORTABLE-THIRD-PARTY-NOTICES.md','BUILD-INFO.txt','qt.conf')
 $PortableSourceHashes = [ordered]@{
     'licenses/qt-source/qtbase-everywhere-src-6.8.3.tar.xz' = '56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80'
@@ -69,7 +81,7 @@ function Assert-PortableManifest([string]$Folder) {
 }
 function Assert-PortableContents([string]$Folder) {
     $files = @(Get-PortableTreeFiles $Folder | Sort-Object)
-    $required = @('RadarDesk.exe','SHA256SUMS.txt') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys)
+    $required = @('RadarDesk.exe','SHA256SUMS.txt') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys) + @($PortableZlgHashes.Keys)
     foreach ($name in $required) {
         if ($name -cnotin $files) { throw "Missing package file: $name" }
     }
@@ -82,6 +94,11 @@ function Assert-PortableContents([string]$Folder) {
             [IO.Path]::GetFileName($name) -match '^(license|licence|copying|copyright|notice|thirdparty|qt_attribution)' -and
             [IO.Path]::GetExtension($name) -in @('','.txt','.text','.md','.html','.rst','.json')) { continue }
         throw "Unexpected portable package file: $name"
+    }
+    foreach ($name in $PortableZlgHashes.Keys) {
+        if ((Get-PortableHash (Join-Path $Folder $name)) -cne $PortableZlgHashes[$name]) {
+            throw "200U component or notice hash mismatch: $name"
+        }
     }
     foreach ($module in @('qtbase', 'qtserialport')) {
         foreach ($license in @('LGPL-3.0-only.txt','GPL-3.0-only.txt')) {

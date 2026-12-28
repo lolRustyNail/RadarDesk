@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-# Portable CI stage. No installer, development kit or optional vendor SDK;
-# only redistributable Qt/CRT files plus their required source and notices.
+# Portable CI stage. Only the audited 200U subset, allowlisted Qt/CRT files,
+# corresponding Qt sources, and original notices; never a system driver or VC120 CRT.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Output,
@@ -21,9 +21,9 @@ $buildDir = Join-Path $repo 'build-msvc'
 $cache = Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt') -Raw
 if ($cache -notmatch '(?m)^CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\r?$' -or
     $cache -notmatch '(?m)^CMAKE_GENERATOR_PLATFORM:INTERNAL=x64\r?$' -or
-    $cache -notmatch '(?m)^RADARDESK_ENABLE_ZLG_RX:BOOL=OFF\r?$' -or
+    $cache -notmatch '(?m)^RADARDESK_ENABLE_ZLG_RX:BOOL=ON\r?$' -or
     $cache -notmatch '(?m)^RADARDESK_ENABLE_SERIALPORT:BOOL=ON\r?$') {
-    throw 'Portable stage requires the tested x64 VS 2022 build, SerialPort ON and ZLG OFF.'
+    throw 'Portable stage requires the tested x64 VS 2022 build, SerialPort ON and ZLG ON.'
 }
 $instanceMatch = [regex]::Match($cache, '(?m)^CMAKE_GENERATOR_INSTANCE:INTERNAL=([^\r\n,]+)(?:,[^\r\n]*)?\r?$')
 if (!$instanceMatch.Success) { throw 'No Visual Studio build instance in CMake cache.' }
@@ -122,6 +122,17 @@ foreach ($name in $crtFiles) {
 foreach ($name in @('LICENSE','README.md','README_zh.md','THIRD_PARTY_NOTICES.md','WINDOWS-PORTABLE.md','PORTABLE-THIRD-PARTY-NOTICES.md')) {
     [IO.File]::Copy((Join-Path $repo $name), (Join-Path $destination $name), $false)
 }
+$vendor = Join-Path $repo 'third_party/zlg/200u-x64'
+foreach ($name in $PortableZlgHashes.Keys) {
+    $source = if ($name -ceq 'licenses/zlg/zlgcan License.txt') { Join-Path $vendor 'zlgcan License.txt' }
+              else { Join-Path (Split-Path $exe -Parent) $name }
+    $file = Join-Path $destination $name
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent)
+    if ((Get-PortableHash $source) -cne $PortableZlgHashes[$name]) { throw "Incorrect tested 200U component: $name" }
+    [IO.File]::Copy($source, $file, $false)
+    if ($name.EndsWith('.dll',[StringComparison]::OrdinalIgnoreCase)) { Assert-X64Pe $file }
+}
+[IO.File]::Copy((Join-Path $vendor 'README.md'), (Join-Path $destination 'licenses/zlg/README.md'), $false)
 # Supply exact corresponding source with the binary, not just a URL.
 # Python is a trusted hosted build tool, never shipped in the archive.
 & python (Join-Path $repo 'scripts/prepare-qt-portable-source.py') (Join-Path $destination 'licenses')
@@ -135,7 +146,7 @@ $details = @(
     "Build run: $env:GITHUB_RUN_ID / attempt $env:GITHUB_RUN_ATTEMPT",
     "Qt kit: $PortableQtVersion MSVC 2022 x64 with Qt Serial Port, Qt Network and Schannel; no Qt binary patching.",
     "Microsoft VS 2022 x64 Microsoft.VC143.CRT release redistribution, version directory: $crtVersion",
-    'ZLG SDK adapter: disabled; no vendor or SDK files.',
+    'ZLG 200U Win64: pinned runtime + original license. Hardware not certified; USB driver and Microsoft VC++ 2013 x64 are external prerequisites.',
     'SHA256SUMS.txt identifies every payload file, not a publisher signature.',
     'Read PORTABLE-THIRD-PARTY-NOTICES.md for component licenses and corresponding source.'
 )

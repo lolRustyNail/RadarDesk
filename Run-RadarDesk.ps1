@@ -213,7 +213,7 @@ function Invoke-RadarDeskLauncher {
         try {
             $copy = Join-Path $destination 'RadarDesk.exe'
             [IO.File]::Copy($exe, $copy, $false)
-            foreach ($file in @('LICENSE','THIRD_PARTY_NOTICES.md','BUILD-INFO.txt','WINDOWS-LAUNCH.md')) {
+            foreach ($file in @('LICENSE','THIRD_PARTY_NOTICES.md','BUILD-INFO.txt','WINDOWS-LAUNCH.md','zlgcan License.txt')) {
                 $source = Join-Path $root $file
                 if (Test-Path -LiteralPath $source -PathType Leaf) {
                     [IO.File]::Copy($source, (Join-Path $destination $file), $false)

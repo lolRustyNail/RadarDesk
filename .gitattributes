@@ -1,0 +1,2 @@
+# Upstream notice, CRLF headers, XML/INI and DLLs are byte-for-byte pinned.
+third_party/zlg/200u-x64/** -text
