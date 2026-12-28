@@ -21,6 +21,7 @@
 #include <QStyledItemDelegate>
 #include <QPainter>
 #include <QStyle>
+#include <QStyleOptionHeader>
 #include <QApplication>
 #include <QMenu>
 #include <QAction>
@@ -188,6 +189,22 @@ void tableSetup(QTableView *t) {
     t->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     t->setTextElideMode(Qt::ElideRight);
     t->setMinimumWidth(0);
+}
+// At large type the default minimum for a stretch section can cut through
+// the second Han character even when the section itself is fully visible.
+// Retain the native section and sort affordance; let the existing table
+// scrollbar carry the excess width instead of losing part of the heading.
+void reserveDictionaryHeading(QTableView *table, int nameColumn) {
+    auto *header = table->horizontalHeader();
+    QStyleOptionHeader option;
+    option.initFrom(header);
+    option.section = nameColumn;
+    option.orientation = Qt::Horizontal;
+    option.text = table->model()->headerData(nameColumn, Qt::Horizontal).toString();
+    option.sortIndicator = QStyleOptionHeader::SortDown;
+    const int width = header->style()->sizeFromContents(QStyle::CT_HeaderSection, &option, {}, header).width();
+    if (width > 0 && width != header->minimumSectionSize())
+        header->setMinimumSectionSize(width);
 }
 class StateDelegate final : public QStyledItemDelegate {
   public:
@@ -453,6 +470,8 @@ void DbcBrowser::refreshTheme() {
         } else
             existing->setIcon(theme::icon("search", theme::Tone::Muted));
     }
+    reserveDictionaryHeading(messages_, 1);
+    reserveDictionaryHeading(signals_, 0);
     messageModel_->refreshTheme();
     signalModel_->refreshTheme();
     messages_->viewport()->update();
