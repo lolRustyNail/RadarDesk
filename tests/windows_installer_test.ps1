@@ -35,7 +35,8 @@ $base = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Loc
 $installed = Join-Path $base $version
 $reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RadarDesk-$version"
 $shortcut = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) "RadarDesk/RadarDesk $version.lnk"
-if ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or
+$desktop = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) "RadarDesk $version.lnk"
+if ((Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or
     (Test-Path -LiteralPath $Scratch)) { throw 'Installer test requires fresh version and probe paths.' }
 $null = New-Item -Path $Scratch -ItemType Directory
 $Scratch = (Resolve-Path -LiteralPath $Scratch).Path
@@ -72,10 +73,10 @@ function Start-Probe([string]$Exe,[string]$Arguments,[string]$Label,[bool]$Redir
     }
     return [Diagnostics.Process]::Start($info)
 }
-function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit) {
+function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit,[string]$Arguments = '/S') {
     # Explicit silent switch ONLY for hosted automation; interactive default
     # installer continues to require the user to initiate installation.
-    $proc = Start-Probe $Exe '/S' $Label $false
+    $proc = Start-Probe $Exe $Arguments $Label $false
     try {
         if (!$proc.WaitForExit(120000)) { throw "Installer probe timed out: $Label" }
         if ($proc.ExitCode -ne $ExpectedExit) { throw "Installer probe $Label exit $($proc.ExitCode), expected $ExpectedExit" }
@@ -113,6 +114,18 @@ function Run-App([string]$Arguments,[string]$Label,[int]$Timeout) {
     } finally {
         if (!$proc.HasExited) { $proc.Kill(); $null = $proc.WaitForExit(5000) }
         $proc.Dispose()
+    }
+}
+
+function Test-InstalledZlgRuntime([string]$Label) {
+    # This is specifically a packaged DLL-load check, never device enumeration,
+    # opening, starting or sending. Only run for an approved bundled runtime.
+    if (@(Get-ChildItem -LiteralPath $Package -Filter 'zlgcan.dll' -File -Recurse).Count) {
+        $result = Run-App '--zlg-package-check' $Label 30000
+        if (($result.Out + "`n" + $result.Err) -notmatch 'RADARDESK ZLG PACKAGE PASS') {
+            throw "Installed ZLG package check failed at $Label."
+        }
+        Write-Host "PASS: $Label - packaged ZLG runtime without hardware access."
     }
 }
 
@@ -155,7 +168,11 @@ if ($entry.InstallLocation -ine $installed -or $entry.DisplayVersion -cne $versi
     !(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Incorrect per-user uninstall entry or Start menu shortcut.' }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 if ($link.TargetPath -ine (Join-Path $installed 'RadarDesk.exe')) { throw 'Start menu shortcut target mismatch.' }
-Write-Host 'PASS: installed every exact portable file, legal material, marker, per-user uninstall entry and shortcut.'
+if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe')) {
+    throw 'Default desktop shortcut is missing or points to the wrong version.'
+}
+Write-Host 'PASS: default path, exact payload, per-user registration, and version-specific Start menu and desktop shortcuts.'
 
 Run-Setup $setup 'same-version-rejection' 3
 foreach ($name in $owned) {
@@ -165,6 +182,7 @@ foreach ($name in $owned) {
 }
 $versionResult = Run-App '--version' 'installed-version' 30000
 if ($versionResult.Out -cne "RadarDesk $version") { throw "Installed version mismatch: $($versionResult.Out)" }
+Test-InstalledZlgRuntime 'default-zlg-runtime'
 $tls = Run-App '--update-tls-check' 'installed-tls' 30000
 Assert-PortableTlsEvidence ($tls.Out + "`n" + $tls.Err) $installed
 $smoke = Run-App '--workspace-smoke --window-size 1366x768 --theme light' 'installed-smoke' 120000
@@ -202,7 +220,7 @@ try {
     foreach ($name in $owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker')) {
         if (Test-Path -LiteralPath (Join-Path $installed $name)) { throw "Owned file was not removed: $name" }
     }
-    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or
+    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop) -or
         [IO.File]::ReadAllText($unknownFile) -cne 'synthetic user project' -or
         [IO.File]::ReadAllText($previousFile) -cne 'synthetic old version' -or
         (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName) -cne 'must remain') {
@@ -216,5 +234,178 @@ try {
     if ((Test-Path -LiteralPath $previous) -and !(Get-ChildItem -LiteralPath $previous -Force)) { Remove-Item -LiteralPath $previous }
     if ((Test-Path -LiteralPath $installed) -and !(Get-ChildItem -LiteralPath $installed -Force)) { Remove-Item -LiteralPath $installed }
 }
+
+# /D= is the base directory and MUST be the last raw argument. Spaces
+# (including spaces in the fixture path) are supported without quotes.
+$customRoot = Join-Path $Scratch 'My Apps 自选路径'
+$custom = Join-Path (Join-Path $customRoot 'RadarDesk') $version
+$customExe = Join-Path $custom 'RadarDesk.exe'
+$customUninst = Join-Path $custom 'Uninstall.exe'
+$customMarker = Join-Path $custom 'installed.marker'
+$null = New-Item -Path $customRoot -ItemType Directory
+$sibling = Join-Path $customRoot 'notes from owner.txt'
+[IO.File]::WriteAllText($sibling,'preserve sibling')
+
+foreach ($pair in @(
+    @{ Label='reject-root'; Base=[IO.Path]::GetPathRoot($customRoot) },
+    @{ Label='reject-system'; Base=(Join-Path $env:windir 'RadarDesk installer test') }
+)) {
+    Run-Setup $setup $pair.Label 3 ('/S /D=' + $pair.Base)
+}
+$occupiedRoot = Join-Path $Scratch 'occupied'
+$occupied = Join-Path (Join-Path $occupiedRoot 'RadarDesk') $version
+$null = New-Item -Path $occupied -ItemType Directory -Force
+$occupiedFile = Join-Path $occupied 'keep.txt'
+[IO.File]::WriteAllText($occupiedFile,'existing data')
+Run-Setup $setup 'reject-occupied' 3 ('/S /D=' + $occupiedRoot)
+if ([IO.File]::ReadAllText($occupiedFile) -cne 'existing data') { throw 'Occupied path changed.' }
+$junction = Join-Path $Scratch 'redirected path'
+$null = New-Item -ItemType Junction -Path $junction -Target $customRoot
+Run-Setup $setup 'reject-junction' 3 ('/S /D=' + (Join-Path $junction 'apps'))
+if ((Test-Path -LiteralPath (Join-Path $customRoot 'apps')) -or (Test-Path -LiteralPath $reg)) {
+    throw 'Refused path created files/registration.'
+}
+# An unrelated .lnk collision must not be overwritten on fresh install.
+[IO.File]::WriteAllText($desktop,'unrelated fixture')
+Run-Setup $setup 'reject-occupied-desktop' 3 ('/S /D=' + $customRoot)
+if ([IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or (Test-Path -LiteralPath $custom)) {
+    throw 'Existing desktop item was altered.'
+}
+# Explicit opt-out never touches an existing link. Both registration and
+# the independent Start menu shortcut use the exact custom version folder.
+Run-Setup $setup 'custom-install-no-desktop' 0 ('/S /NODESKTOP /D=' + $customRoot)
+if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $custom -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $customExe -or
+    !(Test-Path -LiteralPath $customMarker) -or [IO.File]::ReadAllText($desktop) -cne 'unrelated fixture') {
+    throw 'Custom install registration, shortcut, marker or desktop opt-out mismatch.'
+}
+Run-Setup $setup 'custom-repeat' 3 ('/S /D=' + (Join-Path $Scratch 'alt root'))
+$installed = $custom
+if ((Run-App '--version' 'custom-version' 30000).Out -cne "RadarDesk $version") { throw 'Custom executable did not launch.' }
+Test-InstalledZlgRuntime 'custom-zlg-runtime'
+$directUninst = Join-Path $Scratch 'uninstall-guard.exe'
+Copy-Item -LiteralPath $customUninst -Destination $directUninst
+# _?= disables temp re-exec, so guard refusals yield the true process code.
+$directArgs = '/S _?=' + $custom
+try {
+    Set-ItemProperty -LiteralPath $reg -Name InstallLocation -Value $occupied
+    Run-Setup $directUninst 'refuse-wrong-registration' 5 $directArgs
+    if (!(Test-Path -LiteralPath $customExe)) { throw 'Mismatched registry removed files.' }
+} finally {
+    Set-ItemProperty -LiteralPath $reg -Name InstallLocation -Value $custom
+}
+try {
+    [IO.File]::WriteAllText($customMarker,'unrelated')
+    Run-Setup $directUninst 'refuse-wrong-marker' 5 $directArgs
+    if (!(Test-Path -LiteralPath $customExe)) { throw 'Mismatched marker removed files.' }
+} finally {
+    [IO.File]::WriteAllText($customMarker,"RadarDesk windows-x64 installed`n",[Text.UTF8Encoding]::new($false))
+}
+# A user-edited shortcut is no longer owned. Leave it, the opted-out
+# desktop link, and unrelated files in the selected base untouched.
+[IO.File]::WriteAllText($shortcut,'user replaced the link')
+Run-Setup $customUninst 'custom-uninstall' 0
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
+while ([DateTime]::UtcNow -lt $deadline -and (Test-Path -LiteralPath $reg)) { Start-Sleep -Milliseconds 250 }
+if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $customExe) -or
+    [IO.File]::ReadAllText($shortcut) -cne 'user replaced the link' -or
+    [IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or
+    [IO.File]::ReadAllText($sibling) -cne 'preserve sibling') { throw 'Custom uninstall or shortcut ownership failed.' }
+Remove-Item -LiteralPath $desktop,$shortcut
+Write-Host 'PASS: paths with spaces/Unicode, custom app launch, independent registry/marker guards, no-clobber shortcuts, opt-out and safe uninstall.'
+
+
+# Exercise the actual non-silent wizard. This harness enumerates only this
+# fixture process's child controls. It never sends global keys or clicks.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+public static class RDSetupFixture {
+  delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32")] static extern bool EnumChildWindows(IntPtr root, EnumProc fn, IntPtr p);
+  [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+  [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr h,uint m,IntPtr w,StringBuilder s,uint f,uint ms,out IntPtr result);
+  [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Write(IntPtr h,uint m,IntPtr w,string s,uint f,uint ms,out IntPtr result);
+  [DllImport("user32",EntryPoint="SendMessageTimeoutW")] static extern IntPtr Query(IntPtr h,uint m,IntPtr w,IntPtr p,uint f,uint ms,out IntPtr result);
+  [DllImport("user32",EntryPoint="PostMessageW")] static extern bool Post(IntPtr h,uint m,IntPtr w,IntPtr p);
+  public static IntPtr Find(Process process,string cls,string pattern) {
+    process.Refresh(); var found=IntPtr.Zero; var pid=(uint)process.Id; var hwnd=process.MainWindowHandle;
+    if (hwnd==IntPtr.Zero) return found;
+    EnumChildWindows(hwnd,delegate(IntPtr h,IntPtr _) {
+      uint id; GetWindowThreadProcessId(h,out id);
+      if (id!=pid || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
+      var name=new StringBuilder(128); GetClassName(h,name,name.Capacity);
+      if (!String.Equals(name.ToString(),cls,StringComparison.OrdinalIgnoreCase)) return true;
+      var label=new StringBuilder(2048); IntPtr result;
+      if (Read(h,0x000d,(IntPtr)label.Capacity,label,2,1000,out result)==IntPtr.Zero) return true;
+      if (!Regex.IsMatch(label.ToString().Replace("&",""),pattern,RegexOptions.IgnoreCase)) return true;
+      found=h; return false;
+    },IntPtr.Zero);
+    return found;
+  }
+  public static void Click(IntPtr h) {
+    if (!Post(h,0x00f5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Wizard click failed");
+  }
+  public static void Edit(IntPtr h,string path) {
+    IntPtr result;
+    if (Write(h,0x000c,IntPtr.Zero,path,2,2000,out result)==IntPtr.Zero || result==IntPtr.Zero) throw new Exception("Wizard edit failed");
+  }
+  public static bool Checked(IntPtr h) {
+    IntPtr result;
+    return Query(h,0x00f0,IntPtr.Zero,IntPtr.Zero,2,2000,out result)!=IntPtr.Zero && result==(IntPtr)1;
+  }
+}
+'@
+function Get-WizardControl($Process,[string]$Class,[string]$Pattern,[int]$Seconds=30) {
+    $limit=[DateTime]::UtcNow.AddSeconds($Seconds)
+    do {
+        if ($Process.HasExited) { throw "Wizard exited before $Class/$Pattern ($($Process.ExitCode))." }
+        $handle=[RDSetupFixture]::Find($Process,$Class,$Pattern)
+        if ($handle -ne [IntPtr]::Zero) { return $handle }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $limit)
+    throw "Wizard did not show $Class/$Pattern."
+}
+$uiRoot = Join-Path $Scratch 'Chosen In Wizard'
+$uiInstall = Join-Path (Join-Path $uiRoot 'RadarDesk') $version
+$wizard = Start-Probe $setup '' 'interactive-wizard' $false
+try {
+    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)Next|下一步'))
+    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)I Agree|我同意|同意|接受'))
+    $box = Get-WizardControl $wizard 'Button' '(?i)desktop shortcut|桌面快捷方式'
+    if (![RDSetupFixture]::Checked($box)) {
+        throw 'Desktop shortcut was not checked by default in the real wizard.'
+    }
+    $edit = Get-WizardControl $wizard 'Edit' '.*'
+    [RDSetupFixture]::Edit($edit,$uiRoot)
+    $null = Get-WizardControl $wizard 'Static' ([regex]::Escape($uiInstall))
+    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)^Install$|^安装|Next|下一步'))
+    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)^Finish$|^完成' 120))
+    if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Wizard did not finish successfully.' }
+} finally {
+    if (!$wizard.HasExited) { $wizard.Kill(); $null = $wizard.WaitForExit(5000) }
+    $wizard.Dispose()
+}
+$target = Join-Path $uiInstall 'RadarDesk.exe'
+if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine $target -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $target) {
+    throw 'Interactive directory choice or version-specific shortcuts did not match installed executable.'
+}
+Run-Setup (Join-Path $uiInstall 'Uninstall.exe') 'interactive-cleanup' 0
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
+while ([DateTime]::UtcNow -lt $deadline -and (Test-Path -LiteralPath $reg)) { Start-Sleep -Milliseconds 250 }
+if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $shortcut)) {
+    throw 'Interactive install did not remove its own version shortcuts or registration.'
+}
+Write-Host 'PASS: non-silent wizard changed directory, showed final path, defaulted desktop shortcut on and installed both valid links.'
+
 Assert-PortableContents $Package
 Write-Host 'PASS: source portable distribution remained unchanged.'

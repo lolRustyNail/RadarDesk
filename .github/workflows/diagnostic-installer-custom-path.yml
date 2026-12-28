@@ -1,0 +1,31 @@
+name: Focused installer directory and shortcut regression
+on:
+  push:
+    branches: ["diagnostic/installer-custom-path"]
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify and extract exact previously tested public 0.10.6 portable payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'published-0.10.6-preview-portable.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'published-0.10.6-preview-portable'
+          Invoke-WebRequest -Uri 'https://github.com/lolRustyNail/RadarDesk/releases/download/v0.10.6-preview/RadarDesk-0.10.6-preview-windows-x64-portable.zip' -OutFile $zip
+          if ((Get-Item -LiteralPath $zip).Length -ne 68864392 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'ce90ec3ea6b173f0c7b8930a8c0b8647bf6b46cc904dbc1afb414c9176cb10e6') { throw 'Previously published portable hash mismatch.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+      - name: Build candidate installer from previously published payload
+        shell: pwsh
+        run: |
+          ./scripts/stage-windows-installer.ps1 -Package "$env:RUNNER_TEMP/published-0.10.6-preview-portable" -Output "$env:RUNNER_TEMP/candidate-installer" -Scratch "$env:RUNNER_TEMP/candidate-installer-build"
+      - name: Verify directory chooser desktop shortcut and owned uninstall in disposable Windows
+        shell: pwsh
+        run: |
+          ./tests/windows_installer_test.ps1 -Package "$env:RUNNER_TEMP/published-0.10.6-preview-portable" -Installer "$env:RUNNER_TEMP/candidate-installer" -Scratch "$env:RUNNER_TEMP/candidate-installer-probe"
