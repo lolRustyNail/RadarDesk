@@ -241,6 +241,24 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
           "cancellation does not invent a file failure or clear prior success");
     check(hash(path) == originalHash && hash(larger) == largeHash && locked(w),
           "only explicit fixture edits occurred; no device connection or TX authorization");
+    // Demo/legacy and device-first projects share the same raw file format.
+    // Use a private synthetic recording, never replace the user's input.
+    {
+        MainWindow demo(nullptr, false, true);
+        const auto trace = tmp.filePath("demo-associated.jsonl");
+        const auto project = tmp.filePath("demo-independent.rdproj");
+        QString reason;
+        if (check(writeFixture(trace, 2) && demo.openReplayAt(trace, &reason),
+                  "demo workspace opens an isolated two-event replay: " + reason)) {
+            const auto before = hash(trace);
+            const bool rejected = !demo.saveProject(trace, &reason);
+            check(rejected && !reason.isEmpty() && !before.isEmpty() && hash(trace) == before &&
+                      demo.hub()->replayMode() && demo.hub()->totalCount() == 2,
+                  "demo Save As refuses current replay and preserves every source byte");
+            check(demo.saveProject(project, &reason) && hash(trace) == before,
+                  "demo Save As still writes the independent project");
+        }
+    }
     qInfo() << (pass ? "RADARDESK SESSION RESULT PASS" : "RADARDESK SESSION RESULT FAIL") << checks;
     return pass ? 0 : 1;
 }

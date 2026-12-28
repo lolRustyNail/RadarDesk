@@ -3230,11 +3230,12 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
     // project at that expected definition path.
     QStringList sources{tx_->configuredDbcPath(QStringLiteral("CAN0")),
                         tx_->configuredDbcPath(QStringLiteral("CAN1"))};
-    if (deviceFirst_) {
-        sources << recordPath_ << liveRecordPath_ << referencedRecordPath_;
-        for (const auto &mark : bookmarks_)
-            if (!mark.file.isEmpty()) sources.append(mark.file);
-    }
+    // Raw sessions have the same lifetime and format in both workspaces.
+    // Saving a demo project over an active/linked replay would silently
+    // replace its source bytes just as it would in a device-first project.
+    sources << recordPath_ << liveRecordPath_ << referencedRecordPath_;
+    for (const auto &mark : bookmarks_)
+        if (!mark.file.isEmpty()) sources.append(mark.file);
     for (const auto &source : sources)
         if (sameLocalFile(path, source)) {
             if (error) *error = QStringLiteral("工程文件不得覆盖已关联原始记录或 DBC 文件");
