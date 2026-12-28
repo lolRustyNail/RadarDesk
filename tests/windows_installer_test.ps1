@@ -73,6 +73,113 @@ function Start-Probe([string]$Exe,[string]$Arguments,[string]$Label,[bool]$Redir
     }
     return [Diagnostics.Process]::Start($info)
 }
+
+# WScript.Shell exposes legacy ANSI shortcut accessors on some Windows builds.
+# Read the actual .lnk via the explicit Unicode IShellLinkW interface and
+# IPersistFile.Load. Also launch the file through the native Windows shell to
+# prove that Explorer's actual launch path works, not only that bytes exist.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+public static class RDWideShortcut {
+    [ComImport,Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink { }
+    [ComImport,Guid("000214F9-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        [PreserveSig] int GetPath([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int capacity,IntPtr findData,uint flags);
+        [PreserveSig] int GetIDList(out IntPtr list);
+        [PreserveSig] int SetIDList(IntPtr list);
+        [PreserveSig] int GetDescription([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder text,int capacity);
+        [PreserveSig] int SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        [PreserveSig] int GetWorkingDirectory([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int capacity);
+    }
+    public sealed class Evidence {
+        public string TargetPath { get; set; }
+        public string WorkingDirectory { get; set; }
+    }
+    public static Evidence Read(string path) {
+        object instance=new ShellLink();
+        try {
+            ((IPersistFile)instance).Load(path,0); // STGM_READ
+            var link=(IShellLinkW)instance;
+            var target=new StringBuilder(32768); var dir=new StringBuilder(32768);
+            int targetHr=link.GetPath(target,target.Capacity,IntPtr.Zero,0);
+            int dirHr=link.GetWorkingDirectory(dir,dir.Capacity);
+            if (targetHr!=0 || dirHr!=0 || target.Length==0 || dir.Length==0)
+                throw new InvalidOperationException("IShellLinkW failed: target HRESULT="+targetHr+" working directory HRESULT="+dirHr);
+            return new Evidence { TargetPath=target.ToString(), WorkingDirectory=dir.ToString() };
+        } finally { Marshal.FinalReleaseComObject(instance); }
+    }
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    struct SHELLEXECUTEINFO {
+        public uint cbSize,fMask;
+        public IntPtr hwnd;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpVerb,lpFile,lpParameters,lpDirectory;
+        public int nShow;
+        public IntPtr hInstApp,lpIDList;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpClass;
+        public IntPtr hkeyClass;
+        public uint dwHotKey;
+        public IntPtr hIconOrMonitor,hProcess;
+    }
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    static extern bool ShellExecuteExW(ref SHELLEXECUTEINFO info);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    static extern uint GetProcessId(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static int Open(string path) {
+        var info=new SHELLEXECUTEINFO();
+        info.cbSize=(uint)Marshal.SizeOf(typeof(SHELLEXECUTEINFO));
+        info.fMask=0x40|0x400; // SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI
+        info.lpVerb="open"; info.lpFile=path; info.nShow=1;
+        if (!ShellExecuteExW(ref info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (info.hProcess==IntPtr.Zero) throw new InvalidOperationException("Shell open returned no process handle");
+        try {
+            uint id=GetProcessId(info.hProcess);
+            if (id==0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return (int)id;
+        } finally { CloseHandle(info.hProcess); }
+    }
+}
+'@
+function Test-ShellLinkLaunch([string]$Link,[string]$ExpectedExe,[string]$Label) {
+    # Hosted runner only: no hardware, no real configured projects, and no
+    # previously running RadarDesk process. Open the .lnk exactly as Explorer
+    # would, with no caller-provided executable target or working directory.
+    if (@(Get-Process -Name RadarDesk -ErrorAction SilentlyContinue).Count) { throw "Unexpected pre-existing RadarDesk process: $Label" }
+    $evidence=[RDWideShortcut]::Read($Link)
+    if ($evidence.TargetPath -ine $ExpectedExe -or $evidence.WorkingDirectory -ine [IO.Path]::GetDirectoryName($ExpectedExe)) {
+        throw "Cannot launch mismatched shortcut: target=[$($evidence.TargetPath)] workingDirectory=[$($evidence.WorkingDirectory)]"
+    }
+    $linkPid=[RDWideShortcut]::Open($Link)
+    $process=Get-Process -Id $linkPid -ErrorAction Stop
+    $actualPath=''
+    try {
+        $ready=$false
+        for ($i=0; $i -lt 150 -and !$process.HasExited; $i++) {
+            $process.Refresh()
+            $actualPath=$process.MainModule.FileName
+            if ($actualPath -and $actualPath -ine $ExpectedExe) { throw "Shell launched $actualPath, expected $ExpectedExe" }
+            if ($actualPath -and $process.MainWindowHandle -ne [IntPtr]::Zero) { $ready=$true; break }
+            Start-Sleep -Milliseconds 150
+        }
+        if (!$ready) { throw "Shell link did not open real RadarDesk window: $Label (PID $linkPid, exe=[$actualPath])" }
+        Write-Host "PASS: $Label opened actual RadarDesk through Windows Shell, pid=$linkPid exe=[$actualPath] workingDirectory=[$($evidence.WorkingDirectory)]"
+    } finally {
+        # Only close our own exact disposable RadarDesk fixture, never a
+        # pre-existing process. This is test cleanup, not installer behavior.
+        if (!$process.HasExited -and $actualPath -ieq $ExpectedExe) {
+            $null=$process.CloseMainWindow()
+            if (!$process.WaitForExit(3000)) { $process.Kill(); $null=$process.WaitForExit(5000) }
+        }
+        $process.Dispose()
+    }
+}
+
 function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit,[string]$Arguments = '/S') {
     # Explicit silent switch ONLY for hosted automation; interactive default
     # installer continues to require the user to initiate installation.
@@ -170,13 +277,13 @@ $entry = Get-ItemProperty -LiteralPath $reg
 if ($entry.InstallLocation -ine $installed -or $entry.DisplayVersion -cne $version -or
     $entry.UninstallString -ine ('"' + (Join-Path $installed 'Uninstall.exe') + '"') -or
     !(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Incorrect per-user uninstall entry or Start menu shortcut.' }
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link = [RDWideShortcut]::Read($shortcut)
 if ($link.TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or $link.WorkingDirectory -ine $installed) {
     throw 'Start menu shortcut target or working directory mismatch.'
 }
 if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).WorkingDirectory -ine $installed) {
+    [RDWideShortcut]::Read($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or
+    [RDWideShortcut]::Read($desktop).WorkingDirectory -ine $installed) {
     throw 'Default desktop shortcut target or working directory mismatch.'
 }
 Write-Host 'PASS: default path, exact payload, per-user registration, and version-specific Start menu and desktop shortcuts.'
@@ -365,7 +472,7 @@ if ([IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or (Test-Path -Li
 # the independent Start menu shortcut use the exact custom version folder.
 Run-Setup $setup 'custom-install-no-desktop' 0 ('/S /NODESKTOP /D=' + $customRoot)
 $customEntry=Get-ItemProperty -LiteralPath $reg
-$customLink=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$customLink=[RDWideShortcut]::Read($shortcut)
 $customState=[ordered]@{
     InstallLocationMatches = $customEntry.InstallLocation -ieq $custom
     TargetMatches = $customLink.TargetPath -ieq $customExe
@@ -385,6 +492,7 @@ Run-Setup $setup 'custom-repeat' 3 ('/S /D=' + (Join-Path $Scratch 'alt root'))
 $installed = $custom
 if ((Run-App '--version' 'custom-version' 30000).Out -cne "RadarDesk $version") { throw 'Custom executable did not launch.' }
 Test-InstalledZlgRuntime 'custom-zlg-runtime'
+Test-ShellLinkLaunch $shortcut $customExe 'custom Unicode Start menu shortcut'
 $directUninst = Join-Path $Scratch 'uninstall-guard.exe'
 Copy-Item -LiteralPath $customUninst -Destination $directUninst
 # _?= disables temp re-exec, so guard refusals yield the true process code.
@@ -428,32 +536,80 @@ using System.Text;
 using System.Text.RegularExpressions;
 public static class RDSetupFixture {
   delegate bool EnumProc(IntPtr h, IntPtr p);
+  [DllImport("user32")] static extern bool EnumWindows(EnumProc fn, IntPtr p);
   [DllImport("user32")] static extern bool EnumChildWindows(IntPtr root, EnumProc fn, IntPtr p);
   [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder s,int n);
   [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32")] static extern int GetDlgCtrlID(IntPtr h);
+  [DllImport("user32")] static extern IntPtr GetParent(IntPtr h);
   [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Read(IntPtr h,uint m,IntPtr w,StringBuilder s,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr Write(IntPtr h,uint m,IntPtr w,string s,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="SendMessageTimeoutW")] static extern IntPtr Query(IntPtr h,uint m,IntPtr w,IntPtr p,uint f,uint ms,out IntPtr result);
   [DllImport("user32",EntryPoint="PostMessageW")] static extern bool Post(IntPtr h,uint m,IntPtr w,IntPtr p);
-  public static IntPtr Find(Process process,string cls,string pattern) {
-    process.Refresh(); var found=IntPtr.Zero; var pid=(uint)process.Id; var hwnd=process.MainWindowHandle;
-    if (hwnd==IntPtr.Zero) return found;
-    EnumChildWindows(hwnd,delegate(IntPtr h,IntPtr _) {
-      uint id; GetWindowThreadProcessId(h,out id);
-      if (id!=pid || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
-      var name=new StringBuilder(128); GetClassName(h,name,name.Capacity);
-      if (!String.Equals(name.ToString(),cls,StringComparison.OrdinalIgnoreCase)) return true;
-      var label=new StringBuilder(2048); IntPtr result;
-      if (Read(h,0x000d,(IntPtr)label.Capacity,label,2,1000,out result)==IntPtr.Zero) return true;
-      if (!Regex.IsMatch(label.ToString().Replace("&",""),pattern,RegexOptions.IgnoreCase)) return true;
-      found=h; return false;
+  static List<IntPtr> Controls(Process process) {
+    var windows=new List<IntPtr>(); var pid=(uint)process.Id;
+    EnumWindows(delegate(IntPtr root,IntPtr _) {
+      uint id; GetWindowThreadProcessId(root,out id);
+      if(id!=pid || !IsWindowVisible(root)) return true;
+      windows.Add(root);
+      EnumChildWindows(root,delegate(IntPtr h,IntPtr ignored) {
+        GetWindowThreadProcessId(h,out id);
+        if(id==pid && IsWindowVisible(h)) windows.Add(h);
+        return true;
+      },IntPtr.Zero);
+      return true;
     },IntPtr.Zero);
-    return found;
+    return windows;
   }
-  public static void Click(IntPtr h) {
-    if (!Post(h,0x00f5,IntPtr.Zero,IntPtr.Zero)) throw new Exception("Wizard click failed");
+  static string ClassName(IntPtr h) {
+    var sb=new StringBuilder(128); GetClassName(h,sb,sb.Capacity); return sb.ToString();
+  }
+  static string Label(IntPtr h) {
+    var sb=new StringBuilder(2048); IntPtr result;
+    if(Read(h,0x000d,(IntPtr)sb.Capacity,sb,2,250,out result)==IntPtr.Zero) return "";
+    return sb.ToString();
+  }
+  public static IntPtr Find(Process process,string cls,string pattern) {
+    foreach(var h in Controls(process)) {
+      if(!IsWindowEnabled(h) || !String.Equals(ClassName(h),cls,StringComparison.OrdinalIgnoreCase)) continue;
+      if(Regex.IsMatch(Label(h).Replace("&","").Trim(),pattern,RegexOptions.IgnoreCase)) return h;
+    }
+    return IntPtr.Zero;
+  }
+  public static string Snapshot(Process process) {
+    var output=new StringBuilder();
+    if(process.HasExited) return "process exited: "+process.ExitCode;
+    foreach(var h in Controls(process)) {
+      string cls=ClassName(h);
+      if(!String.Equals(cls,"Button",StringComparison.OrdinalIgnoreCase) &&
+         !String.Equals(cls,"Static",StringComparison.OrdinalIgnoreCase) &&
+         !String.Equals(cls,"Edit",StringComparison.OrdinalIgnoreCase) &&
+         !String.Equals(cls,"#32770",StringComparison.OrdinalIgnoreCase)) continue;
+      string label=Label(h).Replace("\r"," ").Replace("\n"," ");
+      if(label.Length>400) label=label.Substring(0,400)+"...";
+      output.AppendLine("HWND=0x"+h.ToInt64().ToString("X")+" ID="+GetDlgCtrlID(h)+" class="+cls+" enabled="+IsWindowEnabled(h)+" label=["+label+"]");
+    }
+    return output.Length==0?"no visible fixture controls":output.ToString();
+  }
+  public static void Click(Process process,IntPtr h) {
+    // BM_CLICK can silently fail when a real dialog isn't active (for
+    // example, a hosted CI desktop). Deliver the actual enabled button's
+    // standard WM_COMMAND / BN_CLICKED notification to its own parent,
+    // with its real control ID and HWND. No global input or other process.
+    uint pid=(uint)process.Id, childPid, parentPid;
+    IntPtr parent=GetParent(h);
+    if(h==IntPtr.Zero || parent==IntPtr.Zero ||
+       GetWindowThreadProcessId(h,out childPid)==0 || childPid!=pid ||
+       GetWindowThreadProcessId(parent,out parentPid)==0 || parentPid!=pid ||
+       !IsWindowVisible(h) || !IsWindowEnabled(h) || !IsWindowEnabled(parent) ||
+       !String.Equals(ClassName(h),"Button",StringComparison.OrdinalIgnoreCase))
+       throw new InvalidOperationException("Wizard button is not an enabled control owned by the fixture");
+    int id=GetDlgCtrlID(h);
+    if(id<=0 || id>65535) throw new InvalidOperationException("Wizard button has unexpected control ID "+id);
+    // WM_COMMAND wParam: LOWORD=id, HIWORD=BN_CLICKED (zero).
+    if(!Post(parent,0x0111,(IntPtr)id,h)) throw new InvalidOperationException("Wizard BN_CLICKED notification failed");
   }
   public static void Edit(IntPtr h,string path) {
     IntPtr result;
@@ -473,14 +629,15 @@ function Get-WizardControl($Process,[string]$Class,[string]$Pattern,[int]$Second
         if ($handle -ne [IntPtr]::Zero) { return $handle }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $limit)
+    Write-Host ("Wizard snapshot on timeout:`n" + [RDSetupFixture]::Snapshot($Process))
     throw "Wizard did not show $Class/$Pattern."
 }
-$uiRoot = Join-Path $Scratch 'Chosen In Wizard'
+$uiRoot = Join-Path $Scratch 'Chosen In Wizard 自选目录'
 $uiInstall = Join-Path (Join-Path $uiRoot 'RadarDesk') $version
 $wizard = Start-Probe $setup '' 'interactive-wizard' $false
 try {
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)Next|下一步'))
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)I Agree|我同意|同意|接受'))
+    [RDSetupFixture]::Click($wizard,(Get-WizardControl $wizard 'Button' '(?i)Next|下一步'))
+    [RDSetupFixture]::Click($wizard,(Get-WizardControl $wizard 'Button' '(?i)I Agree|我同意|同意|接受'))
     $box = Get-WizardControl $wizard 'Button' '(?i)desktop shortcut|桌面快捷方式'
     if (![RDSetupFixture]::Checked($box)) {
         throw 'Desktop shortcut was not checked by default in the real wizard.'
@@ -488,21 +645,83 @@ try {
     $edit = Get-WizardControl $wizard 'Edit' '.*'
     [RDSetupFixture]::Edit($edit,$uiRoot)
     $null = Get-WizardControl $wizard 'Static' ([regex]::Escape($uiInstall))
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)^Install$|^安装|Next|下一步'))
-    [RDSetupFixture]::Click((Get-WizardControl $wizard 'Button' '(?i)^Finish$|^完成' 120))
-    if (!$wizard.WaitForExit(15000) -or $wizard.ExitCode -ne 0) { throw 'Wizard did not finish successfully.' }
+    $installButton=Get-WizardControl $wizard 'Button' '(?i)^(Install|安装|Next\s*>?|下一步.*)$'
+    Write-Host "Wizard selected custom path [$uiInstall]. Visible controls before Install:"
+    Write-Host ([RDSetupFixture]::Snapshot($wizard))
+    [RDSetupFixture]::Click($wizard,$installButton)
+    $transitionLimit=[DateTime]::UtcNow.AddSeconds(10)
+    while (!$wizard.HasExited -and [DateTime]::UtcNow -lt $transitionLimit -and
+        [RDSetupFixture]::Find($wizard,'Button','(?i)desktop shortcut|桌面快捷方式') -ne [IntPtr]::Zero -and
+        !(Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker'))) {
+        Start-Sleep -Milliseconds 150
+    }
+    if (!$wizard.HasExited -and [RDSetupFixture]::Find($wizard,'Button','(?i)desktop shortcut|桌面快捷方式') -ne [IntPtr]::Zero -and
+        !(Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker'))) {
+        Write-Host ("Wizard remained on directory page after actual BN_CLICKED notification:`n" + [RDSetupFixture]::Snapshot($wizard))
+        throw 'Wizard did not advance from installation options.'
+    }
+    # First verify that installation actually committed to the UI-selected
+    # version folder. A button labelled Next is not proof of completion.
+    $limit=[DateTime]::UtcNow.AddSeconds(60)
+    $committed=$false
+    while ([DateTime]::UtcNow -lt $limit) {
+        if ((Test-Path -LiteralPath $reg) -and (Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker') -PathType Leaf)) {
+            $location=(Get-ItemProperty -LiteralPath $reg).InstallLocation
+            if ($location -ine $uiInstall) { throw "Wizard registered wrong folder [$location]." }
+            if ([IO.File]::ReadAllText((Join-Path $uiInstall 'installed.marker')) -cne "RadarDesk windows-x64 installed`n") {
+                throw 'Wizard wrote wrong install marker.'
+            }
+            $committed=$true
+            break
+        }
+        if ($wizard.HasExited) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    if (!$committed) {
+        Write-Host ("Wizard failed to commit selected install folder. Visible controls:`n" + [RDSetupFixture]::Snapshot($wizard))
+        throw 'Wizard did not actually install to the chosen directory.'
+    }
+    Write-Host ("Wizard committed expected install folder. Visible controls:`n" + [RDSetupFixture]::Snapshot($wizard))
+    # NSIS may use a completion page, or a final Next/Close button on the
+    # install details page. Only after the real commit can we follow one of
+    # those verified non-cancel actions. Legitimate auto-close is accepted.
+    $limit=[DateTime]::UtcNow.AddSeconds(30)
+    $completionClicks=0
+    $lastCompletionState=''
+    while (!$wizard.HasExited -and [DateTime]::UtcNow -lt $limit) {
+        $finish=[RDSetupFixture]::Find($wizard,'Button','(?i)^(Finish|Close|完成|关闭)(\s*[>）)]*)?$')
+        $next=[RDSetupFixture]::Find($wizard,'Button','(?i)^(Next\s*>?|下一步.*)$')
+        $action=if ($finish -ne [IntPtr]::Zero) {$finish} else {$next}
+        if ($action -ne [IntPtr]::Zero) {
+            $state=[RDSetupFixture]::Snapshot($wizard)
+            $signature="$action|$state"
+            if ($signature -ceq $lastCompletionState) { Start-Sleep -Milliseconds 150; continue }
+            $lastCompletionState=$signature
+            $completionClicks++
+            if ($completionClicks -gt 4) { break }
+            Write-Host ("Wizard completion action HWND=" + $action + " state:`n" + $state)
+            [RDSetupFixture]::Click($wizard,$action)
+            Start-Sleep -Milliseconds 600
+        } else { Start-Sleep -Milliseconds 150 }
+    }
+    if (!$wizard.HasExited -or $wizard.ExitCode -ne 0) {
+        Write-Host ("Wizard completion failure, observed state:`n" + [RDSetupFixture]::Snapshot($wizard))
+        throw 'Wizard did not finish successfully.'
+    }
 } finally {
     if (!$wizard.HasExited) { $wizard.Kill(); $null = $wizard.WaitForExit(5000) }
     $wizard.Dispose()
 }
 $target = Join-Path $uiInstall 'RadarDesk.exe'
 if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine $target -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).WorkingDirectory -ine $uiInstall -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $target -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).WorkingDirectory -ine $uiInstall) {
+    [RDWideShortcut]::Read($desktop).TargetPath -ine $target -or
+    [RDWideShortcut]::Read($desktop).WorkingDirectory -ine $uiInstall -or
+    [RDWideShortcut]::Read($shortcut).TargetPath -ine $target -or
+    [RDWideShortcut]::Read($shortcut).WorkingDirectory -ine $uiInstall) {
     throw 'Interactive directory choice, shortcut target or working directory did not match installed version.'
 }
+Test-ShellLinkLaunch $desktop $target 'interactive Unicode desktop shortcut'
+Test-ShellLinkLaunch $shortcut $target 'interactive Unicode Start menu shortcut'
 Run-Setup (Join-Path $uiInstall 'Uninstall.exe') 'interactive-cleanup' 0
 $deadline=[DateTime]::UtcNow.AddSeconds(60)
 while ([DateTime]::UtcNow -lt $deadline -and (Test-Path -LiteralPath $reg)) { Start-Sleep -Milliseconds 250 }
