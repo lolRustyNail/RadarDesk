@@ -9,7 +9,9 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QStyle>
-#include <QStyleFactory>
+#include <QProxyStyle>
+#include <QStyleOption>
+#include <QDockWidget>
 #include <QWidget>
 #include <QPolygonF>
 #include <QHash>
@@ -204,9 +206,6 @@ QToolButton[rdRole="railItem"]:checked,QPushButton[rdRole="railItem"]:checked { 
 QToolButton[rdRole="railItem"]:focus,QPushButton[rdRole="railItem"]:focus { border-left-color:@focus@; }
 QDockWidget { color:@text@; font-weight:600; }
 QDockWidget::title { background:@chrome@; border:0; border-bottom:1px solid @line@; text-align:left; padding:@dockpad@; }
-QDockWidget::close-button,QDockWidget::float-button { background:transparent; border:1px solid transparent; border-radius:0px; padding:1px; }
-QDockWidget::close-button:hover,QDockWidget::float-button:hover { background:@hover@; }
-QDockWidget::close-button:pressed,QDockWidget::float-button:pressed { background:@selection@; }
 QMainWindow::separator { background:@line@; width:3px; height:3px; }
 QMainWindow::separator:hover,QSplitter::handle:hover { background:@focus@; }
 QSplitter::handle { background:@line@; }
@@ -268,6 +267,7 @@ QCheckBox,QRadioButton { spacing:5px; padding:1px; color:@secondary@; }
 QCheckBox:focus,QRadioButton:focus { color:@accent@; background:@focusWash@; border-radius:0px; }
 QCheckBox:disabled,QRadioButton:disabled { color:@disabledText@; }
 QGroupBox { color:@secondary@; border:1px solid @softBorder@; border-radius:0px; margin-top:13px; padding:5px; font-weight:600; background:@surface@; }
+QGroupBox#welcomeInstructions { background:transparent; border:0; padding:0; margin:0; }
 QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left; padding:0 5px; left:7px; background:@surface@; }
 QStatusBar { background:@statusBar@; color:@statusBarText@; border-top:1px solid @line@; }
 QStatusBar QLabel,QStatusBar QWidget { color:@statusBarText@; }
@@ -386,15 +386,46 @@ QLabel#replayTime { color:@accent@; font-weight:600; }
     q.replace("@buttonpad@", compact ? "4px 8px" : "6px 11px");
     return q;
 }
+namespace {
+// Keep native hit targets, focus and docking behaviour. Fusion's stock tiny
+// title buttons and red tab close pixmap do not follow our dark palette.
+class WorkbenchStyle final : public QProxyStyle {
+  public:
+    WorkbenchStyle() : QProxyStyle(QStringLiteral("fusion")) {}
+    QIcon standardIcon(StandardPixmap which, const QStyleOption *option,
+                       const QWidget *widget) const override {
+        if (which == SP_DockWidgetCloseButton) return icon("dock-close");
+        if (qobject_cast<const QDockWidget *>(widget)) {
+            if (which == SP_TitleBarCloseButton) return icon("dock-close");
+            if (which == SP_TitleBarNormalButton) return icon("undock");
+        }
+        return QProxyStyle::standardIcon(which, option, widget);
+    }
+    int pixelMetric(PixelMetric metric, const QStyleOption *option, const QWidget *widget) const override {
+        if (metric == PM_DockWidgetTitleBarButtonMargin) return 4;
+        return QProxyStyle::pixelMetric(metric, option, widget);
+    }
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
+                       const QWidget *widget) const override {
+        if (element != PE_IndicatorTabClose) {
+            QProxyStyle::drawPrimitive(element, option, painter, widget);
+            return;
+        }
+        if (option->state & State_MouseOver)
+            painter->fillRect(option->rect, tokens().hover);
+        icon("close").paint(painter, option->rect, Qt::AlignCenter,
+                            option->state & State_Enabled ? QIcon::Normal : QIcon::Disabled);
+    }
+};
+} // namespace
 void apply(QApplication &app, Density density, Appearance appearance) {
     appearanceNow = appearance;
     densityNow = density;
     // Reset the application stylesheet before palette retuning. Native arrow,
     // checkbox and radio primitives are kept, so Fusion inherits both modes.
     app.setStyleSheet(QString());
-    if (!app.style() || app.style()->objectName().compare(QStringLiteral("fusion"), Qt::CaseInsensitive) != 0)
-        if (auto *st = QStyleFactory::create(QStringLiteral("Fusion")))
-            app.setStyle(st);
+    if (!dynamic_cast<WorkbenchStyle *>(app.style()))
+        app.setStyle(new WorkbenchStyle);
     const auto &t = tokens();
     QPalette p;
     p.setColor(QPalette::Window, t.canvas);
@@ -453,7 +484,7 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
     if (n == "project")
         n = "folder";
     else if (n == "stats")
-        n = "scope";
+        n = "bars";
     else if (n == "inspector")
         n = "detail";
     else if (n == "theme")
@@ -463,7 +494,7 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
     else if (n == "diagnostic")
         n = "health";
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(QPen(ink, 1.65, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.setPen(QPen(ink, 1.85, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);
     auto line = [&](qreal x, qreal y, qreal X, qreal Y) { p.drawLine(QPointF(x, y), QPointF(X, Y)); };
     auto rect = [&](qreal x, qreal y, qreal w, qreal h, qreal r = 1.5) {
@@ -513,8 +544,8 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
     } else if (n == "remove" || n == "minus") {
         line(5, 12, 19, 12);
     } else if (n == "open" || n == "folder") {
-        path({{3, 7}, {3, 19}, {20, 19}, {22, 10}, {9, 10}, {9, 7}, {3, 7}});
-        path({{3, 7}, {3, 5}, {10, 5}, {13, 8}, {20, 8}, {20, 10}});
+        path({{3, 19}, {3, 5}, {10, 5}, {13, 8}, {20, 8}, {20, 11}});
+        path({{3, 19}, {6, 11}, {22, 11}, {19, 19}, {3, 19}});
     } else if (n == "save") {
         rect(4, 3.5, 16, 17);
         path({{7, 3.5}, {7, 10}, {17, 10}, {17, 3.5}});
@@ -528,7 +559,11 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         path({{5, 13}, {5, 20}, {19, 20}, {19, 13}});
         line(12, 15, 12, 3);
         path({{8, 7}, {12, 3}, {16, 7}});
-    } else if (n == "connect" || n == "serial" || n == "disconnect") {
+    } else if (n == "serial") {
+        path({{2, 6}, {22, 6}, {19, 18}, {5, 18}, {2, 6}});
+        for (int x : {7, 12, 17}) line(x, 10, x, 10.5);
+        for (int x : {10, 14}) line(x, 14, x, 14.5);
+    } else if (n == "connect" || n == "disconnect") {
         rect(7, 6, 10, 8, 1);
         line(9, 3, 9, 6);
         line(15, 3, 15, 6);
@@ -544,13 +579,28 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         path({{5, 14}, {9, 14}, {9, 8}, {13, 8}, {13, 15}, {18, 15}});
         line(9, 22, 15, 22);
         line(12, 19, 12, 22);
-    } else if (n == "terminal" || n == "console" || n == "log") {
+    } else if (n == "log") {
+        rect(4, 3, 16, 18);
+        for (int y : {8, 12, 16}) line(8, y, y == 16 ? 13 : 16, y);
+    } else if (n == "timeline") {
+        line(3, 12, 21, 12);
+        line(6, 6, 6, 12);
+        line(12, 12, 12, 18);
+        line(18, 6, 18, 12);
+        p.setBrush(ink);
+        for (int x : {6, 12, 18}) ellipse(x - 2, 10, 4, 4);
+    } else if (n == "terminal" || n == "console") {
         rect(3, 4, 18, 16);
         path({{7, 8}, {11, 12}, {7, 16}});
         line(14, 16, 18, 16);
     } else if (n == "send" || n == "tx") {
         path({{3, 11}, {21, 3}, {15, 21}, {11, 13}, {3, 11}});
         line(11, 13, 21, 3);
+    } else if (n == "bars") {
+        line(3, 20, 21, 20);
+        p.fillRect(QRectF(4, 10, 4, 7), ink);
+        p.fillRect(QRectF(10, 4, 4, 13), ink);
+        p.fillRect(QRectF(16, 7, 4, 10), ink);
     } else if (n == "scope" || n == "wave" || n == "chart") {
         line(4, 4, 4, 20);
         line(4, 20, 21, 20);
@@ -608,7 +658,10 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         path({{7, 12}, {10.5, 15.5}, {17, 8.5}});
     } else if (n == "lock" || n == "unlock") {
         rect(5, 10, 14, 11, 2);
-        p.drawArc(QRectF(8, 3, 8, 12), n == "lock" ? 0 : 20 * 16, 180 * 16);
+        const int left = n == "lock" ? 8 : 14;
+        p.drawArc(QRectF(left, 3, 8, 8), 0, 180 * 16);
+        line(left, 7, left, 10);
+        if (n == "lock") line(16, 7, 16, 10);
         line(12, 14, 12, 17);
     } else if (n == "arrow-left" || n == "back") {
         line(20, 12, 4, 12);
@@ -641,6 +694,12 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         path({{9, 7}, {9, 4}, {15, 4}, {15, 7}});
         line(10, 10, 10, 17);
         line(14, 10, 14, 17);
+    } else if (n == "undock") {
+        rect(2, 8, 14, 14, 1);
+        path({{8, 8}, {8, 2}, {22, 2}, {22, 16}, {16, 16}});
+    } else if (n == "dock-close") {
+        line(4, 4, 20, 20);
+        line(20, 4, 4, 20);
     } else if (n == "close") {
         line(6, 6, 18, 18);
         line(18, 6, 6, 18);
@@ -695,7 +754,7 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
 QIcon makeIcon(const QString &name, const QColor &ink) {
     QIcon out;
     // Physical dimensions scale with DPR; painter coordinates are always a 24-unit grid.
-    for (int logical : {16, 20, 24, 32, 48, 64})
+    for (int logical : {16, 18, 20, 24, 32, 48, 64})
         for (qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
             const int pixels = qRound(logical * dpr);
             QPixmap pix(pixels, pixels);

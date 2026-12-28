@@ -45,7 +45,7 @@ const QStringList ViewNames{QStringLiteral("报文 Trace"), QStringLiteral("发�
                             QStringLiteral("信号趋势"),   QStringLiteral("DBC 字典"),
                             QStringLiteral("测量统计"),   QStringLiteral("会话记录")};
 const QStringList ViewKeys{"trace", "tx", "scope", "dbc", "stats", "sessions"};
-const QStringList ViewIcons{"trace", "send", "scope", "database", "health", "session"};
+const QStringList ViewIcons{"trace", "send", "scope", "database", "stats", "session"};
 const QStringList ViewHelp{
     QStringLiteral("报文监视 / 原始事件 · Alt+1"), QStringLiteral("CAN TX 发送计划 · Alt+2（仅仿真）"),
     QStringLiteral("DBC 工程量趋势 · Alt+3"),      QStringLiteral("DBC 信号字典 · Alt+4"),

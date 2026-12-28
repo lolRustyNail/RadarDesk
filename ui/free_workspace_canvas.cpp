@@ -59,8 +59,8 @@ void applyNativeTitlePalette(QMdiSubWindow *window, QScrollArea *scroll) {
     window->setPalette(frame);
 }
 
-QIcon nativeTitleIcon(bool active) {
-    return theme::icon("layout", active ? QColor("#f3f7fc") : QColor("#27384a"));
+QIcon nativeTitleIcon(const QString &glyph, bool active) {
+    return theme::icon(glyph, active ? QColor("#f3f7fc") : QColor("#27384a"));
 }
 
 class CanvasWindow final : public QMdiSubWindow {
@@ -538,7 +538,7 @@ void FreeWorkspaceCanvas::setLogicalRect(QMdiSubWindow *w, const QRect &rect) {
 }
 
 bool FreeWorkspaceCanvas::addControl(const QString &id, const QString &title,
-                                     QWidget *content, bool visible) {
+                                     QWidget *content, bool visible, const QString &glyph) {
     if (!content || id.isEmpty() || id.size() > 128 || ids_.size() >= maxControls ||
         entries_.contains(id) || content == this || content->isAncestorOf(this))
         return false;
@@ -548,7 +548,7 @@ bool FreeWorkspaceCanvas::addControl(const QString &id, const QString &title,
     native->setObjectName("freeWorkspaceWindow_" + id);
     native->setWindowTitle(title);
     native->setAccessibleName(title);
-    native->setWindowIcon(nativeTitleIcon(false));
+    native->setWindowIcon(nativeTitleIcon(glyph, false));
     native->setToolTip(QStringLiteral("拖动标题栏移动；拖动边缘或角落缩放；双击标题栏最大化 / 恢复。"));
     auto *scroll = new QScrollArea;
     scroll->setObjectName("freeWorkspaceScroll_" + id);
@@ -571,7 +571,7 @@ bool FreeWorkspaceCanvas::addControl(const QString &id, const QString &title,
         QScopedValueRollback<bool> changing(changing_, true);
         addSubWindow(native);
         applyNativeTitlePalette(native, scroll);
-        entries_.insert(id, Entry{native, scroll, content, visible});
+        entries_.insert(id, Entry{native, scroll, content, visible, glyph});
         ids_.append(id);
         native->requestClose = [this, id] { setControlVisible(id, false); };
         // A stable initial offset; adding another window never changes the
@@ -702,12 +702,12 @@ void FreeWorkspaceCanvas::setControlVisible(const QString &id, bool visible) {
 void FreeWorkspaceCanvas::assignActive(const QString &id) {
     if (active_ == id) return;
     if (auto *previous = window(active_)) {
-        previous->setWindowIcon(nativeTitleIcon(false));
+        previous->setWindowIcon(nativeTitleIcon(entries_[active_].glyph, false));
         static_cast<CompactFrame *>(previous->widget())->setActiveChrome(false);
     }
     active_ = id;
     if (auto *current = window(active_)) {
-        current->setWindowIcon(nativeTitleIcon(true));
+        current->setWindowIcon(nativeTitleIcon(entries_[active_].glyph, true));
         static_cast<CompactFrame *>(current->widget())->setActiveChrome(true);
     }
     if (!changing_ && !destroying_) emit controlActivated(active_);
@@ -745,7 +745,7 @@ void FreeWorkspaceCanvas::refreshTheme() {
         if (!it->window) continue;
         applyNativeTitlePalette(it->window, it->scroll);
         static_cast<CompactFrame *>(it->window->widget())->refreshTheme();
-        it->window->setWindowIcon(nativeTitleIcon(it.key() == active_));
+        it->window->setWindowIcon(nativeTitleIcon(it->glyph, it.key() == active_));
         it->window->update();
     }
     viewport()->update();

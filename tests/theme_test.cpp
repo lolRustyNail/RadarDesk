@@ -77,7 +77,7 @@ int main(int argc, char **argv) {
           "compact stylesheet substituted and palette applied");
     const QStringList names = {"app",      "play",       "pause",       "stop",     "record",     "open",
                                "save",     "new",        "export",      "connect",  "disconnect", "trace",
-                               "terminal", "send",       "scope",       "database", "session",    "watch",
+                               "terminal", "log", "timeline", "undock", "dock-close", "close", "send",       "scope",       "database", "session",    "watch",
                                "health",   "trigger",    "serial",      "layout",   "filter",     "search",
                                "pin",      "bookmark",   "reset",       "warning",  "check",      "lock",
                                "unlock",   "arrow-left", "arrow-right", "settings", "copy",       "trash", "project", "stats", "inspector", "theme", "edit", "acceptance", "diagnostic"};
@@ -93,6 +93,10 @@ int main(int argc, char **argv) {
 #endif
     }
     check(marks, "all vector glyphs draw at small and larger resolutions");
+    auto glyph = [](const char *name) { return rd::theme::icon(name).pixmap(16, 16).toImage(); };
+    check(glyph("terminal") != glyph("log") && glyph("serial") != glyph("connect") &&
+          glyph("scope") != glyph("timeline") && glyph("stats") != glyph("health") &&
+          glyph("lock") != glyph("unlock"), "distinct controls have distinct glyphs at toolbar size");
     QLabel pill("Simulation");
     rd::theme::setState(&pill, "warning");
     check(pill.property("rdState").toString() == "warning", "semantic widget state property");

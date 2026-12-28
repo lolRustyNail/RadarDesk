@@ -48,7 +48,7 @@ void updateIcon(QLabel *label, const QString &name, theme::Tone tone, int side) 
     if (label)
         label->setPixmap(theme::icon(name, tone).pixmap(QSize(side, side), label->devicePixelRatioF()));
 }
-QPushButton *welcomeCommand(QGridLayout *layout, QWidget *parent, int row,
+QPushButton *welcomeCommand(QWidget *parent,
                             const QString &title, const QString &description,
                             const QString &objectName) {
     auto *button = new QPushButton(title, parent);
@@ -57,11 +57,8 @@ QPushButton *welcomeCommand(QGridLayout *layout, QWidget *parent, int row,
     button->setAccessibleDescription(description);
     button->setToolTip(description);
     button->setIconSize(QSize(16, 16));
-    button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
-    auto *hint = plainLabel(description, parent, "muted", true);
-    hint->setObjectName(objectName+"Hint");
-    layout->addWidget(button, row, 0, Qt::AlignVCenter);
-    layout->addWidget(hint, row, 1, Qt::AlignVCenter);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    button->setMinimumHeight(32);
     return button;
 }
 
@@ -273,7 +270,7 @@ WorkspaceWelcome::WorkspaceWelcome(QWidget *parent) : QWidget(parent) {
     scroll->setObjectName("welcomeScrollArea");
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     auto *body = new QWidget(scroll);
     auto *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(14, 16, 14, 16);
@@ -282,82 +279,90 @@ WorkspaceWelcome::WorkspaceWelcome(QWidget *parent) : QWidget(parent) {
     auto *outer = new QHBoxLayout;
     outer->setContentsMargins(0, 0, 0, 0);
     outer->addStretch(1);
-    // A conventional engineering setup group: one modest rectangular
-    // panel, native command buttons, one explanatory column. The surrounding
-    // MDI canvas stays empty until the user adds a device or instrument.
-    auto *panel = new QGroupBox(QStringLiteral("开始工作"), body);
+    auto *panel = new QGroupBox(body);
     panel->setObjectName("welcomeInstructions");
-    panel->setMaximumWidth(520);
+    panel->setMaximumWidth(360);
     panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(10, 10, 10, 8);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
-    auto *title = plainLabel(QStringLiteral("准备调试工作区"), panel, "section", true);
+    auto *mark = new QLabel(panel);
+    mark->setObjectName("welcomeMark");
+    layout->addWidget(mark, 0, Qt::AlignCenter);
+    auto *title = plainLabel({}, panel, "title", true);
     title->setObjectName("welcomeTitle");
+    title->setAlignment(Qt::AlignCenter);
     layout->addWidget(title);
-    auto *subtitle = plainLabel(QStringLiteral("添加设备或独立控件。设备配置与连接相互独立，默认不连接、不发送。"),
-                                panel, "muted", true);
+    auto *subtitle = plainLabel({}, panel, "muted", true);
     subtitle->setObjectName("welcomeInstructionsText");
+    subtitle->setAlignment(Qt::AlignCenter);
     layout->addWidget(subtitle);
+    layout->addSpacing(8);
+
+    device_ = welcomeCommand(panel, QStringLiteral("添加设备"),
+                             QStringLiteral("配置 CAN FD 或串口设备"), "welcomeAddDevice");
+    view_ = welcomeCommand(panel, QStringLiteral("添加控件"),
+                           QStringLiteral("添加 Trace、CLI、Log、TX 或其他控件"), "welcomeAddView");
+    open_ = welcomeCommand(panel, QStringLiteral("打开工程"),
+                           QStringLiteral("恢复设备配置和工作区布局"), "welcomeOpenProject");
+    demo_ = welcomeCommand(panel, QStringLiteral("离线演示"),
+                           QStringLiteral("在独立窗口使用合成数据，不连接真实设备"), "welcomeDemo");
+    theme::setRole(open_, "primary");
     auto *commands = new QGridLayout;
-    commands->setContentsMargins(0, 0, 0, 0);
-    commands->setHorizontalSpacing(10);
-    commands->setVerticalSpacing(4);
+    commands->setSpacing(8);
+    commands->setColumnStretch(0, 1);
     commands->setColumnStretch(1, 1);
-    device_ = welcomeCommand(commands, panel, 0, QStringLiteral("添加设备"),
-                             QStringLiteral("ZLG CAN FD、UART 串口；以太网待扩展。"), "welcomeAddDevice");
-    view_ = welcomeCommand(commands, panel, 1, QStringLiteral("添加控件"),
-                           QStringLiteral("Trace、CLI、Log、TX、Scope 等；可独立绑定与停靠。"), "welcomeAddView");
-    demo_ = welcomeCommand(commands, panel, 2, QStringLiteral("打开演示"),
-                           QStringLiteral("独立合成验收，不连接或发送至物理设备。"), "welcomeDemo");
-    open_ = welcomeCommand(commands, panel, 3, QStringLiteral("打开现有项目"),
-                           QStringLiteral("恢复已保存的设备配置和工作区布局。"), "welcomeOpenProject");
+    commands->addWidget(device_, 0, 0);
+    commands->addWidget(view_, 0, 1);
+    commands->addWidget(open_, 1, 0);
+    commands->addWidget(demo_, 1, 1);
     layout->addLayout(commands);
     connect(device_, &QPushButton::clicked, this, &WorkspaceWelcome::addDeviceRequested);
     connect(view_, &QPushButton::clicked, this, &WorkspaceWelcome::addViewRequested);
     connect(demo_, &QPushButton::clicked, this, &WorkspaceWelcome::demoRequested);
     connect(open_, &QPushButton::clicked, this, &WorkspaceWelcome::openProjectRequested);
-    auto *separator = new QFrame(panel);
-    separator->setFrameShape(QFrame::HLine);
-    separator->setFrameShadow(QFrame::Plain);
-    layout->addWidget(separator);
     counts_ = plainLabel({}, panel, "muted", true);
     counts_->setObjectName("welcomeCounts");
+    counts_->setAlignment(Qt::AlignCenter);
     layout->addWidget(counts_);
     setTabOrder(device_, view_);
-    setTabOrder(view_, demo_);
-    setTabOrder(demo_, open_);
+    setTabOrder(view_, open_);
+    setTabOrder(open_, demo_);
     outer->addWidget(panel, 12);
     outer->addStretch(1);
     bodyLayout->addLayout(outer);
     bodyLayout->addStretch(1);
     scroll->setWidget(body);
     root->addWidget(scroll);
+    setResourceTreeVisible(false);
     setCounts(0, 0);
     refreshTheme();
 }
 void WorkspaceWelcome::setResourceTreeVisible(bool visible) {
     // The canvas is an orientation guide, not a second object toolbar.
     // Only offer creation shortcuts here when the tree itself is closed.
-    for(auto *b:{device_,view_}){
-        b->setVisible(!visible);
-        if(auto *hint=findChild<QLabel*>(b->objectName()+"Hint"))hint->setVisible(!visible);
-    }
-    if(auto *guide=findChild<QLabel*>("welcomeInstructionsText"))
-        guide->setText(visible
-            ? QStringLiteral("从左侧工程树添加设备和控件，再为控件选择通道。只保存配置，不会自动连接或发送。")
-            : QStringLiteral("工程树已收起。可在此添加设备或独立控件，或按 Ctrl+B 重新展开。不会自动连接或发送。"));
+    device_->setVisible(!visible);
+    view_->setVisible(!visible);
+    counts_->setVisible(!visible && !counts_->text().isEmpty());
+    findChild<QLabel *>("welcomeTitle")->setText(visible
+        ? QStringLiteral("从工程树添加设备或控件") : QStringLiteral("调试工作区"));
+    findChild<QLabel *>("welcomeInstructionsText")->setText(visible
+        ? QStringLiteral("仅保存配置，不会自动连接或发送")
+        : QStringLiteral("Ctrl+B 展开工程树 · 不会自动连接或发送"));
 }
 void WorkspaceWelcome::setCounts(int devices, int views) {
-    const QString text = QStringLiteral("当前工作区 · %1 个设备 · %2 个控件")
-                             .arg(qMax(0, devices)).arg(qMax(0, views));
+    const QString text = devices > 0 || views > 0
+        ? QStringLiteral("%1 个设备 · %2 个控件").arg(qMax(0, devices)).arg(qMax(0, views))
+        : QString();
     if (counts_->text() != text) counts_->setText(text);
+    counts_->setVisible(!device_->isHidden() && !text.isEmpty());
 }
 void WorkspaceWelcome::refreshTheme() {
-    if (device_) device_->setIcon(theme::icon("connect"));
-    if (view_) view_->setIcon(theme::icon("layout"));
-    if (demo_) demo_->setIcon(theme::icon("play"));
-    if (open_) open_->setIcon(theme::icon("folder"));
+    updateIcon(findChild<QLabel *>("welcomeMark"), "trace", theme::Tone::Primary, 44);
+    device_->setIcon(theme::icon("connect"));
+    view_->setIcon(theme::icon("grid"));
+    demo_->setIcon(theme::icon("play"));
+    open_->setIcon(theme::icon("folder", theme::tokens().foregroundOnAccent));
 }
 
 SourcePane::SourcePane(QWidget *content, bool requiresBinding, QWidget *parent)
@@ -425,7 +430,7 @@ SourcePane::SourcePane(QWidget *content, bool requiresBinding, QWidget *parent)
     emptyIcon_ = new QLabel(placeholder_);
     emptyIcon_->setAlignment(Qt::AlignCenter);
     empty->addWidget(emptyIcon_);
-    emptyTitle_ = plainLabel(QStringLiteral("尚未绑定数据来源"), placeholder_, "section", true);
+    emptyTitle_ = plainLabel(QStringLiteral("请在上方选择通道"), placeholder_, "section", true);
     emptyTitle_->setObjectName("sourceUnboundTitle");
     emptyTitle_->setAlignment(Qt::AlignCenter);
     empty->addWidget(emptyTitle_);
@@ -527,14 +532,14 @@ void SourcePane::updateSourcePresentation() {
     QString title, hint, selectedName = QStringLiteral("未绑定");
     if (missing) {
         title = QStringLiteral("来源已不可用");
-        hint = QStringLiteral("已保留原绑定。请选择其他兼容来源，或解除绑定。\n不会自动切换到其他设备。");
+        hint = QStringLiteral("原绑定已保留，不会自动切换。请重新选择或解绑。");
         selectedName = QStringLiteral("来源不可用（已保留绑定）");
     } else if (sourceOptions_.isEmpty()) {
-        title = QStringLiteral("尚无兼容数据来源");
-        hint = QStringLiteral("请在设备与来源中添加兼容设备或通道。\n添加和绑定都不会自动连接。");
+        title = QStringLiteral("尚无兼容来源");
+        hint = QStringLiteral("请先添加兼容设备，添加后不会自动连接");
     } else {
-        title = QStringLiteral("尚未绑定数据来源");
-        hint = QStringLiteral("从上方选择设备通道。\n绑定不会自动连接设备。");
+        title = QStringLiteral("请在上方选择通道");
+        hint = QStringLiteral("绑定不会自动连接设备");
         for (const auto &entry : sourceOptions_) if (entry.first == sourceSelected_) { selectedName = entry.second; break; }
     }
     if (!replayHint_.isEmpty()) {

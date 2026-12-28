@@ -1164,7 +1164,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     advancedAction->setDefaultWidget(advancedWidget);
     advancedMenu->addAction(advancedAction);
     bar->addWidget(advancedButton);
-    filterStatus_ = elidingStatusLabel(QStringLiteral("精确 ID · HEX 双位字节 / ??"), this);
+    filterStatus_ = elidingStatusLabel({}, this);
     filterStatus_->setObjectName("traceFilterStatus");
     filterStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     bar->addWidget(filterStatus_, 1);
@@ -1193,7 +1193,8 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     actions->addWidget(changedOnly_);
     actions->addWidget(follow_);
     actions->addWidget(frozenCheck_);
-    actions->addWidget(search_, 1);
+    actions->addStretch(1);
+    actions->addWidget(search_);
     actions->addWidget(next);
     auto *exportCsv = new QPushButton(QStringLiteral("导出 CSV"), this);
     exportCsv->setObjectName("traceExportCsv");
@@ -1509,15 +1510,16 @@ void TracePanel::filtersChanged() {
                     idFormat_->currentIndex(), idMode_->currentIndex(), id_->text(), hex_->text(),
                     changedOnly_->isChecked());
     const QString error = proxy_->error();
-    setElidingStatus(filterStatus_, error.isEmpty()
-                               ? (idMode_->currentIndex() == 0
-                                      ? QStringLiteral("精确 ID · HEX 双位字节 / ??")
-                                      : QStringLiteral("旧版子串匹配 · 非数值精确；HEX 双位字节 / ??"))
-                               : error + QStringLiteral(" · 暂停匹配"));
+    QString notice;
+    if (!error.isEmpty())
+        notice = error + QStringLiteral(" · 暂停匹配");
+    else if (idMode_->currentIndex() != 0)
+        notice = QStringLiteral("旧版 ID 子串匹配");
+    else if (frameType_->currentIndex() || idFormat_->currentIndex())
+        notice = QStringLiteral("高级筛选已启用");
+    setElidingStatus(filterStatus_, notice);
     statusTone(filterStatus_, !error.isEmpty());
-    filterStatus_->setToolTip(
-        filterStatus_->text() +
-        QStringLiteral("；橙底为与已知前序帧不同的 payload 字节；PC 周期统计不代表总线负载。"));
+    filterStatus_->setToolTip(notice);
     followLatest();
     refreshStatus();
     emit configChanged();
@@ -1540,7 +1542,7 @@ void TracePanel::refreshStatus() {
         (err.isEmpty() ? QString() : err + QStringLiteral(" · ")) +
         (cursor.isEmpty() ? QString() : cursor + QStringLiteral(" | ")) +
         (linkMessage_.isEmpty() ? QString() : linkMessage_ + QStringLiteral(" | ")) +
-        QStringLiteral("%1 | 显示 %2 行 · 原始 CAN 缓存 %3 / 10000 · 视图滚动裁剪 %4 帧（不等于采集丢包）%5")
+        QStringLiteral("%1 | %2 行 · CAN 缓存 %3 / 10000%4%5")
             .arg(workspaceManaged_ ? (workspaceChannel_.isEmpty() ? QStringLiteral("未绑定 · 不接收")
                                       : workspaceReplay_ ? QStringLiteral("历史绑定 · 禁止发送")
                                       : workspaceOnline_ && hub_->externalCanGeneration() == workspaceGeneration_
@@ -1559,11 +1561,12 @@ void TracePanel::refreshStatus() {
                                          : QStringLiteral("当前保留事件"))
             .arg(proxy_->rowCount())
             .arg(model_->rawCount())
-            .arg(model_->rolled())
+            .arg(model_->rolled() ? QStringLiteral(" · 视图裁剪 %1 帧（非采集丢包）").arg(model_->rolled())
+                                  : QString())
             .arg((frozen_ ? QStringLiteral(" · 显示已冻结") : QString()) +
-                 (changedOnly_->isChecked() ? QStringLiteral(" · 仅已知变化") : QString()) +
-                 QStringLiteral(" · 高亮=变化 · PC 到达周期")));
-    status_->setToolTip(status_->text());
+                 (changedOnly_->isChecked() ? QStringLiteral(" · 仅已知变化") : QString())));
+    status_->setToolTip(status_->text() +
+        QStringLiteral("\n橙底标出与已知前帧不同的字节。周期按 PC 到达时间计算，不代表总线负载。"));
     refreshCompactSummary(cursor);
 }
 void TracePanel::refreshTheme() {
@@ -2033,7 +2036,8 @@ void TracePanel::placeAdaptiveControls(bool compact, bool direct) {
         add(wideFilterRow_, id_); add(wideFilterRow_, hex_); add(wideFilterRow_, clearButton_);
         add(wideFilterRow_, advancedButton_); add(wideFilterRow_, filterStatus_, 1);
         add(wideActionRow_, view_); add(wideActionRow_, changedOnly_); add(wideActionRow_, follow_);
-        add(wideActionRow_, frozenCheck_); add(wideActionRow_, search_, 1); add(wideActionRow_, nextButton_);
+        add(wideActionRow_, frozenCheck_); wideActionRow_->addStretch(1);
+        add(wideActionRow_, search_); add(wideActionRow_, nextButton_);
         add(wideActionRow_, columnButton_); add(wideActionRow_, moreButton_);
     }
     wideFilterHost_->setVisible(!compact);
@@ -3428,15 +3432,17 @@ void TerminalPanel::refreshPending() {
                         .arg(boundary + (line.uncertain ? QStringLiteral(" / 不确定") : QString()),
                              line.serial ? QStringLiteral(" · 回车查附近 CAN")
                                          : QStringLiteral(" · 回车定位原始 CAN"));
-    } else if (lines_->count() == 0)
-        selection = QStringLiteral("等待独立数据源 | ");
+    }
     if (!linkFeedback_.isEmpty())
         selection = linkFeedback_ + QStringLiteral(" | ") + selection;
-    QString counts = QStringLiteral("行 %1 · 待 %2B · 裁剪 %3 · 部分 %4")
-                         .arg(lines_->count()).arg(count).arg(rolledLines_).arg(partialCount_);
-    if (sourceGapCount_)
-        counts += QStringLiteral(" · 断 %1").arg(sourceGapCount_);
-    setElidingStatus(pending_, selection + state, compactSelection + counts, counts);
+    // Keep a quiet idle line. Non-zero partial, rollover and gap counters
+    // remain visible, and the tooltip always includes the complete breakdown.
+    QString counts = QStringLiteral("缓存 %1 行").arg(lines_->count());
+    if (count) counts += QStringLiteral(" · 未完结 %1 B").arg(count);
+    if (rolledLines_) counts += QStringLiteral(" · 裁剪 %1").arg(rolledLines_);
+    if (partialCount_) counts += QStringLiteral(" · 部分行 %1").arg(partialCount_);
+    if (sourceGapCount_) counts += QStringLiteral(" · 源间断 %1").arg(sourceGapCount_);
+    setElidingStatus(pending_, selection + counts, compactSelection + counts, counts);
     pending_->setToolTip(
         (highlightConfigWarning_.isEmpty() ? QString() : highlightConfigWarning_ + QStringLiteral("\n")) +
         selection + state +

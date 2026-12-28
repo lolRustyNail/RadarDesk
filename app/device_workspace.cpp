@@ -62,14 +62,14 @@ struct ViewInfo { ViewKind kind; const char *id; const char *name; const char *i
 const ViewInfo views[] = {
     {ViewKind::Trace,"trace","CAN Trace · 报文监视","trace","按已绑定 CAN 通道查看原始帧及聚合统计"},
     {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，发送需真实设备会话单独授权"},
-    {ViewKind::Log,"logDock","CAN Log · 只收日志","terminal","独立 RX ID；此控件永不发送"},
+    {ViewKind::Log,"logDock","CAN Log · 只收日志","log","独立 RX ID；此控件永不发送"},
     {ViewKind::Uart,"uartDock","UART · 串口终端","serial","绑定一个真实串口；收发权限独立"},
     {ViewKind::Tx,"tx","CAN TX · 发送计划","send","原始/DBC 草稿；真机只支持明确确认的单发"},
     {ViewKind::Scope,"scope","信号趋势 / 示波器","scope","工程级 DBC 信号曲线和时间关联"},
     {ViewKind::Dbc,"dbc","DBC 字典","database","工程级 CAN0/CAN1 数据库映射"},
-    {ViewKind::Statistics,"stats","测量统计","health","工程级主机观测，非物理总线负载率"},
+    {ViewKind::Statistics,"stats","测量统计","stats","工程级主机观测，非物理总线负载率"},
     {ViewKind::Sessions,"sessions","会话记录 / 回放","session","原始记录、严格只读回放及会话目录"},
-    {ViewKind::Timeline,"timeline","统一时间轴","scope","工程级事件时间，非跨设备硬件同步"},
+    {ViewKind::Timeline,"timeline","统一时间轴","timeline","工程级事件时间，非跨设备硬件同步"},
     {ViewKind::Watch,"watchDock","信号观察","watch","工程级多通道 DBC 工程量"},
     {ViewKind::Health,"healthDock","健康与诊断","health","工程级队列、丢弃及诊断"},
     {ViewKind::FaultRules,"faultTriggerDock","被动故障书签","bookmark","仅被动事件匹配；不触发发送"},
@@ -255,9 +255,6 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     wordmark->setObjectName("workbenchWordmark");
     theme::setRole(wordmark,"section"); wordmark->setContentsMargins(8,0,12,0);
     menuBar()->setCornerWidget(wordmark,Qt::TopLeftCorner);
-    auto *version = new QLabel(QStringLiteral("ENGINEERING WORKBENCH  /  %1").arg(qApp->applicationVersion()),menuBar());
-    theme::setRole(version,"muted"); version->setContentsMargins(8,0,12,0);
-    menuBar()->setCornerWidget(version,Qt::TopRightCorner);
     auto *file = menuBar()->addMenu(QStringLiteral("文件"));
     auto *newProject=file->addAction(QStringLiteral("新建空白工程窗口"),this,[this]{
         auto *w=new MainWindow(nullptr);w->setAttribute(Qt::WA_DeleteOnClose);w->resize(size());w->show();
@@ -289,9 +286,9 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     });
     auto *viewsMenu=menuBar()->addMenu(QStringLiteral("控件"));
     viewMenu_=viewsMenu;
-    auto *addView=viewsMenu->addAction(theme::icon("layout"),QStringLiteral("添加控件…"),this,&MainWindow::chooseWorkspaceView);
+    auto *addView=viewsMenu->addAction(theme::icon("grid"),QStringLiteral("添加控件…"),this,&MainWindow::chooseWorkspaceView);
     addView->setObjectName("workspaceAddView");addView->setShortcut(QKeySequence("Ctrl+Shift+W"));
-    theme::decorate(addView,"layout",QStringLiteral("添加独立显示/调试控件 · Ctrl+Shift+W"));
+    theme::decorate(addView,"grid",QStringLiteral("添加独立显示/调试控件 · Ctrl+Shift+W"));
     viewsMenu->addSeparator();
     for(const auto &v:views) {
         const auto kind=v.kind;
@@ -530,14 +527,13 @@ void MainWindow::buildDeviceMenusAndToolbar() {
 void MainWindow::chooseWorkspaceDevice() {
     QDialog dialog(this);dialog.setObjectName("addWorkspaceDeviceDialog");dialog.setWindowTitle(QStringLiteral("添加物理设备"));dialog.setMinimumWidth(420);
     auto *layout=new QVBoxLayout(&dialog);
-    auto *headline=new QLabel(QStringLiteral("添加外部设备"),&dialog);theme::setRole(headline,"title");layout->addWidget(headline);
     auto *intro=new QLabel(QStringLiteral("仅保存设备配置，不扫描、不打开、不授权发送。"),&dialog);
     intro->setWordWrap(true);theme::setRole(intro,"muted");layout->addWidget(intro);
     auto *form=new QFormLayout;layout->addLayout(form);
     auto *kind=new QComboBox(&dialog);kind->setObjectName("deviceKindPicker");kind->addItems({QStringLiteral("ZLG USBCANFD-200U · CAN 适配器"),
         QStringLiteral("串口 · COM / tty"),QStringLiteral("Ethernet 网口 · 规划占位")});
     auto *name=new QLineEdit(&dialog);name->setObjectName("deviceProfileName");
-    auto *port=new QLineEdit(&dialog);port->setObjectName("devicePortName");port->setPlaceholderText(QStringLiteral("如 COM3 / /dev/ttyUSB0"));
+    auto *port=new QLineEdit(&dialog);port->setObjectName("devicePortName");port->setPlaceholderText(QStringLiteral("COM3 或 /dev/ttyUSB0"));
     auto *index=new QSpinBox(&dialog);index->setRange(0,31);
     form->addRow(QStringLiteral("设备类型"),kind);form->addRow(QStringLiteral("显示名称"),name);
     form->addRow(QStringLiteral("设备索引"),index);form->addRow(QStringLiteral("串口名称"),port);
@@ -545,9 +541,9 @@ void MainWindow::chooseWorkspaceDevice() {
     const auto update=[&]{
         const int k=kind->currentIndex();name->setText(k==0?"ZLG 200U":k==1?QStringLiteral("调试串口"):QStringLiteral("Ethernet 接口"));
         form->setRowVisible(index,k==0);form->setRowVisible(port,k==1);
-        hint->setText(k==0?QStringLiteral("自动建立 CAN0 / CAN1 两个逻辑端点。实时连接需在设备配置中明确执行；支持状态由当前构建和官方驱动决定。")
-                          :k==1?QStringLiteral("输入实际 COM/tty 名称；可保存为离线工程配置。连接、波特率和 TX 权限在设备页设置。")
-                               :QStringLiteral("当前不含 Ethernet 采集驱动：此配置不可连接，也不创建可绑定端点。"));
+        hint->setText(k==0?QStringLiteral("创建 CAN0 和 CAN1。连接需启用适配器并安装官方驱动。")
+                          :k==1?QStringLiteral("在设备页设置波特率、连接和发送权限。")
+                               :QStringLiteral("暂不支持连接或绑定。"));
     };
     connect(kind,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,[&](int){update();});
     update();
@@ -706,13 +702,16 @@ void MainWindow::removeWorkspaceTreeSelection() {
 void MainWindow::chooseWorkspaceView() {
     QDialog dialog(this);dialog.setObjectName("addWorkspaceViewDialog");dialog.setWindowTitle(QStringLiteral("添加独立控件"));dialog.setMinimumWidth(465);
     auto *layout=new QVBoxLayout(&dialog);
-    auto *head=new QLabel(QStringLiteral("选择控件类型"),&dialog);theme::setRole(head,"title");layout->addWidget(head);
-    auto *intro=new QLabel(QStringLiteral("控件不占用硬件；可先添加，再选择已配置的数据源。"),&dialog);theme::setRole(intro,"muted");layout->addWidget(intro);
     auto *picker=new QComboBox(&dialog);picker->setObjectName("viewKindPicker");
     for(const auto &v:views)picker->addItem(theme::icon(QString::fromLatin1(v.icon)),title(v.kind),int(v.kind));
     auto *hint=new QLabel(&dialog);hint->setWordWrap(true);
     auto *name=new QLineEdit(&dialog);
-    layout->addWidget(picker);layout->addWidget(hint);layout->addWidget(new QLabel(QStringLiteral("自定义名称（可选）"),&dialog));layout->addWidget(name);
+    auto *form=new QFormLayout;
+    form->addRow(QStringLiteral("控件类型"),picker);
+    form->addRow(QStringLiteral("名称（可选）"),name);
+    layout->addLayout(form);
+    theme::setRole(hint,"muted");
+    layout->addWidget(hint);
     const auto update=[&]{
         const auto kind=ViewKind(picker->currentData().toInt());
         hint->setText(QString::fromUtf8(info(kind).hint));
@@ -990,7 +989,8 @@ bool MainWindow::createWorkspaceViewUi(const ViewProfile &p) {
 #ifdef RADARDESK_HAVE_SERIALPORT
             auto *sender=new QWidget(uart);sender->setObjectName("workspaceUartCommandRow");
             auto *row=new QHBoxLayout(sender);row->setContentsMargins(4,0,4,3);
-            m.uartInput=new QLineEdit(uart);m.uartInput->setPlaceholderText(QStringLiteral("真实串口发送（需在设备中授权）"));m.uartInput->setMaxLength(8192);
+            m.uartInput=new QLineEdit(uart);m.uartInput->setPlaceholderText(QStringLiteral("真实串口发送"));
+            m.uartInput->setToolTip(QStringLiteral("需先在设备页授权真实串口发送"));m.uartInput->setMaxLength(8192);
             m.uartInput->setObjectName("workspaceUartInput");
             m.uartHex=new QCheckBox(QStringLiteral("HEX"),uart);
             m.uartSuffix=new QComboBox(uart);m.uartSuffix->addItems({QStringLiteral("无结尾"),"LF","CRLF"});
@@ -1244,7 +1244,7 @@ void MainWindow::updateDeviceToolbarDensity() {
     // Reparenting/focusing controls can update canvas actions many times.
     // Density is a width/font decision; avoid reapplying styles or emitting
     // accessibility-name events when neither the regime nor a label changed.
-    bar->setIconSize(QSize(16,16));
+    bar->setIconSize(compact ? QSize(16,16) : QSize(18,18));
     for(auto *a:bar->actions()){
         auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(a));
         if(!b||a->isSeparator())continue;
@@ -1307,7 +1307,7 @@ void MainWindow::attachWorkspaceCanvasControl(const QString &id,bool visible) {
     if(it->pane&&tabs_->indexOf(it->pane)>=0)tabs_->removeTab(tabs_->indexOf(it->pane));
     if(it->dock)it->dock->hide();
     body->hide();
-    if(freeCanvas_->addControl(id,p->title,body,visible)&&it->compactTitle)
+    if(freeCanvas_->addControl(id,p->title,body,visible,iconName(p->kind))&&it->compactTitle)
         freeCanvas_->setControlCompact(id,true);
 }
 void MainWindow::detachWorkspaceCanvasControl(const QString &id) {
@@ -1429,7 +1429,8 @@ void MainWindow::updateWorkspaceTree() {
 #endif
         const QString state=d.kind==DeviceKind::EthernetPlanned?QStringLiteral(" · 未实现"):online?QStringLiteral(" · RX"):QStringLiteral(" · 离线");
         const QString shortState=d.kind==DeviceKind::EthernetPlanned?QStringLiteral("规划"):online?QStringLiteral("RX"):QStringLiteral("离线");
-        auto *node=make(devices,shortState+QStringLiteral(" · ")+displayDevice(d),"device:"+d.id,d.kind==DeviceKind::Serial?"serial":"connect",
+        const auto deviceName = d.kind==DeviceKind::EthernetPlanned ? d.label : displayDevice(d);
+        auto *node=make(devices,shortState+QStringLiteral(" · ")+deviceName,"device:"+d.id,d.kind==DeviceKind::Serial?"serial":"connect",
                         online?theme::Tone::Success:theme::Tone::Muted);
         node->setToolTip(0,displayDevice(d)+state);node->setData(0,Qt::AccessibleTextRole,displayDevice(d)+state);
         for(const auto &ep:registry_.endpoints())if(ep.deviceId==d.id){
@@ -1437,7 +1438,7 @@ void MainWindow::updateWorkspaceTree() {
             make(node,endpointName(ep)+(up?QStringLiteral(" · 已连接"):QStringLiteral(" · 未连接")),"endpoint:"+ep.id,"connect",up?theme::Tone::Success:theme::Tone::Muted);
         }
     }
-    make(devices,QStringLiteral("+ 添加物理设备"),"add-device","connect",theme::Tone::Primary);
+    make(devices,QStringLiteral("添加物理设备"),"add-device","add",theme::Tone::Primary);
     // Only an actual unresolved/invalid mapping adds an attention item. Keep
     // the ordinary device-first tree uncluttered and reuse the DBC dictionary.
     if (!failedDbc.isEmpty()) {
@@ -1454,7 +1455,7 @@ void MainWindow::updateWorkspaceTree() {
             node->setData(0, Qt::AccessibleTextRole, detail);
         }
     }
-    auto *nodes=make(root,QStringLiteral("独立控件  %1").arg(registry_.views().size()),"group:views","layout");
+    auto *nodes=make(root,QStringLiteral("独立控件  %1").arg(registry_.views().size()),"group:views","grid");
     const auto sources=hub_->replaySources();
     for(const auto &v:registry_.views()){
         const auto ep=registry_.endpoint(v.binding);
@@ -1496,7 +1497,7 @@ void MainWindow::updateWorkspaceTree() {
         item->setToolTip(0,QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace('\n',QStringLiteral("<br>"))));
         item->setData(0,Qt::AccessibleTextRole,detail);
     }
-    make(nodes,QStringLiteral("+ 添加控件"),"add-view","layout",theme::Tone::Primary);
+    make(nodes,QStringLiteral("添加控件"),"add-view","add",theme::Tone::Primary);
     if(!namedLayouts_.isEmpty()){
         auto *layouts=make(root,QStringLiteral("命名布局"),"group:layouts","layout");
         for(const auto &name:namedWorkspaces())make(layouts,name,"custom:"+name,"layout");

@@ -53,13 +53,19 @@ int main(int argc, char **argv) {
           "one compact native setup instruction group");
     check(welcome.findChildren<QGroupBox *>().size()==1,
           "welcome does not create multiple card-like setup groups");
-    int firstX=-1;
+    const auto *create = welcome.findChild<QPushButton *>("welcomeAddDevice");
+    const auto *add = welcome.findChild<QPushButton *>("welcomeAddView");
+    const auto *load = welcome.findChild<QPushButton *>("welcomeOpenProject");
+    const auto *example = welcome.findChild<QPushButton *>("welcomeDemo");
+    check(create && add && load && example &&
+          create->x()==load->x() && add->x()==example->x() && create->y()==add->y() &&
+          load->y()==example->y() && create->geometry().right()<add->x() && create->geometry().bottom()<load->y(),
+          "welcome actions align in two non-overlapping rows");
     for(auto name:{"welcomeAddDevice","welcomeAddView","welcomeDemo","welcomeOpenProject"}) {
         auto *button=welcome.findChild<QPushButton *>(name);
-        if(button && firstX<0) firstX=button->mapTo(&welcome,QPoint()).x();
         check(button && instructions && instructions->isAncestorOf(button) &&
-              button->mapTo(&welcome,QPoint()).x()==firstX && !button->icon().isNull(),
-              "classic setup commands have aligned native icons and text");
+              !button->toolTip().isEmpty() && button->toolTip()==button->accessibleDescription() && !button->icon().isNull(),
+              "welcome commands keep accessible help and native icons");
     }
     if(argc>1) check(welcome.grab().save(QDir(QString::fromLocal8Bit(argv[1])).filePath("welcome-light.png")),"capture native classic welcome");
     int addDevice=0, addView=0, demo=0, open=0;
@@ -83,9 +89,9 @@ int main(int argc, char **argv) {
     welcome.setResourceTreeVisible(true);settle();
     check(!welcome.findChild<QPushButton*>("welcomeAddDevice")->isVisible() &&
           !welcome.findChild<QPushButton*>("welcomeAddView")->isVisible() &&
-          !welcome.findChild<QLabel*>("welcomeAddDeviceHint")->isVisible() &&
+          !welcome.findChild<QLabel*>("welcomeCounts")->isVisible() &&
           contained(welcome.findChild<QPushButton*>("welcomeDemo"),&welcome),
-          "visible resource tree replaces duplicate welcome creation buttons and hints");
+          "visible resource tree replaces duplicate welcome creation buttons and counts");
     welcome.setResourceTreeVisible(false);settle();
     check(contained(welcome.findChild<QPushButton*>("welcomeAddView"),&welcome) &&
           welcome.findChild<QLabel*>("welcomeInstructionsText")->text().contains("Ctrl+B"),
