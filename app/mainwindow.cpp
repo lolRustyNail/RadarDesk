@@ -69,6 +69,7 @@
 #include <QWindow>
 #include <QFileInfo>
 #include <QFont>
+#include <QFocusEvent>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1479,6 +1480,178 @@ void MainWindow::buildStatus() {
     timeLabel_->setObjectName("clockStatusText");
     statusBar()->addPermanentWidget(timeLabel_);
 }
+namespace {
+// A modal indexed seek can temporarily deactivate the workbench, and native
+// activation / MDI focus delivery may follow the locating slot. Restore only
+// the explicit Explorer keyboard context, for a short period and never after
+// any later user input or competing window activation.
+class BookmarkTreeFocusRestore final : public QObject {
+  public:
+    BookmarkTreeFocusRestore(QWidget *window, QTreeWidget *tree) : window_(window), tree_(tree) {
+        qApp->installEventFilter(this);
+        timeout_.setSingleShot(true);
+        connect(&timeout_, &QTimer::timeout, this, [this] { stop(); });
+    }
+    ~BookmarkTreeFocusRestore() override {
+        if (qApp)
+            qApp->removeEventFilter(this);
+    }
+    bool cancelled() const { return stopped_; }
+    void arm(std::function<bool()> sameSelection) {
+        sameSelection_ = std::move(sameSelection);
+        armed_ = true;
+        timeout_.start(250);
+        restore();
+        schedule();
+    }
+
+  protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (stopped_ || restoring_)
+            return false;
+        if (!window_ || !tree_) {
+            stop();
+            return false;
+        }
+        switch (event->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::KeyPress:
+        case QEvent::Shortcut:
+        case QEvent::Wheel:
+        case QEvent::TouchBegin:
+        case QEvent::TabletPress:
+            // The initiating click/activation is already being delivered when
+            // this scoped observer starts. Any subsequent input belongs to the
+            // user, including interaction with the modal progress dialog.
+            stop();
+            break;
+        case QEvent::ApplicationStateChange:
+            if (QGuiApplication::applicationState() != Qt::ApplicationActive)
+                stop();
+            break;
+        case QEvent::WindowActivate:
+            if (armed_) {
+                const auto *active = QApplication::activeWindow();
+                if (active && active != window_.data())
+                    stop();
+                else if (object == window_.data())
+                    schedule();
+            }
+            break;
+        case QEvent::FocusIn:
+            if (armed_) {
+                auto *widget = qobject_cast<QWidget *>(object);
+                if (!widget || widget == tree_.data() || tree_->isAncestorOf(widget))
+                    break;
+                if (widget != window_.data() && !window_->isAncestorOf(widget)) {
+                    stop();
+                    break;
+                }
+                const auto reason = static_cast<QFocusEvent *>(event)->reason();
+                if (reason != Qt::ActiveWindowFocusReason && reason != Qt::OtherFocusReason)
+                    stop();
+                else if (QApplication::activeWindow() == window_.data())
+                    schedule();
+            }
+            break;
+        default:
+            break;
+        }
+        return false; // Never consume, redirect or synthesize a user event.
+    }
+
+  private:
+    void stop() {
+        if (stopped_) return;
+        stopped_ = true;
+        timeout_.stop();
+        if (qApp) qApp->removeEventFilter(this);
+        // During navigation the caller owns this object; the modal wait may
+        // process a cancellation, but only the final armed state self-deletes.
+        if (armed_) deleteLater();
+    }
+    void schedule() {
+        if (stopped_ || queued_) return;
+        queued_ = true;
+        QTimer::singleShot(0, this, [this] { queued_ = false; restore(); });
+    }
+    void restore() {
+        if (stopped_ || !armed_) return;
+        if (!window_ || !tree_ || tree_->window() != window_.data() || !tree_->isVisible() || !tree_->isEnabled() ||
+            !sameSelection_() || QGuiApplication::applicationState() != Qt::ApplicationActive) {
+            stop();
+            return;
+        }
+        QWidget *active = QApplication::activeWindow();
+        if (active && active != window_.data()) {
+            stop();
+            return;
+        }
+        QScopedValueRollback<bool> restoring(restoring_, true);
+        // Qt can leave no active QWidget after hiding its own modal progress
+        // dialog. This workbench was active at the explicit tree click. Only
+        // restore it while our application is still active and no competing
+        // window owns activation; never raise a different or inactive app.
+        if (!active && !activationRequested_) {
+            activationRequested_ = true;
+            window_->activateWindow();
+        }
+        if (!tree_->hasFocus())
+            tree_->setFocus(Qt::OtherFocusReason);
+    }
+    QPointer<QWidget> window_;
+    QPointer<QTreeWidget> tree_;
+    QTimer timeout_;
+    std::function<bool()> sameSelection_;
+    bool stopped_ = false, armed_ = false, queued_ = false, restoring_ = false, activationRequested_ = false;
+};
+} // namespace
+void MainWindow::activateTreeBookmark(QTreeWidgetItem *item) {
+    if (!item || !item->isSelected() || tree_->currentItem() != item)
+        return;
+    const QString key = item->data(0, Qt::UserRole).toString();
+    if (!key.startsWith("mark:"))
+        return;
+    const quint64 seq = key.mid(5).toULongLong();
+    const qint64 ns = markerTimes_.value(seq, -1);
+    if (!seq || ns < 0)
+        return;
+    // Preserve normal navigation even when it was not initiated with keyboard
+    // focus in the Explorer; that route must not request focus restoration.
+    if (!deviceFirst_ || !tree_->hasFocus() || QApplication::activeWindow() != this ||
+        QGuiApplication::applicationState() != Qt::ApplicationActive) {
+        goMarker(seq);
+        return;
+    }
+    const bool replay = hub_->replayMode();
+    const std::weak_ptr<const EventHub::ReplayArchive> archive = hub_->replayArchive();
+    const QString file = markSession_;
+    const quint64 before = sceneGeneration_;
+    auto guard = std::make_unique<BookmarkTreeFocusRestore>(this, tree_);
+    const auto result = goMarker(seq);
+    if (result == MarkerLocation::Unavailable || guard->cancelled())
+        return;
+    const quint64 expectedScene = before + (result == MarkerLocation::Sought ? 1 : 0);
+    const auto same = [this, key, seq, ns, replay, archive, file, expectedScene] {
+        if (sceneGeneration_ != expectedScene || hub_->replayMode() != replay || selectedUnavailable_ ||
+            selected_ != seq || markerTimes_.value(seq, -1) != ns || markSession_ != file)
+            return false;
+        if (replay && (!archive.lock() || archive.lock() != hub_->replayArchive()))
+            return false;
+        const auto *current = tree_->currentItem();
+        if (!current || !current->isSelected() || current->data(0, Qt::UserRole).toString() != key)
+            return false;
+        return std::any_of(bookmarks_.cbegin(), bookmarks_.cend(), [&](const Bookmark &mark) {
+            return mark.seq == seq && mark.monoNs == ns && bookmarkActive(mark);
+        });
+    };
+    if (!same())
+        return;
+    auto *pending = guard.release();
+    pending->setParent(tree_);
+    pending->arm(same);
+}
 void MainWindow::buildTree() {
     updateTree();
     // Native double-click and keyboard activation as well as the existing
@@ -1490,19 +1663,10 @@ void MainWindow::buildTree() {
             return;
         }
         if (key.startsWith("mark:")) {
-            goMarker(key.mid(5).toULongLong());
-            if (deviceFirst_ && tree_->currentItem() &&
-                tree_->currentItem()->data(0, Qt::UserRole).toString() == key) {
-                tree_->setFocus(Qt::OtherFocusReason);
-                QTimer::singleShot(0,tree_,[tree=tree_,key]{
-                    // A native MDI focus change can be delivered after the
-                    // locating slot returns. Only restore an unchanged,
-                    // still-visible Explorer bookmark selection.
-                    if(tree->isVisible()&&tree->currentItem()&&tree->currentItem()->isSelected()&&
-                       tree->currentItem()->data(0,Qt::UserRole).toString()==key)
-                        tree->setFocus(Qt::OtherFocusReason);
-                });
-            }
+            if (deviceFirst_)
+                activateTreeBookmark(item);
+            else
+                goMarker(key.mid(5).toULongLong());
         }
     });
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
@@ -1524,20 +1688,8 @@ void MainWindow::buildTree() {
             else if (act.startsWith("custom:")) applyNamedWorkspace(act.mid(7));
             else if (act == "review:bookmarks")
                 showBookmarkSourceReview();
-            else if (act.startsWith("mark:")) {
-                // The device-first itemClicked guard above also covers a Ctrl-deselected bookmark.
-                goMarker(act.mid(5).toULongLong());
-                // Bringing the source window forward can take focus and a
-                // replay seek can rebuild the tree. Keep Delete tree-scoped.
-                if (tree_->currentItem() && tree_->currentItem()->data(0, Qt::UserRole).toString() == act) {
-                    tree_->setFocus(Qt::MouseFocusReason);
-                    QTimer::singleShot(0,tree_,[tree=tree_,act]{
-                        if(tree->isVisible()&&tree->currentItem()&&tree->currentItem()->isSelected()&&
-                           tree->currentItem()->data(0,Qt::UserRole).toString()==act)
-                            tree->setFocus(Qt::OtherFocusReason);
-                    });
-                }
-            }
+            else if (act.startsWith("mark:"))
+                activateTreeBookmark(item);
             else if (act=="record:linked"&&!referencedRecordPath_.isEmpty()) {
                 if(hub_->replayMode()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
                 QString error;
@@ -4229,7 +4381,7 @@ void MainWindow::exportFaultWindow() {
                 QStringLiteral("故障片段已写入。文件元数据标明实际可用时间范围与可能的截断。"), 6500);
     });
 }
-void MainWindow::goMarker(quint64 seq) {
+MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
     QString origin;
     bool originRemoved = false;
     if (deviceFirst_ && markerTimes_.contains(seq)) {
@@ -4270,7 +4422,7 @@ void MainWindow::goMarker(quint64 seq) {
     };
     if (find()) {
         locate();
-        return;
+        return MarkerLocation::Cached;
     }
     if (hub_->replayMode() && markerTimes_.contains(seq)) {
         const auto ns = markerTimes_.value(seq) - hub_->replayStartNs();
@@ -4279,7 +4431,7 @@ void MainWindow::goMarker(quint64 seq) {
             QString error;
             if (seekReplayAt(ns, &error) && find()) {
                 locate();
-                return;
+                return MarkerLocation::Sought;
             }
         }
     }
@@ -4304,6 +4456,7 @@ void MainWindow::goMarker(quint64 seq) {
     refreshState();
     statusBar()->showMessage(
         QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq), 5500);
+    return MarkerLocation::Unavailable;
 }
 void MainWindow::markerStep(int delta) {
     if (markers_.isEmpty())
