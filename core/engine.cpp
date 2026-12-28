@@ -2439,7 +2439,7 @@ bool EventHub::publishReplayCsv(QTemporaryFile &stage, const QString &path, QStr
     const QFileInfo target(path);
     if (!stage.isOpen() || !localTracePath(path) || target.exists() || target.isSymLink() ||
         target.absoluteDir() != QFileInfo(stage.fileName()).absoluteDir())
-        return fail(error, QStringLiteral("导出未发布：目标已存在、无效或不在临时文件所在目录。"));
+        return fail(error, QStringLiteral("无法保存 CSV：目标文件已存在或路径无效。没有覆盖任何文件。"));
     if (!stage.flush())
         return fail(error, stage.errorString());
 #ifdef Q_OS_UNIX
@@ -2455,7 +2455,7 @@ bool EventHub::publishReplayCsv(QTemporaryFile &stage, const QString &path, QStr
         return true;
     }
 #endif
-    return fail(error, QStringLiteral("无法安全发布新文件（未覆盖已有目标）：%1")
+    return fail(error, QStringLiteral("无法保存 CSV，已有文件未被覆盖：%1")
                            .arg(QString::fromLocal8Bit(std::strerror(errno))));
 #else
     // On Windows QTemporaryFile uses a same-volume, non-replacing MoveFile.

@@ -278,7 +278,7 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
     if (stopped()) {
         if (cancelled) *cancelled = true;
         if (error)
-            *error = csvInvalid ? QStringLiteral("已取消 CSV 导出，未创建目标文件。")
+            *error = csvInvalid ? QStringLiteral("已取消导出，没有生成新 CSV。")
                                 : QStringLiteral("已取消，未应用新的回放数据。");
         return Result{};
     }
@@ -3983,7 +3983,7 @@ void MainWindow::exportSession() {
             ok = runReplayWork<bool>(
                 this,
                 QStringLiteral(
-                    "正在导出打开时的完整已校验记录。可继续查看工作台；取消或切换会话不会发布文件。"),
+                    "正在导出已校验的完整记录。你可以继续使用工作台。\n取消或切换会话不会生成新 CSV；导出不会改动原记录。"),
                 [archive, fd](QString *why, EventHub::ReplayCancel cancel,
                               EventHub::ReplayProgress progress) {
                     return EventHub::writeReplayCsv(archive, fd, why, std::move(cancel), std::move(progress));
@@ -4008,7 +4008,7 @@ void MainWindow::exportSession() {
         return;
     if (cancelled) {
         if (owner->isVisible())
-            owner->statusBar()->showMessage(QStringLiteral("CSV 导出已取消，未发布目标文件。"), 5000);
+            owner->statusBar()->showMessage(QStringLiteral("已取消导出。没有生成新 CSV，也没有改动已有文件。"), 5000);
     } else if (!ok) {
         QMessageBox::warning(owner, QStringLiteral("CSV 导出失败"), error);
     } else {
