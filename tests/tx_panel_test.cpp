@@ -225,6 +225,10 @@ int main(int argc, char **argv) {
     check(!send->isEnabled() && !panel.findChild<QPushButton *>("txAddJob")->isEnabled(),
           "invalid raw draft disables immediate send and save");
     raw->setText("11 22");
+    check(panel.findChild<QLineEdit *>("txId")->text().isEmpty() &&
+          !panel.findChild<QPushButton *>("txAddJob")->isEnabled(),
+          "new raw draft does not inherit an old CAN ID, including in the demo workspace");
+    panel.findChild<QLineEdit *>("txId")->setText("0x226");
     check(panel.findChild<QPushButton *>("txAddJob")->isEnabled(),
           "valid raw draft may be saved without dispatch");
     auto *name = panel.findChild<QLineEdit *>("txJobName");

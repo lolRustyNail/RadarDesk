@@ -602,12 +602,8 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     editorScroll->setWidget(editor);
     splitter->setSizes({175, 187});
     connect(newDraft, &QPushButton::clicked, this, [this] {
-        if (managedBinding_) {
-            resetEditor();
-            id_->setFocus();
-        } else {
-            clearEditing();
-        }
+        resetEditor();
+        id_->setFocus();
         jobsTable_->clearSelection();
         jobsTable_->setCurrentCell(-1, -1);
         notice_->setText(QStringLiteral("正在新建报文，加入列表仅保存。"));
