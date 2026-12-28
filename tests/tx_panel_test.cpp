@@ -422,10 +422,11 @@ int main(int argc, char **argv) {
         ma->click();
         check(mt->rowCount() == 1 && mt->item(0,1)->text() == "CAN0", "disconnected configured draft saved for exact bound channel");
         QVector<CanPacket> actual;
+        bool rejectFake = false;
         QObject::connect(&normal,&EventHub::physicalCanTxRequested,&managed,[&](quint64 token,const QString &ch,const CanPacket &pkt){
             const auto cc=ch; const auto pp=pkt; actual.append(pp);
             const auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            normal.completeExternalCanTx(token,cc,pp,true,now,"fake only");
+            normal.completeExternalCanTx(token,cc,pp,!rejectFake,now,rejectFake ? "simulated adapter refusal" : "fake only");
         });
         check(normal.beginExternalCan({"CAN0"},true,&reason), "fake physical open remains possible with mock disabled");
         const auto gen=normal.externalCanGeneration();
@@ -564,6 +565,22 @@ int main(int argc, char **argv) {
         managed.applyConfig(nextProject);
         check(mt->rowCount()==1 && managed.findChild<QLabel *>("txNotice")->text().contains(QStringLiteral("忽略 4 条")) &&
               !normal.txArmed() && actual.size()==2, "ignore mistyped plan metadata, preserve legitimate legacy rows");
+        rejectFake=true;
+        normal.setExternalCanTxAuthorized(true);
+        rowButton(0)->click(); waitMs(140);
+        auto *feedback=managed.findChild<QLabel *>("txNotice");
+        check(actual.size()==3 && !normal.txArmed() && normal.health().txDepth==0 &&
+              mt->item(0,6)->text()==QStringLiteral("未确认") && mt->item(0,5)->text()=="1 / 0" &&
+              feedback->text().contains("simulated adapter refusal") && !rowButton(0)->isEnabled(),
+              "fake SDK rejection marks just the saved row unconfirmed, never accepted or retried");
+        normal.setExternalCanTxAuthorized(true);
+        mid->setText("0x654"); mhex->setText("12"); ms->click(); waitMs(140);
+        bool acceptedRefusal=false;
+        for (const auto &ev : normal.snapshot()) acceptedRefusal |= ev.tx && ev.can.id==0x654;
+        check(actual.size()==4 && !acceptedRefusal && !normal.txArmed() && !ms->isEnabled() &&
+              feedback->text().contains("0x654") && feedback->text().contains(QStringLiteral("未确认")) &&
+              feedback->text().contains("simulated adapter refusal") && !feedback->text().contains(QStringLiteral("等待 SDK")),
+              "editor exposes fake SDK rejection and does not leave a pending/success label");
         normal.endExternalCan();
     }
     {

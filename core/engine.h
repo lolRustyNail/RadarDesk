@@ -222,6 +222,10 @@ class EventHub : public QObject {
     void replayPositionChanged(qint64 positionNs, qint64 durationNs);
     void physicalCanTxRequested(quint64 requestId, const QString &channel, const rd::CanPacket &packet);
     void physicalTxStopRequested();
+    // Observation only: a matched in-flight request was not confirmed. The hub
+    // has already stopped the queue and revoked permission before notifying.
+    void physicalCanTxUnconfirmed(quint64 owner, quint64 generation, const QString &channel,
+                                  const rd::CanPacket &packet, const QString &reason);
 
   private:
     struct Producer;

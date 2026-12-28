@@ -726,6 +726,27 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
         }
     });
     connect(hub_, &EventHub::stateChanged, this, &TxPanel::refreshGate);
+    connect(hub_, &EventHub::physicalCanTxUnconfirmed, this,
+            [this](quint64 owner, quint64 generation, const QString &channel,
+                   const CanPacket &packet, const QString &reason) {
+        if (!generation || generation != hub_->externalCanGeneration() || hub_->replayMode() ||
+            (managedBinding_ && (bindingGeneration_ != generation || bindingChannel_ != channel)))
+            return;
+        auto *j = owner ? findJob(owner) : nullptr;
+        const bool saved = j && j->channel == channel && j->packet.id == packet.id &&
+            j->packet.extended == packet.extended && j->packet.fd == packet.fd &&
+            j->packet.brs == packet.brs && j->packet.data == packet.data;
+        // Other panels may share the hub. Don't attach their result to a row.
+        if (!saved && !lastSingleKey_)
+            return;
+        if (saved) {
+            j->status = QStringLiteral("未确认");
+            refreshJobs();
+        }
+        lastSingleKey_ = 0; // pending editor requests were also stopped, not retried
+        notice_->setText(QStringLiteral("%1 / %2 发送未确认；队列已停止。%3")
+                             .arg(channel, formatId(packet.id), reason.left(240)));
+    });
     connect(hub_, &EventHub::eventBatch, this, [this](const QVector<RawEvent> &events) {
         if (hub_->replayMode())
             return;
@@ -1974,7 +1995,7 @@ void TxPanel::refreshJobs() {
                                    "ACK；显示丢失时可能小于接受数"));
             if (c == 6) {
                 jobsTable_->item(i, c)->setForeground(QBrush(
-                    theme::color(!dbcReady(j) || j.status == QStringLiteral("失败") ? theme::Tone::Danger
+                    theme::color(!dbcReady(j) || j.status == QStringLiteral("失败") || j.status == QStringLiteral("未确认") ? theme::Tone::Danger
                                  : active(j)                                        ? theme::Tone::Success
                                                                                     : theme::Tone::Muted)));
             }
