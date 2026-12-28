@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     f.binding.sourceAvailable = true; f.binding.channelAuthorized = false;
     expect(f, Mode::ActiveAuthorized, "TX 已授权", "当前来源可用", "仍不允许发送");
     f.binding.channelAuthorized = true;
-    expect(f, Mode::ActiveAuthorized, "TX 已授权", "当前来源可用", "仍须校验草稿并逐次确认");
+    expect(f, Mode::ActiveAuthorized, "TX 已授权", "当前来源可用", "每次校验草稿；点击发送一次");
     f.binding.channel.clear();
     expect(f, Mode::ActiveAuthorized, "TX 已授权", "未绑定", "仍不允许发送");
     f = {}; f.mockAllowed = true; f.binding = {false,"CAN1",false,false};

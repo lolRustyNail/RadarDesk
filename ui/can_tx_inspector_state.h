@@ -60,7 +60,7 @@ inline TxInspectorDescription describeTxInspector(const TxInspectorFacts &f) {
                    QStringLiteral("当前没有 CAN TX 许可；草稿不代表发送。")};
         } else {
             out = {Mode::ActiveAuthorized, QStringLiteral("ZLG 主动台架 · CAN TX 已授权"),
-                   QStringLiteral("真实主动台架有 CAN TX 许可；仅支持明确确认的单次操作"), {},
+                   QStringLiteral("真实主动台架有 CAN TX 许可；仅支持操作者手动单发"), {},
                    QStringLiteral("当前通道门禁仍不允许发送。")};
         }
     } else if (f.mockAllowed && f.mockRunning) {
@@ -93,7 +93,7 @@ inline TxInspectorDescription describeTxInspector(const TxInspectorFacts &f) {
     }
     const bool ownGate = validChannel && f.binding.sourceAvailable && f.binding.channelAuthorized;
     if (ownGate && out.mode == Mode::ActiveAuthorized) {
-        out.operation = QStringLiteral("当前通道授权门允许；仍须校验草稿并逐次确认。SDK 接受不等于线上成功。");
+        out.operation = QStringLiteral("当前通道授权门允许；每次校验草稿；点击发送一次。SDK 接受不等于线上成功。");
     } else if (ownGate && !f.binding.managed && out.mode == Mode::MockAuthorized) {
         out.operation = QStringLiteral("当前所选通道允许按现有仿真流程操作；仅产生虚拟事件。");
     }

@@ -2626,7 +2626,7 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
         cmd->setSpacing(3);
         input_ = new QLineEdit(this);
         input_->setObjectName("consoleCommand");
-        input_->setPlaceholderText(QStringLiteral("输入文本命令"));
+        input_->setPlaceholderText(QStringLiteral("输入命令，回车发送（CRLF）"));
         input_->setMinimumWidth(65);
         send_ = new QPushButton(QStringLiteral("仿真发送"), this);
         send_->setObjectName("consoleSend");
@@ -3748,15 +3748,16 @@ void TerminalPanel::updateState() {
                            (!hub_->externalCanActive() ||
                             (physical && hub_->externalCanChannels().contains(channel_->currentText())));
         send_->setEnabled(allow);
-        send_->setText(physical || workspaceManaged_ ? QStringLiteral("真实发送…") : QStringLiteral("仿真发送"));
+        send_->setText(physical || workspaceManaged_ ? QStringLiteral("发送") : QStringLiteral("仿真发送"));
         const auto fullState = hub_->replayMode()          ? QStringLiteral("回放 · TX 禁止")
-                        : physical                  ? (allow ? QStringLiteral("真实台架 · 每条命令需确认")
-                                                             : QStringLiteral("真实台架 · TX 锁定 / 设备页授权"))
+                        : physical                  ? (allow ? QStringLiteral("主动台架 · 回车直接发送")
+                                                             : QStringLiteral("主动台架 · 请检查通道与参数"))
                         : hub_->externalCanActive() ? QStringLiteral("ZLG RX-only · TX 禁止")
-                        : allow                     ? QStringLiteral("仿真已授权 · 每次发送需确认")
+                        : workspaceManaged_          ? QStringLiteral("CAN 离线 · 仅接收")
+                        : allow                     ? QStringLiteral("仿真已授权 · 回车发送")
                                                     : QStringLiteral("TX 锁定 · 仅接收");
-        setElidingStatus(state_, fullState, allow ? QStringLiteral("TX 已授权 · 每次确认")
-                                                : QStringLiteral("TX 锁定 · 只收"));
+        setElidingStatus(state_, fullState, allow ? QStringLiteral("可发送")
+                                                : QStringLiteral("仅接收"));
         state_->setToolTip(state_->text());
         statusTone(state_, false);
         const auto role = allow ? QStringLiteral("pill") : QStringLiteral("muted");
@@ -3780,7 +3781,7 @@ void TerminalPanel::updateState() {
         state_->setToolTip(state_->text());
     }
     if (send_) {
-        send_->setToolTip(state_->text() + QStringLiteral("；仅当前命令，实际发送前确认。"));
+        send_->setToolTip(state_->text() + QStringLiteral("。点击或按回车直接发送，补齐 CRLF，每帧最多 8 字节。"));
         send_->setAccessibleDescription(send_->toolTip());
     }
     updateBindingPresentation();
@@ -3946,73 +3947,12 @@ void TerminalPanel::sendCommand() {
         return;
     }
     const QString channel = workspaceManaged_ ? workspaceChannel_ : channel_->currentText();
-    const auto bindingRevision = workspaceBindingRevision_;
-    const auto bindingGeneration = workspaceGeneration_;
-    const int codecIndex = codec_->currentIndex();
-    const bool physical = hub_->externalCanTxMode();
     const bool fd = fd_->isChecked(), ext = extended_->isChecked(), brs = brs_->isChecked();
     const QByteArray encoded = codec_->currentIndex() == 0 ? cmd.toUtf8() : cmd.toLatin1();
-    if (physical) {
-        if (!hub_->externalCanChannels().contains(channel))
-            return;
-        if (encoded.size() > 8190) {
-            QMessageBox::warning(this, QStringLiteral("命令过长"),
-                                 QStringLiteral("命令超过中央队列容量，未提交。"));
-            return;
-        }
-        const auto fragments = fragmentConsole(encoded);
-        QStringList exactFrames;
-        qsizetype totalBytes = 0;
-        for (qsizetype i = 0; i < fragments.size(); ++i) {
-            const auto &bytes = fragments.at(i);
-            totalBytes += bytes.size();
-            exactFrames.append(
-                QStringLiteral("#%1  %2 B  %3").arg(i + 1).arg(bytes.size()).arg(hexBytes(bytes)));
-        }
-        const QString fullHex = exactFrames.join(QLatin1Char('\n'));
-        const QString headline =
-            QStringLiteral("独立调试台 · %1 / %2 · %3 · %4%5\n%6 / CRLF · %7 字节 / %8 帧（每帧 "
-                           "≤8B，无填充）\n确认向真实设备提交本条 Console 命令？SDK 接受不等于总线 "
-                           "ACK；部分分片可能已经交付且不可撤回。")
-                .arg(channel, frameId(id), ext ? QStringLiteral("扩展帧") : QStringLiteral("标准帧"),
-                     fd ? QStringLiteral("CAN FD") : QStringLiteral("Classic CAN"),
-                     brs ? QStringLiteral(" / BRS") : QString())
-                .arg(codec_->currentIndex() == 0 ? QStringLiteral("UTF-8") : QStringLiteral("Latin-1"))
-                .arg(totalBytes)
-                .arg(fragments.size());
-        QMessageBox box(QMessageBox::Warning, QStringLiteral("确认真实 Console 发送"),
-                        headline + (fragments.size() <= 12
-                                        ? QStringLiteral("\n实际分片：\n") + fullHex
-                                        : QStringLiteral("\n请展开详细信息查看完整分片 HEX。")),
-                        QMessageBox::Yes | QMessageBox::No, this);
-        box.setTextFormat(Qt::PlainText);
-        if (fragments.size() > 12)
-            box.setDetailedText(fullHex);
-        box.setDefaultButton(QMessageBox::No);
-        box.setEscapeButton(QMessageBox::No);
-        bool changed = false;
-        connect(hub_, &EventHub::stateChanged, &box, [&changed] { changed = true; });
-        if (box.exec() != QMessageBox::Yes || changed || !hub_->externalCanTxMode() || !hub_->txArmed() ||
-            !hub_->externalCanChannels().contains(channel))
-            return;
-    } else {
-        if (QMessageBox::question(
-                this, QStringLiteral("仿真发送确认"),
-                QStringLiteral("向 %1 / %2 生成模拟 Console 文本事件？\n仅模拟，不访问真实硬件。")
-                    .arg(channel, frameId(id)),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-            return;
-        if (!hub_->txArmed() || hub_->replayMode() || hub_->externalCanActive())
-            return;
-    }
-    if (workspaceManaged_) {
-        quint32 currentId = 0;
-        if (!managedCanSend() || workspaceBindingRevision_ != bindingRevision ||
-            workspaceGeneration_ != bindingGeneration || workspaceChannel_ != channel ||
-            !parseId(tx_->text(), &currentId) || currentId != id || input_->text() != cmd ||
-            codec_->currentIndex() != codecIndex || fd_->isChecked() != fd ||
-            extended_->isChecked() != ext || brs_->isChecked() != brs)
-            return;
+    if (hub_->externalCanTxMode() && (!hub_->externalCanChannels().contains(channel) || encoded.size()>8190)) {
+        QMessageBox::warning(this, QStringLiteral("未发送"),
+                             QStringLiteral("请检查在线通道和命令长度，命令最多 8190 字节。"));
+        return;
     }
     QString error;
     if (!hub_->enqueueConsole(channel, id, encoded, fd, ext, brs, &error)) {

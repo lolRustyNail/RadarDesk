@@ -5,6 +5,8 @@
 #include "ui/free_workspace_canvas.h"
 #include "ui/tx_panel.h"
 #include <QAction>
+#include <QToolBar>
+#include <QToolButton>
 #include <QApplication>
 #include <QDebug>
 #include <QDir>
@@ -52,7 +54,16 @@ int runTxInspectorRegression(MainWindow &w, const QString &screens) {
         !w.hub()->replayMode()&&!panel->isBusy();};
     if(!check(w.deviceWorkspaceMode()&&panel&&inspect&&showInspector&&showTx&&single&&idle()&&!w.hub()->mockAllowed(),
               "native empty device-first workspace, no live adapter or Mock"))return 1;
-    showTx->trigger();showInspector->trigger();showTx->trigger();settle();
+    auto *bar=w.findChild<QToolBar*>("mainToolbar");
+    auto *txButton=bar?qobject_cast<QToolButton*>(bar->widgetForAction(showTx)):nullptr;
+    if(!check(txButton && txButton->isVisible() && txButton->isEnabled(), "normal toolbar exposes the CAN TX editor"))return 1;
+    txButton->click();settle();
+    // A newly opened, unbound control displays its source chooser, not an active editor.
+    auto *openedCanvas=w.workspaceFreeCanvas();
+    check(openedCanvas && openedCanvas->controlVisible("tx") && openedCanvas->activeControl()=="tx" &&
+          !single->isEnabled() && idle() && w.hub()->health().txDepth==0,
+          "clicking the actual toolbar opens its unbound control and never grants or sends");
+    showInspector->trigger();showTx->trigger();settle();
     if(auto *canvas=w.workspaceFreeCanvas()){
         if(auto *tx=canvas->window("tx"))tx->setGeometry(8,8,640,510);
         if(auto *property=canvas->window("propertyDock"))property->setGeometry(654,8,360,510);

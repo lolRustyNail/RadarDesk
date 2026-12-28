@@ -8,7 +8,6 @@
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -141,20 +140,10 @@ int main(int argc, char **argv) {
     console.setWorkspaceBinding("CAN0", true, epoch);
     check(send->isEnabled(), "restore exact session generation");
     input->setText("do-not-submit");
-    QTimer::singleShot(0, [&] {
-        // The confirmation event loop permits a device/view change; the old
-        // request must be rejected even when Yes is pressed in that old modal.
-        console.setWorkspaceBinding({}, false);
-        for (auto *w : QApplication::topLevelWidgets())
-            if (auto *box = qobject_cast<QMessageBox *>(w))
-                if (auto *yes = box->button(QMessageBox::Yes)) {
-                    yes->click();
-                    return;
-                }
-    });
+    console.setWorkspaceBinding({}, false);
     send->click();
     check(hub.health().txDepth == 0 && !send->isEnabled() && input->text().isEmpty(),
-          "modal Yes after explicit rebind cannot enqueue stale command");
+          "a stale console command cannot be submitted after unbinding");
     hub.stopAllTx();
     hub.endExternalCan();
     trace.setWorkspaceBinding("CAN0", false);

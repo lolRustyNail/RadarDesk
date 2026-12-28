@@ -222,6 +222,8 @@ int main(int argc, char **argv) {
             QStringLiteral("zlgcan.dll"),
             QStringLiteral("kerneldlls/USBCANFD.dll"),
             QStringLiteral("kerneldlls/dll_cfg.ini"),
+            QStringLiteral("kerneldlls/devices_property/can.xml"),
+            QStringLiteral("kerneldlls/devices_property/default/can.xml"),
             QStringLiteral("kerneldlls/devices_property/usbcanfd-200u.xml"),
             QStringLiteral("kerneldlls/devices_property/default/usbcanfd-200u.xml"),
             QStringLiteral("kerneldlls/devices_property/device_locale_strings.xml"),
@@ -241,6 +243,47 @@ int main(int argc, char **argv) {
             return file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
                    file.write(data) == data.size() && file.flush();
         };
+        for (const auto &name : {QStringLiteral("kerneldlls/devices_property/can.xml"),
+                                 QStringLiteral("kerneldlls/devices_property/default/can.xml")}) {
+            const auto path = dest.filePath(name);
+            check(QFile::remove(path) && !inspectZlgDeployment(deployed, &detail, &error) &&
+                      error.contains("can.xml"), "missing device property index blocks connection");
+            check(writeState(path, "<info/>") && !inspectZlgDeployment(deployed, &detail, &error) &&
+                      error.contains("fingerprint"), "untrusted device property index rejected");
+            if (!QFile::remove(path) || !QFile::copy(source.filePath(name), path)) return 1;
+        }
+        const QString model = dest.filePath("kerneldlls/devices_property/usbcanfd-200u.xml");
+        const QString original = dest.filePath("kerneldlls/devices_property/default/usbcanfd-200u.xml");
+        QFile xml(original);
+        if (!xml.open(QIODevice::ReadOnly)) return 1;
+        const QByteArray bytes = xml.readAll();
+        xml.close();
+        const auto rewritten = QByteArray(bytes).replace("\r\n", "\n");
+        check(bytes != rewritten && writeState(model, rewritten) &&
+                  inspectZlgDeployment(deployed, &detail, &error), "exact SDK LF rewrite allows reconnect");
+        auto timing = rewritten;
+        timing.replace("<value>500000</value>", "<value>250000</value>");
+        timing.replace("<value>2000000</value>", "<value>1000000</value>");
+        check(timing != rewritten && writeState(model, timing) &&
+                  inspectZlgDeployment(deployed, &detail, &error) && !inspectZlgSdk(deployed, &detail, &error),
+              "SDK timing changes accepted only for the working copy of an installed device");
+        for (const auto &badRate : {QByteArray("0"), QByteArray("123456"), QByteArray("+250000"),
+                                    QByteArray("0250000"), QByteArray("250000</value><value>500000")}) {
+            auto changed = timing;
+            changed.replace("<value>250000</value>", "<value>" + badRate + "</value>");
+            check(writeState(model, changed) && !inspectZlgDeployment(deployed, &detail, &error),
+                  "invalid rate or injected markup rejected");
+        }
+        auto other = timing;
+        other.replace("flag=\"0x0046\"", "flag=\"0x0047\"");
+        check(writeState(model, other) && !inspectZlgDeployment(deployed, &detail, &error),
+              "model attributes cannot be changed alongside allowed timing values");
+        if (!writeState(model, rewritten)) return 1;
+        check(writeState(original, rewritten) && !inspectZlgDeployment(deployed, &detail, &error),
+              "default model XML remains byte-pinned");
+        check(writeState(original, bytes) && writeState(model, rewritten + " ") &&
+                  !inspectZlgDeployment(deployed, &detail, &error), "other model XML changes rejected");
+        if (!writeState(model, bytes)) return 1;
         const QByteArray ini("[CAN0]\r\nFltCNT=0\r\n[CAN1]\r\nFltCNT=0\r\n");
         check(writeState(statePath, {}) && inspectZlgDeployment(deployed,&detail,&error),
               "empty optional candtu.ini allows a second connection attempt");

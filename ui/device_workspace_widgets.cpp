@@ -19,6 +19,8 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
+#include <QSpinBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -255,6 +257,16 @@ class CompactStatus final : public QLabel {
 };
 } // namespace
 
+QSpinBox *createCanDeviceIndex(QWidget *parent, const QString &objectName, int value) {
+    auto *index = new QSpinBox(parent);
+    index->setObjectName(objectName);
+    // Device identifiers use ASCII decimal digits even when Windows supplies 〇, 一, 二, ...
+    index->setLocale(QLocale::c());
+    index->setRange(0, 31);
+    index->setValue(value);
+    theme::setRole(index, "deviceIndex");
+    return index;
+}
 QString workbenchTxSummary(bool canArmed, bool uartArmed, bool physicalCan) {
     if (!canArmed) return uartArmed ? QStringLiteral("UART 已授权") : QStringLiteral("锁定");
     const auto can = physicalCan ? QStringLiteral("CAN 已授权") : QStringLiteral("仿真已许可");

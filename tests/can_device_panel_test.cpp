@@ -8,9 +8,13 @@
 #include <QDebug>
 #include <QDir>
 #include <QFont>
+#include <QElapsedTimer>
+#include <QThread>
+#include <atomic>
 #include <QPixmap>
 #include <QFile>
 #include <QLabel>
+#include <QLocale>
 #include <QMessageBox>
 #include <QTimer>
 #include <QJsonArray>
@@ -19,13 +23,33 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 namespace {
+// Exercise the real button and file preflight without ever loading the vendor driver.
+struct ConnectionProbe final : rd::drivers::ICanRxBackend {
+    ConnectionProbe(std::atomic<int> &opens, std::atomic<int> &sends) : opens_(opens), sends_(sends) {}
+    bool open(const rd::drivers::CanRxConfig &cfg, rd::drivers::CanRxOpenInfo *, QString *) override {
+        ++opens_;
+        active_ = cfg.mode == rd::drivers::CanBusMode::ActiveBench;
+        return cfg.deviceIndex == 0 && cfg.channels.size() == 2;
+    }
+    rd::drivers::CanRxReadBatch readBatch(int) override { return {}; }
+    bool setTransmitAuthorized(bool on, QString *) override { return !on || active_; }
+    rd::drivers::CanTxResult transmit(int, const rd::CanPacket &) override {
+        ++sends_;
+        return {};
+    }
+    bool close(QString *) override { return true; }
+    std::atomic<int> &opens_, &sends_;
+    bool active_ = false;
+};
 int failures=0;
 void check(bool ok,const char *name){if(ok)qInfo()<<"PASS"<<name;else{qCritical()<<"FAIL"<<name;++failures;}}
 }
 int main(int argc,char **argv){
     QApplication app(argc,argv);rd::theme::apply(app);
     rd::EventHub hub;
-    rd::drivers::CanDevicePanel panel(&hub);panel.resize(375,700);panel.show();app.processEvents();
+    std::atomic<int> opens{0}, sends{0};
+    rd::drivers::CanDevicePanel panel(&hub,nullptr,[&]{return std::make_unique<ConnectionProbe>(opens,sends);});
+    panel.resize(375,700);panel.show();app.processEvents();
     auto *start=panel.findChild<QPushButton*>("canStart");
     auto *stop=panel.findChild<QPushButton*>("canStop");
     auto *guard=panel.findChild<QLabel*>("canStartGuard");
@@ -43,7 +67,7 @@ int main(int argc,char **argv){
     auto *armStatus=panel.findChild<QLabel*>("canPhysicalArmStatus");
     auto *modeWarning=panel.findChild<QLabel*>("canModeWarning");
     auto *counters=panel.findChild<QLabel*>("canCounters");
-    check(start&&stop&&guard&&status&&diagnostic&&help&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&arm&&disarm&&armStatus&&modeWarning&&counters,"native CAN device controls");
+    check(start&&stop&&guard&&status&&diagnostic&&help&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&modeWarning&&counters,"native CAN device controls");
     if(failures)return 1;
     check(!panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive(),"starts disconnected, no physical access");
     check(!panel.findChild<QWidget*>("canSdkPath")&&!panel.findChild<QWidget*>("canSdkProbe")&&
@@ -56,20 +80,25 @@ int main(int argc,char **argv){
           diagnostic->textInteractionFlags().testFlag(Qt::TextSelectableByMouse),
           "compact official driver/VC120 help and copyable diagnostics remain available");
     check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed()&&!panel.isActiveBench(),"default Listen-only and physical TX locked");
-    check(!arm->isEnabled()&&!disarm->isEnabled()&&armStatus->text().contains(QStringLiteral("锁定")),"disconnected arm controls fail closed");
+    check(arm && disarm && armStatus && !arm->isEnabled() && !disarm->isEnabled() && armStatus->text().contains(QStringLiteral("锁定")), "separate session grant starts locked");
     check(counters->text().contains(QStringLiteral("SDK 接受不等于"))&&counters->text().contains(QStringLiteral("ACK")),"SDK accepted is never labeled wire/ACK delivery");
     mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
     app.processEvents();
     check(modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxArmed(),"choosing active mode warns electrical participation but does not connect or arm");
     check(modeWarning->hasHeightForWidth()&&modeWarning->height()>=modeWarning->heightForWidth(modeWarning->width()),"active warning wraps without clipping");
-    check(!panel.requestPhysicalArm()&&!panel.physicalTxArmed()&&!hub.txArmed(),"explicit physical arm refuses disconnected mode");
+    check(!panel.requestPhysicalArm() && !panel.physicalTxArmed() && !hub.txArmed(),"active selection alone cannot send or arm");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);check(panel.grab().save(dir+"/can_active_selection_light.png"),"actual unconnected active-mode panel image");}
     panel.resetSafetyState();
     check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed(),"restore safety resets active selection and arm");
-    panel.disarmPhysicalTx();check(!panel.physicalTxArmed()&&!hub.txArmed(),"disarm is safe while disconnected");
     check(c0->isChecked()&&!c1->isChecked()&&a0->isEnabled()&&!a1->isEnabled(),"independent physical channel defaults");
     check(t0->currentData().toInt()==int(rd::drivers::RxTermination::Preserve)&&t1->currentData().toInt()==int(rd::drivers::RxTermination::Preserve),"both termination defaults preserve");
-    check(index->minimum()==0&&index->maximum()==31,"explicit device index bound");
+    const auto originalLocale=panel.locale();
+    panel.setLocale(QLocale(QStringLiteral("ar_EG")));
+    check(index->locale()==QLocale::c()&&index->text()=="0","device identifiers ignore localized parent digits");
+    panel.setLocale(originalLocale);
+    check(index->minimum()==0&&index->maximum()==31&&index->value()==0&&index->text()=="0"&&
+          index->property("rdRole").toString()=="deviceIndex","numeric zero in the device index field");
+    check(start->text()==QStringLiteral("连接监听"),"listen-only button indicates direct connection");
     check(a0->findData(50000)>=0&&a0->findData(800000)>=0&&a0->findData(10000000)<0&&d0->findData(5000000)>=0&&d0->findData(8000000)<0,"documented exact bitrate options");
     c1->setChecked(true);c0->setChecked(false);check(!a0->isEnabled()&&a1->isEnabled()&&d1->isEnabled(),"channels independently enabled");
     c0->setChecked(true);a1->setCurrentIndex(a1->findData(250000));check(a0->currentData().toUInt()==500000&&a1->currentData().toUInt()==250000,"independent bitrate configuration");
@@ -101,24 +130,71 @@ int main(int argc,char **argv){
           QDir::current().canonicalPath()==QDir(QCoreApplication::applicationDirPath()).canonicalPath(),
           "startup chooses only the canonical executable directory");
     if(rd::drivers::zlgBackendBuilt()){
-        // Examine the exact deployed files and prerequisite status, then exercise
-        // Connect without ever allowing the consent dialog to open hardware.
         QString packageDetail, reason;
         const bool ready=rd::drivers::inspectZlgDeployment(bundled,&packageDetail,&reason)&&rd::drivers::inspectZlgSystemRuntime(&reason);
-        bool consent=false, safeDefault=false;
-        QTimer decline;decline.setSingleShot(true);
-        QObject::connect(&decline,&QTimer::timeout,&panel,[&]{
+        int prompts=0;
+        QTimer dismiss;
+        QObject::connect(&dismiss,&QTimer::timeout,&panel,[&]{
             if(auto *dialog=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){
-                consent=true;
-                safeDefault=dialog->defaultButton()==dialog->button(QMessageBox::No) &&
-                            dialog->text().contains(QStringLiteral("Listen-only"));
+                ++prompts;
                 dialog->reject();
             }
         });
-        decline.start(100);start->click();decline.stop();
-        check((ready ? consent&&safeDefault : !consent&&!reason.isEmpty()&&diagnostic->text().contains(reason)) &&
-              !panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxArmed()&&start->isEnabled(),
-              "Connect retries fresh exact prerequisites, shows actual failure or explicit default-No consent, never opens device in test");
+        auto waitFor=[&](auto done){
+            QElapsedTimer timer;timer.start();
+            while(!done()&&timer.elapsed()<2000){app.processEvents();QThread::msleep(5);}
+            return done();
+        };
+        dismiss.start(20);
+        start->click();
+        if(ready){
+            check(waitFor([&]{return panel.isReceiving();}) && prompts==0 && opens==1 && sends==0 &&
+                  panel.activeDeviceIndex()==0 && !panel.isActiveBench() && !hub.txArmed() &&
+                  !start->isEnabled() && stop->isEnabled() &&
+                  panel.findChild<QLabel*>("canModeBadge")->text()==QStringLiteral("监听中"),
+                  "one listen click opens both channels once, with no confirmation and no TX");
+            stop->click();
+            check(waitFor([&]{return !panel.isBusy();}) && !hub.externalCanActive() && start->isEnabled(),
+                  "listen stop releases both channels");
+        }else{
+            check(prompts==0&&!reason.isEmpty()&&diagnostic->text().contains(reason)&&opens==0&&!panel.isBusy(),
+                  "listen-only still reports failed prerequisites without opening or asking");
+        }
+        mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
+        check(start->text()==QStringLiteral("连接主动台架") && !panel.isBusy() && !hub.externalCanActive(),
+              "selecting active mode alone does not open a device");
+        start->click();
+        if(ready){
+            check(waitFor([&]{return panel.isReceiving();}) && prompts==0 && opens==2 && sends==0 &&
+                  panel.activeDeviceIndex()==0 && panel.isActiveBench() && !panel.physicalTxArmed() && !hub.txArmed() &&
+                  !start->isEnabled() && stop->isEnabled() && hub.health().txDepth==0,
+                  "active connection does not authorize or send");
+            check(arm->isEnabled() && !panel.requestPhysicalArm() && prompts==1 &&
+                  !panel.physicalTxArmed() && !hub.txArmed() && sends==0,
+                  "declining the separate active-session grant keeps TX locked");
+            dismiss.stop();
+            QTimer::singleShot(0, [&]{
+                if (auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    if(box->defaultButton()==box->button(QMessageBox::No))
+                        box->button(QMessageBox::Yes)->click();
+                    else box->reject();
+                }
+            });
+            check(panel.requestPhysicalArm() && waitFor([&]{return panel.physicalTxArmed();}) && sends==0,
+                  "deliberate default-No grant is session-only and never enqueues a packet");
+            panel.disarmPhysicalTx();
+            check(!panel.physicalTxArmed() && !hub.txArmed() && sends==0, "Stop TX revokes without reconnecting");
+            stop->click();
+            check(waitFor([&]{return !panel.isBusy();}) && !hub.externalCanActive() &&
+                  !hub.txArmed() && sends==0 && start->isEnabled() &&
+                  mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly),
+                  "active stop closes the device and restores listen-only");
+        }else{
+            check(prompts==0 && opens==0 && !panel.isBusy() && diagnostic->text().contains(reason),
+                  "active mode still reports failed prerequisites without opening or asking");
+        }
+        dismiss.stop();
+        panel.resetSafetyState();
     }
     check(QDir::setCurrent(original),"restore test working directory");
     hub.startMock();app.processEvents();check(!start->isEnabled()&&!panel.isBusy(),"mock does not open physical CAN");hub.stopMock();
@@ -132,14 +208,14 @@ int main(int argc,char **argv){
     panel.requestStop();check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly),"stop restores passive mode even when no device connected");
     QFont large=app.font();large.setPointSizeF(12);app.setFont(large);panel.resize(365,610);app.processEvents();
     auto fits=[&panel](QWidget *w){const QPoint p=w->mapTo(&panel,QPoint(0,0));return w->isVisible()&&p.x()>=0&&p.y()>=0&&p.x()+w->width()<=panel.width()&&p.y()+w->height()<=panel.height();};
-    check(panel.height()<=610&&panel.width()<=430&&fits(start)&&fits(stop)&&fits(arm)&&fits(disarm),"large-font compact 610-height pane keeps connection and arm/stop controls visible");
+    check(panel.height()<=610&&panel.width()<=430&&fits(start)&&fits(stop),"large-font compact 610-height pane keeps connection and stop controls visible");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);check(panel.grab().save(dir+"/can_passive_compact_dark.png"),"actual compact dark panel image");}
     // Managed profile churn is intentionally offline. The index is an
     // endpoint, not a stable profile identity: remove/readd or replace must
     // reset drafts even when the same numeric index is reused.
     panel.setWorkspaceDevice(-1);
     const auto defaults=panel.workspaceConfig();
-    check(panel.workspaceDeviceIndex()==-1&&!index->isEnabled()&&!start->isEnabled()&&!arm->isEnabled(),
+    check(panel.workspaceDeviceIndex()==-1&&!index->isEnabled()&&!start->isEnabled(),
           "managed empty CAN workspace cannot connect or arm");
     auto channels=defaults.value("channels").toArray();
     auto channel0=channels[0].toObject(),channel1=channels[1].toObject();
@@ -150,11 +226,18 @@ int main(int argc,char **argv){
                                 {"sdkPath","not-a-restorable-path"},{"termination",2}};
     QString configError;
     bool churn=true;
+    for(int i=0;i<=31;++i){
+        panel.setWorkspaceDevice(i);
+        churn &= index->value()==i && index->text()==QString::number(i);
+    }
+    check(churn,"all 32 managed indices render as ASCII decimal digits");
+    panel.setWorkspaceDevice(-1);
+    churn=true;
     for(int n=0;n<100;++n){
         const int selected=n%32;
         panel.setWorkspaceDevice(selected);
         churn &= panel.workspaceConfig()==defaults && panel.workspaceDeviceIndex()==selected &&
-                 index->value()==selected&&!index->isEnabled()&&!panel.isBusy()&&!hub.externalCanActive();
+                 index->value()==selected&&index->text()==QString::number(selected)&&!index->isEnabled()&&!panel.isBusy()&&!hub.externalCanActive();
         churn &= panel.applyWorkspaceConfig(requested,&configError)&&
                  panel.workspaceConfig().value("channels").toArray()==configured&&
                  !panel.workspaceConfig().contains("mode")&&!panel.workspaceConfig().contains("armed")&&
@@ -170,7 +253,7 @@ int main(int argc,char **argv){
         mode->setCurrentIndex(mode->findData(1));t0->setCurrentIndex(t0->findData(2));
         panel.setWorkspaceDevice(-1);
         churn &= panel.workspaceConfig()==defaults&&mode->currentData().toInt()==0&&
-                 t0->currentData().toInt()==0&&!start->isEnabled()&&!arm->isEnabled();
+                 t0->currentData().toInt()==0&&!start->isEnabled();
         // New profile with the same numerical endpoint never inherits it.
         panel.setWorkspaceDevice(selected);
         churn &= panel.workspaceConfig()==defaults&&!panel.isBusy()&&!hub.externalCanActive();

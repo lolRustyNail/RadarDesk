@@ -9,9 +9,11 @@
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QSpinBox;
 class QStackedWidget;
 class QScrollArea;
 namespace rd {
+QSpinBox *createCanDeviceIndex(QWidget *parent, const QString &objectName, int value = 0);
 // Independently scoped authorizations; never describe an armed UART as globally locked.
 QString workbenchTxSummary(bool canArmed, bool uartArmed, bool physicalCan);
 class WorkspaceWelcome final : public QWidget {

@@ -129,7 +129,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Qt corresponding source/notice preparation fai
 # The Qt helper owns the fresh licenses tree; append reviewed vendor files only after it succeeds.
 $vendor = Join-Path $repo 'third_party/zlg/200u-x64'
 foreach ($name in $PortableZlgHashes.Keys) {
+    # A previous device session may have persisted channel values in the working XML.
+    # Distribute only the original bytes, subject to the same pinned hashes below.
     $source = if ($name -ceq 'licenses/zlg/zlgcan License.txt') { Join-Path $vendor 'zlgcan License.txt' }
+              elseif ($name -ceq 'kerneldlls/devices_property/usbcanfd-200u.xml') { Join-Path $vendor $name }
               else { Join-Path (Split-Path $exe -Parent) $name }
     $file = Join-Path $destination $name
     $null = New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent)

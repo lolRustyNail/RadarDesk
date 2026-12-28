@@ -194,6 +194,7 @@ class MainWindow final : public QMainWindow {
     QSet<QString> dockViewsBeforeFree_;
     QAction *freeLayoutAction_ = nullptr, *canvasTileAction_ = nullptr, *canvasCascadeAction_ = nullptr;
     void updateDeviceToolbarDensity();
+    void updateDeviceDockCorners();
     void attachWorkspaceCanvasControl(const QString &id, bool visible);
     void detachWorkspaceCanvasControl(const QString &id);
     QByteArray workspaceDockState() const;

@@ -327,6 +327,24 @@ class WindowsCalls final : public Calls {
             out->returned = transmit_(channels_[index], &value, 1);
         }
         out->captureSteadyNs = captureNow();
+        if (out->returned != 1) {
+            // Capture the controller error before the policy resets the channel.
+            // A missing or empty error report does not prove a particular wiring fault.
+            QString reason = QStringLiteral("CAN%1 %2 TX: SDK count %3/1, no retry")
+                                 .arg(index)
+                                 .arg(packet.fd ? QStringLiteral("FD") : QStringLiteral("classic"))
+                                 .arg(out->returned);
+            decltype(&ZCAN_ReadChannelErrInfo) readError = nullptr;
+            if (resolve(module_, "ZCAN_ReadChannelErrInfo", readError, nullptr)) {
+                ZCAN_CHANNEL_ERR_INFO info{};
+                const UINT status = readError(channels_[index], &info);
+                if (status == STATUS_OK)
+                    reason += QStringLiteral(", error_code=0x%1").arg(info.error_code, 4, 16, QChar('0'));
+                else
+                    reason += statusError(QStringLiteral(", ZCAN_ReadChannelErrInfo"), status);
+            }
+            return fail(error, reason);
+        }
         return true;
     }
     bool reset(int index, QString *error) override {

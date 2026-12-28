@@ -24,7 +24,7 @@ public:
     void setSnappingEnabled(bool enabled) { snapping_ = enabled; }
 
     bool addControl(const QString &id, const QString &title, QWidget *content, bool visible = true,
-                    const QString &glyph = QStringLiteral("layout"));
+                    const QString &glyph = QStringLiteral("layout"), QSize preferred = {});
     // Hide/detach the original widget synchronously. The caller owns it until
     // assigning a new parent. The native window and scroll host are destroyed.
     QWidget *takeControl(const QString &id);

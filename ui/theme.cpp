@@ -315,6 +315,8 @@ QLabel[rdRole="empty"] { background:@chrome@; color:@secondary@; border:1px soli
 QLabel[rdRole="error"] { background:@dangerFill@; color:@dangerText@; border:0; border-radius:0px; padding:2px 5px; font-weight:600; }
 QLineEdit[rdState="danger"],QLineEdit[rdState="error"],QComboBox[rdState="danger"],QComboBox[rdState="error"] { background:@dangerFill@; border-color:@danger@; color:@dangerText@; }
 QLineEdit[rdState="danger"]:focus,QLineEdit[rdState="error"]:focus,QComboBox[rdState="danger"]:focus,QComboBox[rdState="error"]:focus { border-color:@focus@; }
+QSpinBox[rdRole="deviceIndex"],QSpinBox[rdRole="deviceIndex"] QLineEdit { font-family:"Consolas","Cascadia Mono","DejaVu Sans Mono",monospace; }
+QSpinBox[rdRole="deviceIndex"]:disabled,QSpinBox[rdRole="deviceIndex"] QLineEdit:disabled { color:@text@; }
 QLineEdit[rdRole="mono"],QLabel[rdRole="mono"],QPlainTextEdit[rdRole="mono"] { font-family:"Cascadia Mono","Consolas","DejaVu Sans Mono",monospace; }
 QLabel[rdState="success"] { background:@successFill@; color:@successText@; border:0; border-radius:0px; padding:2px 5px; font-weight:600; }
 QLabel[rdState="warning"] { background:@warningFill@; color:@warningText@; border:0; border-radius:0px; padding:2px 5px; font-weight:600; }

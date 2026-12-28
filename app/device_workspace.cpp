@@ -65,7 +65,7 @@ const ViewInfo views[] = {
     {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，发送需真实设备会话单独授权"},
     {ViewKind::Log,"logDock","CAN Log · 只收日志","log","独立 RX ID；此控件永不发送"},
     {ViewKind::Uart,"uartDock","UART · 串口终端","serial","绑定一个真实串口；收发权限独立"},
-    {ViewKind::Tx,"tx","CAN TX · 发送计划","send","原始/DBC 草稿；真机只支持明确确认的单发"},
+    {ViewKind::Tx,"tx","CAN TX · 报文发送","send","原始/DBC 草稿、字节编辑与发送列表；会话授权后手动单发"},
     {ViewKind::Scope,"scope","信号趋势 / 示波器","scope","工程级 DBC 信号曲线和时间关联"},
     {ViewKind::Dbc,"dbc","DBC 字典","database","工程级 CAN0/CAN1 数据库映射"},
     {ViewKind::Statistics,"stats","测量统计","stats","工程级主机观测，非物理总线负载率"},
@@ -466,7 +466,9 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     theme::decorate(stop,"stop",QStringLiteral("撤销所有 CAN/UART 授权；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
     // QToolBar overflows from the end. Keep the safety group first, rather
     // than relying on a particular screen font to expose the last button.
-    bar->addGroup(QStringLiteral("发送控制"),{stop,armAction_});
+    viewCommands[ViewKind::Tx]->setIconText(QStringLiteral("CAN TX"));
+    viewCommands[ViewKind::Tx]->setToolTip(QStringLiteral("打开 CAN 报文发送窗口；不连接、不授权、不发送"));
+    bar->addGroup(QStringLiteral("发送控制"),{stop,armAction_,viewCommands[ViewKind::Tx]});
     bar->addGroup(QStringLiteral("工程"),{newProject,openProject,saveProjectAction});
     bar->addGroup(QStringLiteral("测量"),{startAction_,viewCommands[ViewKind::Statistics]});
     bar->addGroup(QStringLiteral("管理"),{configureDevice,manageDbc,preferences});
@@ -574,7 +576,7 @@ void MainWindow::chooseWorkspaceDevice() {
         QStringLiteral("串口 · COM / tty"),QStringLiteral("Ethernet 网口 · 规划占位")});
     auto *name=new QLineEdit(&dialog);name->setObjectName("deviceProfileName");
     auto *port=new QLineEdit(&dialog);port->setObjectName("devicePortName");port->setPlaceholderText(QStringLiteral("COM3 或 /dev/ttyUSB0"));
-    auto *index=new QSpinBox(&dialog);index->setRange(0,31);
+    auto *index=createCanDeviceIndex(&dialog,QStringLiteral("addDeviceIndex"));
     form->addRow(QStringLiteral("设备类型"),kind);form->addRow(QStringLiteral("显示名称"),name);
     form->addRow(QStringLiteral("设备索引"),index);form->addRow(QStringLiteral("串口名称"),port);
     auto *hint=new QLabel(&dialog);hint->setWordWrap(true);theme::setRole(hint,"muted");layout->addWidget(hint);
@@ -682,7 +684,7 @@ void MainWindow::chooseEditWorkspaceDevice(const QString &id) {
     auto *kind=new QLabel(d->kind==DeviceKind::Zlg200U?QStringLiteral("ZLG USBCANFD-200U"):d->kind==DeviceKind::Serial?QStringLiteral("串口"):QStringLiteral("Ethernet 规划占位"),&dialog);
     auto *name=new QLineEdit(d->label,&dialog);name->setObjectName("editDeviceProfileName");name->setMaxLength(128);
     auto *port=new QLineEdit(d->port,&dialog);port->setObjectName("editDevicePortName");
-    auto *index=new QSpinBox(&dialog);index->setObjectName("editDeviceIndex");index->setRange(0,31);index->setValue(d->canIndex);
+    auto *index=createCanDeviceIndex(&dialog,QStringLiteral("editDeviceIndex"),d->canIndex);
     form->addRow(QStringLiteral("设备类型"),kind);form->addRow(QStringLiteral("显示名称"),name);
     if(d->kind==DeviceKind::Zlg200U)form->addRow(QStringLiteral("设备索引"),index);
     else index->hide();
@@ -1279,6 +1281,17 @@ void MainWindow::sendWorkspaceUart(const QString &id) {
     Q_UNUSED(id);
 #endif
 }
+void MainWindow::updateDeviceDockCorners() {
+    if (!deviceFirst_) return;
+    // In a narrow docked workspace, three terminal panes need the bottom strip
+    // across the window. Keeping the Explorer's corner full-height clipped
+    // complete timestamped rows and made its independent Settings hit area compete for space.
+    const bool fullBottom = !freeWorkspaceMode_ && width() < 1100;
+    const auto left = fullBottom ? Qt::BottomDockWidgetArea : Qt::LeftDockWidgetArea;
+    const auto right = fullBottom ? Qt::BottomDockWidgetArea : Qt::RightDockWidgetArea;
+    if (corner(Qt::BottomLeftCorner) != left) setCorner(Qt::BottomLeftCorner,left);
+    if (corner(Qt::BottomRightCorner) != right) setCorner(Qt::BottomRightCorner,right);
+}
 void MainWindow::updateDeviceToolbarDensity() {
     if(!deviceFirst_)return;
     if(auto *bar=findChild<WorkspaceCommandBar *>("mainToolbar"))
@@ -1337,7 +1350,8 @@ void MainWindow::attachWorkspaceCanvasControl(const QString &id,bool visible) {
     if(it->pane&&tabs_->indexOf(it->pane)>=0)tabs_->removeTab(tabs_->indexOf(it->pane));
     if(it->dock)it->dock->hide();
     body->hide();
-    if(freeCanvas_->addControl(id,p->title,body,visible,iconName(p->kind))&&it->compactTitle)
+    const QSize initialSize = p->kind==ViewKind::Tx ? QSize(940,550) : QSize();
+    if(freeCanvas_->addControl(id,p->title,body,visible,iconName(p->kind),initialSize)&&it->compactTitle)
         freeCanvas_->setControlCompact(id,true);
 }
 void MainWindow::detachWorkspaceCanvasControl(const QString &id) {
@@ -1403,6 +1417,7 @@ void MainWindow::setWorkspaceFreeLayout(bool enabled) {
         for(const auto &p:registry_.views())if(p.kind==ViewKind::Timeline&&timelineAction_){QSignalBlocker b(timelineAction_);timelineAction_->setChecked(visibility.value(p.id));}
         syncWorkspaceCanvas();
     }
+    updateDeviceDockCorners();
     selectVisibleWorkspaceView(selected,true);updateWorkspaceTree();
     if(!restoring_&&!workspacePresentationChanging_)statusBar()->showMessage(enabled?
         QStringLiteral("自由画布：可独立拖动标题、八方向调整大小，双击标题最大化；不改变数据源和授权"):

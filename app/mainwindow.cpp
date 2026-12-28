@@ -4635,7 +4635,7 @@ void MainWindow::updateModeBanner() {
 }
 void MainWindow::resizeEvent(QResizeEvent *event) {
     QMainWindow::resizeEvent(event);
-    if(deviceFirst_)updateDeviceToolbarDensity();
+    if(deviceFirst_){updateDeviceDockCorners();updateDeviceToolbarDensity();}
 }
 MainWindow::~MainWindow() {
     QObject::disconnect(workspaceFocusTracking_);

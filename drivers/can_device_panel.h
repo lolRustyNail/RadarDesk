@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "drivers/can_rx_backend.h"
+#include "drivers/can_rx_controller.h"
 #include <QPointer>
 #include <QJsonObject>
 #include <QWidget>
@@ -15,11 +15,11 @@ class QSpinBox;
 namespace rd {
 class EventHub;
 namespace drivers {
-class CanRxController;
 class CanDevicePanel final : public QWidget {
     Q_OBJECT
   public:
-    explicit CanDevicePanel(EventHub *hub,QWidget *parent=nullptr);
+    explicit CanDevicePanel(EventHub *hub,QWidget *parent=nullptr,
+                            CanRxController::BackendFactory factory = createZlgRxBackend);
     ~CanDevicePanel() override;
     bool isBusy() const;
     bool isReceiving() const;

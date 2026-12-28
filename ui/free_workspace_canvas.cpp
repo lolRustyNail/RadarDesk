@@ -605,7 +605,7 @@ void FreeWorkspaceCanvas::setLogicalRect(QMdiSubWindow *w, const QRect &rect) {
 }
 
 bool FreeWorkspaceCanvas::addControl(const QString &id, const QString &title,
-                                     QWidget *content, bool visible, const QString &glyph) {
+                                     QWidget *content, bool visible, const QString &glyph, QSize preferred) {
     if (!content || id.isEmpty() || id.size() > 128 || ids_.size() >= maxControls ||
         entries_.contains(id) || content == this || content->isAncestorOf(this))
         return false;
@@ -646,9 +646,13 @@ bool FreeWorkspaceCanvas::addControl(const QString &id, const QString &title,
         const int n = (ids_.size() - 1) % 9;
         const int vw = qMax(minWidth, viewport()->width() - 2 * margin);
         const int vh = qMax(minHeight, viewport()->height() - 2 * margin);
-        const int width = qBound(minWidth, qMax(430, vw * 2 / 3), qMax(minWidth, qMin(vw, 720)));
-        const int height = qBound(minHeight, qMax(270, vh * 2 / 3), qMax(minHeight, qMin(vh, 470)));
-        setLogicalRect(native, QRect(margin + 26 * n, margin + 26 * n, width, height));
+        const int width = preferred.isValid() ? qBound(minWidth, preferred.width(), vw)
+            : qBound(minWidth, qMax(430, vw * 2 / 3), qMax(minWidth, qMin(vw, 720)));
+        const int height = preferred.isValid() ? qBound(minHeight, preferred.height(), vh)
+            : qBound(minHeight, qMax(270, vh * 2 / 3), qMax(minHeight, qMin(vh, 470)));
+        const int dx = preferred.isValid() ? qMin(26*n, vw-width) : 26*n;
+        const int dy = preferred.isValid() ? qMin(26*n, vh-height) : 26*n;
+        setLogicalRect(native, QRect(margin+dx, margin+dy, width, height));
         native->setVisible(visible);
         if (visible && content) content->show();
     }

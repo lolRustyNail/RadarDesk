@@ -76,6 +76,7 @@ class TxPanel : public QWidget {
 
   protected:
     void changeEvent(QEvent *event) override;
+    int heightForWidth(int width) const override;
 
   private:
     struct Job {
@@ -132,7 +133,7 @@ class TxPanel : public QWidget {
     bool themeReady_ = false, refreshingTheme_ = false;
     DbcDatabase databases_[2];
     QString labels_[2], paths_[2], unresolvedPaths_[2], loadErrors_[2];
-    quint64 nextKey_ = 1, editingKey_ = 0;
+    quint64 nextKey_ = 1, editingKey_ = 0, lastSingleKey_ = 0;
     QVector<Job> jobs_;
     QComboBox *mode_, *channel_, *frame_, *idFormat_, *message_, *trigger_;
     QLineEdit *id_, *rawHex_, *name_;
@@ -140,6 +141,7 @@ class TxPanel : public QWidget {
     QSpinBox *interval_, *offset_;
     QStackedWidget *page_;
     QTableWidget *signalTable_, *jobsTable_;
+    QLabel *emptyList_, *triggerLabel_;
     QLabel *gate_, *validation_, *preview_, *dbInfo_, *notice_, *summary_, *selection_;
     QPushButton *arm_, *add_, *single_, *stop_, *sequenceRun_, *sequenceStop_, *cancelEdit_;
     QPushButton *selectedStart_, *selectedStop_, *selectedEdit_, *selectedCopy_, *selectedDelete_;

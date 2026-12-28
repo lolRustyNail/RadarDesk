@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "drivers/can_rx_backend.h"
 #include "drivers/zlg_rx_policy.h"
+#include "core/workspace_device_settings.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #if defined(Q_OS_WIN)
@@ -105,6 +106,55 @@ bool fingerprint(const QString &path, const QByteArray &expected, bool dll, QStr
         return fail(error, QStringLiteral("SDK fingerprint mismatch: ") + info.fileName());
     return true;
 }
+// SetValue persists the selected channel values in the working XML and
+// normalizes its CRLFs to LF. Compare bytes against the pinned template.
+// Never parse arbitrary XML, follow includes or trust a runtime schema.
+bool matchesModel(const QDir &root, bool deployed, QString *error) {
+    const auto dir = QDir(root.filePath("kerneldlls/devices_property"));
+    QFile original(dir.filePath("default/usbcanfd-200u.xml"));
+    QFile working(dir.filePath("usbcanfd-200u.xml"));
+    constexpr qint64 limit = 32 * 1024;
+    for (auto *file : {&original, &working}) {
+        if (!regularPath(QFileInfo(*file)) || !file->open(QIODevice::ReadOnly) || file->size() > limit)
+            return fail(error, QStringLiteral("Missing or invalid SDK model: ") + file->fileName());
+    }
+    auto expected = original.read(limit + 1);
+    const auto actual = working.read(limit + 1);
+    if (original.error() != QFile::NoError || working.error() != QFile::NoError ||
+        QCryptographicHash::hash(expected, QCryptographicHash::Sha256).toHex() !=
+            "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94")
+        return fail(error, QStringLiteral("SDK fingerprint mismatch: default/usbcanfd-200u.xml"));
+    if (actual == expected)
+        return true;
+    auto mismatch = [&] { return fail(error, QStringLiteral("SDK fingerprint mismatch: usbcanfd-200u.xml")); };
+    if (!deployed || actual.size() > limit)
+        return mismatch();
+    const auto reference = expected.replace("\r\n", "\n").split('\n');
+    const auto lines = actual.split('\n');
+    if (lines.size() != reference.size())
+        return mismatch();
+    const QByteArray prefix("\t\t\t\t<value>"), suffix("</value>");
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        if (lines[i] == reference[i])
+            continue;
+        if (!i || !reference[i].startsWith(prefix) || !lines[i].startsWith(prefix) ||
+            !lines[i].endsWith(suffix))
+            return mismatch();
+        const auto &key = reference[i - 1];
+        const auto value = lines[i].sliced(prefix.size()).chopped(suffix.size());
+        bool ok = false;
+        const auto n = value.toUInt(&ok);
+        if (!ok || value != QByteArray::number(n))
+            return mismatch();
+        if ((key.startsWith("\t\t\t<canfd_standard ") && n <= 1) ||
+            (key.startsWith("\t\t\t<canfd_abit_baud_rate ") && workspaceArbRates().contains(n)) ||
+            (key.startsWith("\t\t\t<canfd_dbit_baud_rate ") && workspaceDataRates().contains(n)) ||
+            (key.startsWith("\t\t\t<initenal_resistance ") && n <= 1))
+            continue;
+        return mismatch();
+    }
+    return true;
+}
 } // namespace
 bool validateCanRxConfig(const CanRxConfig &config, QString *error) {
     if (error)
@@ -119,14 +169,12 @@ bool validateCanRxConfig(const CanRxConfig &config, QString *error) {
         return fail(error, QStringLiteral("Device index outside supported 0–31 range"));
     if (config.channels.isEmpty() || config.channels.size() > 2)
         return fail(error, QStringLiteral("Select one or two unique physical channels"));
-    const QVector<quint32> arbitration{1000000, 800000, 500000, 250000, 125000, 100000, 50000};
-    const QVector<quint32> data{5000000, 4000000, 2000000, 1000000, 800000, 500000, 250000, 125000, 100000};
     bool used[2] = {};
     for (const auto &ch : config.channels) {
         if (ch.index < 0 || ch.index > 1 || used[ch.index])
             return fail(error, QStringLiteral("Invalid or repeated physical channel"));
         used[ch.index] = true;
-        if (!arbitration.contains(ch.arbitrationBps) || !data.contains(ch.dataBps))
+        if (!workspaceArbRates().contains(ch.arbitrationBps) || !workspaceDataRates().contains(ch.dataBps))
             return fail(error, QStringLiteral("Baud rate not in verified USBCANFD-200U standard list"));
         if (ch.termination != RxTermination::Preserve && ch.termination != RxTermination::Enable &&
             ch.termination != RxTermination::Disable)
@@ -134,7 +182,7 @@ bool validateCanRxConfig(const CanRxConfig &config, QString *error) {
     }
     return true;
 }
-bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
+static bool inspectFiles(const QString &path, bool deployed, QString *detail, QString *error) {
     if (error)
         error->clear();
     if (detail)
@@ -151,10 +199,12 @@ bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
                      "219c820ee17523431cc62157340d1002da760ece0ede8835458930526ba5bcc4", true, error) ||
         !fingerprint(root.filePath("kerneldlls/dll_cfg.ini"),
                      "2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd", false, error) ||
-        !fingerprint(root.filePath("kerneldlls/devices_property/usbcanfd-200u.xml"),
-                     "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94", false, error) ||
-        !fingerprint(root.filePath("kerneldlls/devices_property/default/usbcanfd-200u.xml"),
-                     "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94", false, error) ||
+        // The SDK resolves model 41 through can.xml before any channel property can be set.
+        !fingerprint(root.filePath("kerneldlls/devices_property/can.xml"),
+                     "a06be8bb0646f55cf9db2fba7d6fd641d6946a36eaf18c35db5988d2fb557e4f", false, error) ||
+        !fingerprint(root.filePath("kerneldlls/devices_property/default/can.xml"),
+                     "a06be8bb0646f55cf9db2fba7d6fd641d6946a36eaf18c35db5988d2fb557e4f", false, error) ||
+        !matchesModel(root, deployed, error) ||
         !fingerprint(root.filePath("kerneldlls/devices_property/device_locale_strings.xml"),
                      "63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b", false, error) ||
         !fingerprint(root.filePath("kerneldlls/devices_property/default/device_locale_strings.xml"),
@@ -165,13 +215,18 @@ bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
                                  "inspection only, no DLL executed");
     return true;
 }
+bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
+    return inspectFiles(path, false, detail, error);
+}
 bool inspectZlgDeployment(const QString &path, QString *details, QString *error) {
-    if (!inspectZlgSdk(path, details, error)) return false;
+    if (!inspectFiles(path, true, details, error)) return false;
     // Keep the immutable 200U file list separate from optional local state.
     const QDir base(QFileInfo(path).absolutePath());
     const QSet<QString> allowed{
         QStringLiteral("kerneldlls/USBCANFD.dll"), QStringLiteral("kerneldlls/dll_cfg.ini"),
         QStringLiteral("kerneldlls/devices_property"), QStringLiteral("kerneldlls/devices_property/default"),
+        QStringLiteral("kerneldlls/devices_property/can.xml"),
+        QStringLiteral("kerneldlls/devices_property/default/can.xml"),
         QStringLiteral("kerneldlls/devices_property/usbcanfd-200u.xml"),
         QStringLiteral("kerneldlls/devices_property/default/usbcanfd-200u.xml"),
         QStringLiteral("kerneldlls/devices_property/device_locale_strings.xml"),

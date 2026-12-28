@@ -163,6 +163,8 @@ class ReleaseTests(unittest.TestCase):
             # Even if a ZIP has a completely rewritten internally consistent
             # manifest, it cannot replace or add an unreviewed vendor payload.
             for altered in ({**payload, "zlgcan.dll": b"wrong vendor DLL"},
+                            {name: body for name, body in payload.items()
+                             if name != "kerneldlls/devices_property/can.xml"},
                             {**payload, "kerneldlls/Unexpected.dll": b"unreviewed helper"},
                             {**payload, "kerneldlls/devices_property/candtu.ini": b"[CAN0]\r\nFltCNT=0\r\n"},
                             {name: body for name, body in payload.items() if name != "licenses/zlg/zlgcan License.txt"}):

@@ -15,10 +15,14 @@ All other upstream files in this repository directory use their original paths r
 | `zlgcan.dll` | `ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c` | runtime |
 | `kerneldlls/USBCANFD.dll` | `219c820ee17523431cc62157340d1002da760ece0ede8835458930526ba5bcc4` | runtime |
 | `kerneldlls/dll_cfg.ini` | `2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd` | runtime |
+| `kerneldlls/devices_property/can.xml` | `a06be8bb0646f55cf9db2fba7d6fd641d6946a36eaf18c35db5988d2fb557e4f` | runtime |
+| `kerneldlls/devices_property/default/can.xml` | `a06be8bb0646f55cf9db2fba7d6fd641d6946a36eaf18c35db5988d2fb557e4f` | runtime |
 | `kerneldlls/devices_property/usbcanfd-200u.xml` | `e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94` | runtime |
 | `kerneldlls/devices_property/default/usbcanfd-200u.xml` | `e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94` | runtime |
 | `kerneldlls/devices_property/device_locale_strings.xml` | `63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b` | runtime |
 | `kerneldlls/devices_property/default/device_locale_strings.xml` | `63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b` | runtime |
+
+The SDK uses `can.xml` to locate the model 41 property table. The hashes above apply to a clean distribution. After use, the SDK can save timing, ISO selection, termination and LF line endings in the working `usbcanfd-200u.xml`. The runtime check compares it with the pinned `default/` template and accepts only those specific edits. The original SDK and release checks still require exact bytes.
 
 **Not included:** Microsoft VC++ 2013 x64, Windows or ZLG USB drivers, firmware, ZCANPRO, ZXDoc, other device plugins, x86 artifacts, import libraries, SDK manuals or unrelated examples. The original 200U DLLs import VC120 (`MSVCR120.dll`, `MSVCP120.dll`); the Windows hardware backend requires these in System32 and does not search PATH for them. If missing, use the [Microsoft VC++ 2013 x64 redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) and the [ZLG device driver](https://www.zlg.cn/can/down/down/id/223.html) as applicable. No driver/redistributable is silently installed. The VC143 runtime included for the Qt application is separate.
 

@@ -193,7 +193,6 @@ int main(int argc, char **argv) {
     check(!selectedStart->isEnabled(), "selected task cannot start without explicit arm");
     hub.setTxArmed(true);
     check(selectedStart->isEnabled(), "selected start reflects current safe single draft");
-    approveDialog();
     selectedStart->click();
     waitMs(100);
     bool accepted = false;
@@ -318,7 +317,7 @@ int main(int argc, char **argv) {
           "physical listen-only UI cannot arm or send");
     hub.endExternalCan();
     check(hub.beginExternalCan({"CAN0"}, true, &error) && !arm->isEnabled() && !send->isEnabled() &&
-              arm->text().contains(QStringLiteral("设备页授权")),
+              arm->isHidden(),
           "active bench UI cannot independently authorize physical TX");
     QVector<CanPacket> observed;
     QObject::connect(&hub, &EventHub::physicalCanTxRequested, &panel,
@@ -334,19 +333,18 @@ int main(int argc, char **argv) {
     check(!selectedStart->isEnabled() && !table->cellWidget(1, 7)->findChild<QPushButton *>("txStartJob")->isEnabled() && !startSequence->isEnabled(),
           "active physical periodic and sequence controls locked even after authorization");
     table->setCurrentCell(0, 0);
-    check(selectedStart->isEnabled() && arm->isEnabled(), "authorized physical single draft enabled; revoke accessible");
-    bool dialogExact = false;
-    QTimer::singleShot(0, [&] {
-        for (auto *w : QApplication::topLevelWidgets())
-            if (auto *box = qobject_cast<QMessageBox *>(w)) {
-                dialogExact = box->defaultButton() == box->button(QMessageBox::No) && box->text().contains("CAN0") && box->text().contains("0x224", Qt::CaseInsensitive) && box->text().contains("01 02") && box->text().contains("DLC 2");
-                box->button(QMessageBox::No)->click();
-                return;
-            }
+    check(selectedStart->isEnabled() && arm->isHidden() && !arm->isEnabled(), "active single draft is enabled without an unlock button");
+    int confirmations = 0;
+    QTimer dialogGuard;
+    QObject::connect(&dialogGuard,&QTimer::timeout,&panel,[&]{
+        if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget())){
+            ++confirmations;
+            box->reject();
+        }
     });
-    selectedStart->click();
-    check(dialogExact && observed.isEmpty() && hub.health().txDepth == 0, "physical single confirmation default No and exact bytes; decline never queued");
-    approveDialog();
+    dialogGuard.start(10);
+    check(table->item(0,9)->text()=="01 02" && table->item(0,8)->text().contains("FD") &&
+          observed.isEmpty(), "list shows encoded bytes and frame type without sending");
     selectedStart->click();
     waitMs(150);
     check(observed.size() == 1 && observed.first().id == 0x224 && observed.first().data == QByteArray::fromHex("0102") && table->item(0, 6)->text() == QStringLiteral("SDK 已接受"), "explicit fake physical single requested exactly once and SDK acceptance labeled");
@@ -355,21 +353,19 @@ int main(int argc, char **argv) {
     auto *cmd = console.findChild<QLineEdit *>("consoleCommand");
     auto *consoleSend = console.findChild<QPushButton *>("consoleSend");
     cmd->setText("HELLO1234");
-    bool exactConsole = false;
-    QTimer::singleShot(0, [&] {
-        for (auto *w : QApplication::topLevelWidgets())
-            if (auto *box = qobject_cast<QMessageBox *>(w)) {
-                exactConsole = box->defaultButton() == box->button(QMessageBox::No) && box->text().contains("48 45 4C 4C 4F 31 32 33") && box->text().contains("34 0D 0A") && box->text().contains(QStringLiteral("2 帧"));
-                box->button(QMessageBox::Yes)->click();
-                return;
-            }
-    });
     check(consoleSend->isEnabled(), "authorized Console physical button enabled");
     consoleSend->click();
     waitMs(180);
-    check(exactConsole && observed.size() == 3 && observed[1].id == 0x581 && observed[1].data == QByteArray("HELLO123") && observed[2].data == QByteArray("4\r\n"), "explicit fake Console confirms exact two fragments, final length without padding");
-    arm->click();
-    check(!hub.txArmed() && !consoleSend->isEnabled() && !selectedStart->isEnabled(), "physical revoke immediately disables both TX surfaces");
+    check(confirmations == 0 && observed.size() == 3 && observed[1].id == 0x581 && observed[1].data == QByteArray("HELLO123") && observed[2].data == QByteArray("4\r\n"), "fake Console sends two exact fragments without a modal, final length without padding");
+    panel.stopAll();
+    check(!hub.txArmed() && !consoleSend->isEnabled() && !selectedStart->isEnabled() && observed.size()==3,
+          "stop latches both TX surfaces until an explicit new session grant");
+    selectedStart->click(); waitMs(90);
+    check(observed.size()==3 && !confirmations,"a blocked second click cannot send");
+    hub.setExternalCanTxAuthorized(true);
+    selectedStart->click(); panel.stopAll(); waitMs(90);
+    check(!hub.txArmed() && observed.size()==3 && hub.health().txDepth==0 && !selectedStart->isEnabled(),
+          "immediate stop revokes and cancels a queued row before handoff");
     hub.endExternalCan();
 
     // Managed normal workspace: no synthetic state and no implicit alias or send.
@@ -438,37 +434,83 @@ int main(int argc, char **argv) {
         check(wrongInspector.channel=="CAN1" && !wrongInspector.sourceAvailable && !wrongInspector.channelAuthorized,
               "Inspector rejects unavailable alias despite unrelated global authorization");
         managed.setWorkspaceBinding("CAN0",true,gen);
-        check(!normal.txArmed() && !ms->isEnabled(), "binding change revokes old device grant");
+        check(!normal.txArmed() && !ms->isEnabled() && marm->isHidden(),"new binding locks TX and clears stale authorization");
         const auto lockedInspector=managed.inspectorBinding();
         check(lockedInspector.channel=="CAN0" && lockedInspector.sourceAvailable && !lockedInspector.channelAuthorized,
-              "Inspector describes current-epoch binding distinctly from its revoked grant");
+              "Inspector distinguishes connected and authorized");
         mid->setText("0x321"); mhex->setText("01 02");
         normal.setExternalCanTxAuthorized(true);
         mt->setCurrentCell(0,0);
         const auto permittedInspector=managed.inspectorBinding();
         check(permittedInspector.channel=="CAN0" && permittedInspector.sourceAvailable && permittedInspector.channelAuthorized,
               "Inspector reflects the existing gate without sending in the simulated controller fixture");
-        check(ms->isEnabled() && mstart->isEnabled() && !msequence->isEnabled(), "bound online current epoch and deliberate device arm enable only single real request");
-        if(ms->isEnabled()) { approveDialog(); ms->click(); waitMs(90); }
-        check(actual.size()==1 && actual.first().id==0x321 && actual.first().data==QByteArray::fromHex("0102"), "single explicitly confirmed fake physical request uses exact binding and packet");
-        // Invalidate permission inside nested confirmation event loop and try Yes.
-        if(ms->isEnabled()) {
-            QTimer::singleShot(0,[&]{managed.setWorkspaceBinding(QString(),false); for(auto *w:QApplication::topLevelWidgets()) if(auto *box=qobject_cast<QMessageBox*>(w)) if(auto *yes=box->button(QMessageBox::Yes)){yes->click();break;}});
-            ms->click(); waitMs(90);
+        check(ms->isEnabled() && mstart->isEnabled() && !msequence->isEnabled(), "bound online active connection enables only single real request");
+        auto *grid=managed.findChild<QTableWidget *>("txByteGrid");
+        auto *length=managed.findChild<QComboBox *>("txLength");
+        auto *format=managed.findChild<QComboBox *>("txFrameFormat");
+        auto *validation=managed.findChild<QLabel *>("txValidation");
+        check(grid && length && format && validation && grid->item(0,1)->text()=="02" &&
+              length->currentData().toInt()==2,"editor and byte grid agree");
+        mhex->setText("001122334455667788");
+        check(!ms->isEnabled() && !ma->isEnabled() && length->currentIndex()==-1 &&
+              mhex->text()=="001122334455667788","invalid FD length is never silently padded or sent");
+        auto setLength=[&](int bytes){
+            const int i=length->findData(bytes);
+            length->setCurrentIndex(i);
+            QMetaObject::invokeMethod(length,"activated",Qt::DirectConnection,Q_ARG(int,i));
+        };
+        setLength(12);
+        check(mhex->text()=="00 11 22 33 44 55 66 77 88 00 00 00" && grid->rowCount()==2 &&
+              validation->text().contains("DLC 9") && ms->isEnabled(),"explicit length edit zero-extends and maps DLC");
+        grid->item(1,3)->setText("ab");
+        check(mhex->text().endsWith(" AB") && grid->item(1,3)->text()=="AB","editing the last byte updates canonical HEX");
+        setLength(64);
+        check(grid->rowCount()==8 && grid->item(7,7)->text()=="00" &&
+              validation->text().contains("DLC 15"),"64-byte CAN FD grid");
+        format->setCurrentIndex(1);
+        check(!ms->isEnabled() && length->findData(12)==-1 && grid->rowCount()==8,
+              "classic mode rejects an oversized payload without truncating");
+        setLength(3);
+        check(mhex->text()=="00 11 22" && ms->isEnabled() && actual.isEmpty(),"explicit truncation and edits send nothing");
+        format->setCurrentIndex(0);
+        mid->setText("0x011"); mhex->setText("121212");
+        check(ms->isEnabled() && validation->text().contains("0x011") && validation->text().contains("DLC 3"),
+              "exact three-byte FD preview");
+        // Capture the actual normal workspace editor; this fixture has only an in-memory fake sink.
+        const auto screen=qEnvironmentVariable("RD_MANAGED_TX_SCREENSHOT");
+        if (!screen.isEmpty()) {
+            managed.resize(940,550); managed.show(); app.processEvents();
+            check(managed.grab().save(screen),"render managed editor (synthetic fixture)");
+            const auto clickArea=[&](QWidget *w){return w && managed.rect().contains(QRect(w->mapTo(&managed,QPoint()),w->size()).center())
+                                                       && w->isVisibleTo(&managed);};
+            check(clickArea(ms)&&clickArea(grid)&&clickArea(managed.findChild<QPushButton*>("txStopAll")),
+                  "manual send, bytes and STOP visible in normal editor");
         }
-        check(actual.size()==1 && !normal.txArmed() && !ms->isEnabled() && normal.health().txDepth==0, "binding change during confirmation revokes and never submits stale request");
+        ms->click(); waitMs(140);
+        check(!confirmations && actual.size()==1 && actual.first().id==0x011 && actual.first().fd &&
+              actual.first().data==QByteArray::fromHex("121212") &&
+              managed.findChild<QLabel*>("txNotice")->text().contains(QStringLiteral("SDK 已接受")),
+              "single click sends one exact editor frame without a dialog and shows the SDK result");
+        auto *rowSend=mt->cellWidget(0,7)->findChild<QPushButton*>("txStartJob");
+        rowSend->click();waitMs(125);
+        check(actual.size()==2 && actual.last().id==0x321 && actual.last().data==QByteArray::fromHex("0102") &&
+              !confirmations, "row click sends saved bytes independently of the current draft");
+        ms->click();
+        managed.setWorkspaceBinding(QString(),false);waitMs(90);
+        check(actual.size()==2 && !normal.txArmed() && !ms->isEnabled() && normal.health().txDepth==0,
+              "changing binding cancels the unsubmitted request and blocks the stale draft");
         managed.setWorkspaceBinding("CAN0", true, gen);
         mid->setText("0x321");mhex->setText("01 02");
         normal.endExternalCan();
         check(normal.externalCanGeneration()==0&&!ms->isEnabled(), "physical disconnect invalidates generation and send");
         check(normal.beginExternalCan({"CAN0"},true,&reason)&&normal.externalCanGeneration()!=gen, "same alias reconnect gets new monotonic generation");
         normal.setExternalCanTxAuthorized(true);
-        check(!ms->isEnabled()&&!mstart->isEnabled()&&actual.size()==1, "stale alias generation cannot send after new device arm");
+        check(!ms->isEnabled()&&!mstart->isEnabled()&&actual.size()==2, "stale alias generation cannot send after new device arm");
         const auto staleInspector=managed.inspectorBinding();
         check(staleInspector.channel=="CAN0" && !staleInspector.sourceAvailable && !staleInspector.channelAuthorized,
               "Inspector never treats same-name stale generation as a current source despite the new global grant");
         managed.setWorkspaceBinding("CAN0",true,normal.externalCanGeneration());
-        check(!normal.txArmed()&&!ms->isEnabled(), "rebinding new epoch revokes current grant; requires new arm");
+        check(!normal.txArmed()&&!managed.inspectorBinding().channelAuthorized&&actual.size()==2, "rebinding a new generation needs a fresh grant");
         normal.endExternalCan();
     }
     {
@@ -614,9 +656,11 @@ int main(int argc, char **argv) {
               normal.databaseForChannel("CAN1") && normal.dbcPath("CAN0") == fixture &&
               normal.dbcPath("CAN1") == fixture && !guarded.txArmed() && guarded.health().txDepth == 0 &&
               !normal.findChild<QPushButton *>("txSendOnce")->isEnabled(),
-              "explicit TX control removal clears task/editor, preserves both DBC mappings, stops/disarms");
+              "explicit TX control removal clears task/editor, preserves both DBC mappings and revokes TX");
         guarded.endExternalCan();
 
     }
+    dialogGuard.stop();
+    check(confirmations==0,"no editor, saved row or CAN CLI send confirmation dialogs");
     return failures ? 1 : 0;
 }

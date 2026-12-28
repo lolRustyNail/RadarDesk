@@ -190,7 +190,7 @@ bool toolbarAudit(MainWindow &w,Checks &check,const QString &label,bool longLabe
     auto *stop=button(w,"stopAllTx"),*arm=button(w,"workspaceArmAction");
     const QStringList ids{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle",
         "recordingToggle","workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction",
-        "stopAllTx","workspaceConfigureDevice","manageDbcMappings","workspaceViewAction_trace","workspaceViewAction_uartDock",
+        "stopAllTx","workspaceViewAction_tx","workspaceConfigureDevice","manageDbcMappings","workspaceViewAction_trace","workspaceViewAction_uartDock",
         "workspaceViewAction_scope","workspaceViewAction_stats"};
     QList<QRect> rectangles;bool all=true;
     for(const auto &id:ids){

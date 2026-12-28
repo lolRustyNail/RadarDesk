@@ -4,6 +4,7 @@
 #include "core/engine.h"
 #include "core/workspace_device_settings.h"
 #include "ui/theme.h"
+#include "ui/device_workspace_widgets.h"
 #include <QCheckBox>
 #include <QDebug>
 #include <QDesktopServices>
@@ -57,8 +58,8 @@ bool platformSupportsRealCan(){
 #endif
 }
 } // namespace
-CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent)
-    : QWidget(parent),hub_(hub),controller_(new CanRxController(hub,this)){
+CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::BackendFactory factory)
+    : QWidget(parent),hub_(hub),controller_(new CanRxController(hub,std::move(factory),this)){
     setObjectName("canDevicePanel");setMinimumWidth(350);
     auto *outer=new QVBoxLayout(this);outer->setContentsMargins(6,6,6,6);outer->setSpacing(6);
     auto *top=new QHBoxLayout;auto *title=heading(QStringLiteral("ZLG USBCANFD-200U"),this);theme::setRole(title,"title");top->addWidget(title,1);
@@ -72,7 +73,7 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent)
     configWidget_=new QWidget(body);auto *cfg=new QVBoxLayout(configWidget_);cfg->setContentsMargins(0,0,0,0);cfg->setSpacing(6);
     cfg->addWidget(heading(QStringLiteral("接口配置"),configWidget_));
     auto *devRow=new QFormLayout;devRow->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);devRow->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    index_=new QSpinBox(configWidget_);index_->setObjectName("canDeviceIndex");index_->setRange(0,31);index_->setValue(0);index_->setToolTip(QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
+    index_=createCanDeviceIndex(configWidget_,QStringLiteral("canDeviceIndex"));index_->setToolTip(QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
     devRow->addRow(QStringLiteral("设备索引"),index_);
     mode_=new QComboBox(configWidget_);mode_->setObjectName("canBusMode");
     mode_->addItem(QStringLiteral("Listen-only · 默认监听"),int(CanBusMode::ListenOnly));
@@ -369,9 +370,9 @@ void CanDevicePanel::startReceive(){
     }
     refresh();
     if(!localError_.isEmpty())return;
-    if(QMessageBox::warning(this,config.mode==CanBusMode::ActiveBench?QStringLiteral("确认隔离主动台架（不会授权发送）"):QStringLiteral("确认真实 CAN 监听"),configSummary(config),
-        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
-    if(generation!=sessionGeneration_){localError_=QStringLiteral("连接配置已改变，请重新确认。");refresh();return;}
+    // The operator explicitly clicked Connect. The bus mode may participate in ACK;
+    // this is never permission to enqueue a TX frame. Arm remains session-scoped.
+    if(generation!=sessionGeneration_)return;
     reason=connectionBlocker();if(!reason.isEmpty()){localError_=reason;refresh();return;}
     // Connection and TX authorization are independent. Never inherit any arm.
     ++sessionGeneration_;armRequested_=false;controller_->stopTx();activeConfig_=config;
@@ -388,11 +389,11 @@ void CanDevicePanel::refresh(){
     const bool requestedActive=mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
     const bool liveActive=isActiveBench();
     const bool armed=physicalTxArmed(),arming=controller_->txArming();
-    modeBadge_->setText(liveActive?QStringLiteral("主动台架"):busy?QStringLiteral("正在连接"):requestedActive?QStringLiteral("主动配置"):QStringLiteral("默认监听"));
+    modeBadge_->setText(liveActive?QStringLiteral("主动台架"):isReceiving()?QStringLiteral("监听中"):busy?QStringLiteral("正在连接"):requestedActive?QStringLiteral("主动配置"):QStringLiteral("默认监听"));
     theme::setState(modeBadge_,liveActive||requestedActive?"warning":"info");
     modeWarning_->setText(requestedActive?QStringLiteral("主动台架可能参与 ACK / 错误处理，即使 TX 锁定。必须隔离、授权；另有独立发送授权。"):QStringLiteral("默认监听：禁止物理发送。设备真正静默行为须实机验证。"));
     theme::setState(modeWarning_,requestedActive?"warning":"muted");
-    start_->setText(requestedActive?QStringLiteral("确认连接台架"):QStringLiteral("确认连接监听"));
+    start_->setText(requestedActive?QStringLiteral("连接主动台架"):QStringLiteral("连接监听"));
     theme::setRole(start_,requestedActive?"danger":"primary");refreshTheme();
     const QString armWhy=armBlocker();
     arm_->setEnabled(armWhy.isEmpty());disarm_->setEnabled(liveActive);theme::setRole(disarm_,armed||arming||controller_->txPending()>0?"danger":"tool");

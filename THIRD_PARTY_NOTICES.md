@@ -13,7 +13,7 @@ The EXE-only CI artifact excludes Qt and Microsoft runtime DLLs, vendor SDKs, an
 
 ## Official ZLG USBCANFD-200U subset
 
-The four original Win64 compile-time headers and seven original runtime files come from the reviewed upstream CAN_lib.zip (x64 sample 2025-08-06). Their copyright, conditions and disclaimer apply independently of MIT. See the [source and SHA-256 inventory](third_party/zlg/200u-x64/README.md) and [original bilingual license](third_party/zlg/200u-x64/zlgcan%20License.txt). Binary setup/portable distributions retain that notice under licenses/zlg/; EXE-only artifacts include zlgcan License.txt and no vendor runtime files. No other ZLG model support or endorsement is implied. No Microsoft VC++ 2013 runtime, device driver, IDE or firmware is included; obtain required system prerequisites directly from their publishers.
+The four original Win64 compile-time headers and nine original runtime files come from the reviewed upstream CAN_lib.zip (x64 sample 2025-08-06). Their copyright, conditions and disclaimer apply independently of MIT. See the [source and SHA-256 inventory](third_party/zlg/200u-x64/README.md) and [original bilingual license](third_party/zlg/200u-x64/zlgcan%20License.txt). Binary setup/portable distributions retain that notice under licenses/zlg/. EXE-only artifacts include zlgcan License.txt and no vendor runtime files. No other ZLG model support or endorsement is implied. No Microsoft VC++ 2013 runtime, device driver, IDE or firmware is included. Obtain required system prerequisites directly from their publishers.
 
 ## Separate portable Windows package
 

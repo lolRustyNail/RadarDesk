@@ -28,6 +28,8 @@ ZLG_RUNTIME = {
     "zlgcan.dll": (310272, "ba5d526921a2b5c491bb1105ef045763b10d7d4f3780a9dcb7c111bf03cbc71c"),
     "kerneldlls/USBCANFD.dll": (342528, "219c820ee17523431cc62157340d1002da760ece0ede8835458930526ba5bcc4"),
     "kerneldlls/dll_cfg.ini": (2125, "2459fa27fbb5c3fab6b3134c798d2d2c8e8c6dc9ec5d1fd9d803799836205cfd"),
+    "kerneldlls/devices_property/can.xml": (25028, "a06be8bb0646f55cf9db2fba7d6fd641d6946a36eaf18c35db5988d2fb557e4f"),
+    "kerneldlls/devices_property/default/can.xml": (25028, "a06be8bb0646f55cf9db2fba7d6fd641d6946a36eaf18c35db5988d2fb557e4f"),
     "kerneldlls/devices_property/usbcanfd-200u.xml": (29091, "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94"),
     "kerneldlls/devices_property/default/usbcanfd-200u.xml": (29091, "e5cc3619a3034e7db85683fbe654d4f4884c633a41b8c8b0c9543ef64b1cab94"),
     "kerneldlls/devices_property/device_locale_strings.xml": (14409, "63dd7efa41842de5a0469601b39c44be789c306e6e9f99b285e13b9cc5f4570b"),
