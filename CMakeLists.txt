@@ -236,7 +236,7 @@ if(BUILD_TESTING)
     add_test(NAME replay_archive_find_tests COMMAND replay_archive_find_tests)
     set_tests_properties(replay_archive_find_tests PROPERTIES TIMEOUT 120)
 
-    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
+    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_ui)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)

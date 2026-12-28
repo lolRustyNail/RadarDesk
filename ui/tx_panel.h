@@ -95,6 +95,10 @@ class TxPanel : public QWidget {
     };
     bool readDraft(CanPacket &packet, QString &channel, QString &name, QString &error) const;
     void setMode();
+    void rememberSource(int mode);
+    void restoreSource(int mode);
+    void syncDbcIdentity();
+    void discardSourceMemory();
     void refreshMessages();
     void rebuildSignalEditors();
     void refreshPreview();
@@ -135,6 +139,16 @@ class TxPanel : public QWidget {
     bool themeReady_ = false, refreshingTheme_ = false;
     DbcDatabase databases_[2];
     QString labels_[2], paths_[2], unresolvedPaths_[2], loadErrors_[2];
+    // Transient per-source header. DBC values remain in their own table, RAW
+    // text is copied verbatim (including incomplete input); no authorization is cached.
+    struct SourceDraft {
+        QString channel, id, name, hex;
+        int ide = 0, frame = 0, trigger = 0, interval = 100, offset = 50;
+        bool brs = false, present = false;
+    };
+    SourceDraft sourceMemory_[2];
+    int displayedMode_ = -1;
+    bool internalSourceUpdate_ = false;
     enum class DbcEdit { None, Ready, Review, Unresolved };
     DbcEdit dbcEdit_ = DbcEdit::None;
     quint64 nextKey_ = 1, editingKey_ = 0, lastSingleKey_ = 0;

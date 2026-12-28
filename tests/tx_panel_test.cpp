@@ -10,6 +10,8 @@
 #include <QSplitter>
 #include <QComboBox>
 #include <QTableWidget>
+#include <QHeaderView>
+#include <QFontMetrics>
 #include <QJsonArray>
 #include <QMessageBox>
 #include <QTemporaryDir>
@@ -272,10 +274,13 @@ int main(int argc, char **argv) {
     check(prepared.id == 0x321 && prepared.fd && prepared.brs && !prepared.extended &&
               prepared.data == expected && prepared.data.size() == 12 && dlcForLen(prepared.data.size()) == 9,
           "prepared packet flags, exact payload, actual 12B and DLC9");
+    auto *liveSignals=panel.findChild<QTableWidget *>("txSignals");
+    const auto *liveLevel=qobject_cast<QLineEdit *>(liveSignals->cellWidget(0,1));
+    const auto *liveMode=qobject_cast<QComboBox *>(liveSignals->cellWidget(1,1));
+    const auto *liveValue=qobject_cast<QLineEdit *>(liveSignals->cellWidget(2,1));
     check(channel->currentText() == "CAN1" && mode->currentIndex() == 0 &&
-              panel.findChild<QLineEdit *>("signal_DemoLevel")->text() == "25" &&
-              panel.findChild<QComboBox *>("signal_Mode")->currentText() == "ACTIVE" &&
-              panel.findChild<QLineEdit *>("signal_DemoValue")->text() == "1000" &&
+              liveLevel && liveLevel->text() == "25" && liveMode && liveMode->currentText() == "ACTIVE" &&
+              liveValue && liveValue->text() == "1000" &&
               preview->text() == "32 01 03 E8 00 00 00 00 00 00 00 00" &&
               panel.findChild<QLabel *>("txValidation")->text().contains("DLC 9"),
           "real editor controls and pinned validation/preview reflect CAN1 DBC");
@@ -492,6 +497,19 @@ int main(int argc, char **argv) {
                                                        && w->isVisibleTo(&managed);};
             check(clickArea(ms)&&clickArea(grid)&&clickArea(managed.findChild<QPushButton*>("txStopAll")),
                   "manual send, bytes and STOP visible in normal editor");
+            const QFont oldHeader=mt->horizontalHeader()->font();
+            QFont larger=oldHeader; larger.setPointSize(13); mt->horizontalHeader()->setFont(larger);
+            for (int w : {900, 660, 1200}) {
+                managed.resize(w,520); app.processEvents(); app.processEvents();
+                const auto *counter=managed.findChild<QLabel*>("txPlanSummary");
+                const auto headerText=mt->horizontalHeaderItem(9)->text();
+                check(mt->columnWidth(9)>=QFontMetrics(larger).horizontalAdvance(headerText)+8 &&
+                      counter->fontMetrics().horizontalAdvance(counter->text())<=counter->contentsRect().width() &&
+                      counter->toolTip().contains(QStringLiteral("SDK")) && clickArea(ms) &&
+                      clickArea(managed.findChild<QPushButton*>("txStopAll")),
+                      "HEX heading and summary remain readable without shrinking text or covering actions");
+            }
+            mt->horizontalHeader()->setFont(oldHeader); managed.resize(940,550); app.processEvents();
         }
         ms->click(); waitMs(140);
         check(!confirmations && actual.size()==1 && actual.first().id==0x011 && actual.first().fd &&
@@ -743,10 +761,13 @@ int main(int argc, char **argv) {
         auto *payload=editor.findChild<QLineEdit *>("txRawHex");
         modeBox->setCurrentIndex(1); formatBox->setCurrentIndex(1); payload->setText("01 02");
         check(lengthBox->findData(64)<0,"classic editor offers only valid short lengths");
-        modeBox->setCurrentIndex(0); modeBox->setCurrentIndex(1);
-        check(formatBox->currentIndex()==0 && lengthBox->findData(64)>=0 && lengthBox->currentData().toInt()==2 &&
+        modeBox->setCurrentIndex(0);
+        check(formatBox->currentIndex()==0 && lengthBox->findData(64)>=0,
+              "long DBC switches to FD and refreshes permitted DLC lengths");
+        modeBox->setCurrentIndex(1);
+        check(formatBox->currentIndex()==1 && lengthBox->findData(64)<0 && lengthBox->currentData().toInt()==2 &&
               payload->text()=="01 02" && !offline.txArmed() && offline.health().txDepth==0,
-              "return from long DBC to RAW refreshes FD DLC choices without modifying any bytes or sending");
+              "RAW restores its original Classic format, matching DLC options and untouched bytes");
     }
     dialogGuard.stop();
     check(confirmations==0,"no editor, saved row or CAN CLI send confirmation dialogs");

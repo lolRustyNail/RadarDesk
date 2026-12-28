@@ -2,6 +2,8 @@
 #include "ui/tx_panel.h"
 #include "ui/theme.h"
 #include <QEvent>
+#include <QStyle>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QSplitter>
 #include <QScrollArea>
@@ -34,6 +36,7 @@
 #include <QFontDatabase>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 #include <QStyledItemDelegate>
 #include <QRegularExpressionValidator>
 #include <QLocale>
@@ -161,6 +164,81 @@ bool parsePayload(const QString &text, QByteArray &data) {
     }
     return true;
 }
+
+// The HEX column fills spare space but never shrinks below a legible heading
+// and a few bytes. When space is tight the table scrolls horizontally instead.
+class TxJobsTable final : public QTableWidget {
+  public:
+    explicit TxJobsTable(QWidget *parent) : QTableWidget(0, 10, parent) {}
+    void enablePayloadSizing() {
+        auto *header = horizontalHeader();
+        header->setSectionResizeMode(9, QHeaderView::Fixed);
+        connect(header, &QHeaderView::sectionResized, this, [this](int column, int, int) {
+            if (column != 9) scheduleFit();
+        });
+        connect(header, &QHeaderView::geometriesChanged, this, [this] { scheduleFit(); });
+        ready_ = true;
+        scheduleFit();
+    }
+  protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QTableWidget::resizeEvent(event);
+        scheduleFit();
+    }
+    void changeEvent(QEvent *event) override {
+        QTableWidget::changeEvent(event);
+        if (event->type() == QEvent::StyleChange || event->type() == QEvent::FontChange)
+            scheduleFit();
+    }
+  private:
+    void scheduleFit() {
+        if (!ready_ || pending_) return;
+        pending_ = true;
+        QTimer::singleShot(0,this,[this] {
+            pending_ = false;
+            auto *header = horizontalHeader();
+            QFont font = header->font();
+            font.setWeight(QFont::DemiBold);
+            const QFontMetrics metrics(font);
+            const int padding = 2*qMax(4,header->style()->pixelMetric(QStyle::PM_HeaderMargin))+8;
+            const int minimum = qMax(metrics.horizontalAdvance(horizontalHeaderItem(9)->text()),
+                                     fontMetrics().horizontalAdvance(QStringLiteral("00 00 00 00"))) + padding;
+            int remaining = viewport()->width();
+            for (int c=0; c<columnCount(); ++c)
+                if (c!=9 && !isColumnHidden(c)) remaining -= columnWidth(c);
+            const int width = qMax(minimum,remaining);
+            if (columnWidth(9)!=width) header->resizeSection(9,width);
+        });
+    }
+    bool ready_ = false, pending_ = false;
+};
+
+class TxSummaryLabel final : public QLabel {
+  public:
+    void showCounts(const QString &full, const QString &compact, const QString &count) {
+        full_ = full; compact_ = compact; count_ = count;
+        setAccessibleName(full);
+        fit();
+    }
+  protected:
+    void resizeEvent(QResizeEvent *event) override { QLabel::resizeEvent(event); fit(); }
+    void changeEvent(QEvent *event) override {
+        QLabel::changeEvent(event);
+        if (event->type()==QEvent::FontChange || event->type()==QEvent::StyleChange) fit();
+    }
+  private:
+    void fit() {
+        if (count_.isEmpty()) return;
+        const auto fm=fontMetrics();
+        const int available=contentsRect().width();
+        const int usefulMin=fm.horizontalAdvance(count_)+2;
+        if (minimumWidth()!=usefulMin) setMinimumWidth(usefulMin);
+        const QString display = fm.horizontalAdvance(full_)<=available ? full_
+            : fm.horizontalAdvance(compact_)<=available ? compact_ : count_;
+        if (text()!=display) setText(display);
+    }
+    QString full_, compact_, count_;
+};
 
 class HexByteDelegate final : public QStyledItemDelegate {
   public:
@@ -327,7 +405,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     planLayout->setSpacing(4);
     auto *planBar = new QHBoxLayout;
     planBar->addWidget(caption(QStringLiteral("发送列表"), plan, QStringLiteral("section")));
-    summary_ = new QLabel;
+    summary_ = new TxSummaryLabel;
     summary_->setObjectName(QStringLiteral("txPlanSummary"));
     summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     theme::setRole(summary_, QStringLiteral("muted"));
@@ -343,7 +421,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     }
     planBar->addWidget(newDraft);
     planLayout->addLayout(planBar);
-    jobsTable_ = new QTableWidget(0, 10, plan);
+    jobsTable_ = new TxJobsTable(plan);
     jobsTable_->setObjectName(QStringLiteral("txJobs"));
     jobsTable_->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("通道"),
                                           QStringLiteral("CAN ID"), QStringLiteral("字节/DLC"),
@@ -358,7 +436,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     columns->setMinimumSectionSize(42);
     columns->setSectionResizeMode(QHeaderView::Interactive);
     for (int c : {1,2,3,4,5,6,8}) columns->setSectionResizeMode(c,QHeaderView::ResizeToContents);
-    columns->setSectionResizeMode(9,QHeaderView::Stretch);
+    static_cast<TxJobsTable *>(jobsTable_)->enablePayloadSizing();
     jobsTable_->setColumnWidth(0,92);
     jobsTable_->setColumnHidden(4,!demoExamples_);
     auto *emptyLayout = new QVBoxLayout(jobsTable_->viewport());
@@ -938,12 +1016,7 @@ void TxPanel::setWorkspaceBinding(const QString &requested, bool online, quint64
         channel_->setEnabled(false);
     }
     if (changedChannel) {
-        clearEditing();
-        mode_->setCurrentIndex(1);
-        id_->clear();
-        rawHex_->clear();
-        trigger_->setCurrentIndex(0);
-        brs_->setChecked(false);
+        resetEditor();
         refreshMessages();
         message_->setCurrentIndex(-1);
         rebuildSignalEditors();
@@ -1191,13 +1264,11 @@ void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirector
             jobs_.append(j);
         }
     }
-    if (managedBinding_) {
-        // The editor is transient. Never carry a prior project's unsaved frame,
-        // even when the new project uses the same channel and device session.
-        resetEditor();
-        jobsTable_->clearSelection();
-        jobsTable_->setCurrentCell(-1, -1);
-    }
+    // Opening a project never brings back unsaved state from either source,
+    // including when the next project uses the same endpoint or the demo workspace.
+    resetEditor();
+    jobsTable_->clearSelection();
+    jobsTable_->setCurrentCell(-1, -1);
     refreshGate();
     QString msg = QStringLiteral("项目草稿已载入（未运行），%1 条有效").arg(jobs_.size());
     if (rejected)
@@ -1276,7 +1347,13 @@ bool TxPanel::prepareDbcDraft(const QString &channel, quint32 id, bool extended,
     if (messageIndex < 0)
         return fail(QStringLiteral("DBC 报文索引无效"));
 
-    // This is a fresh editor context, never an edit of a persisted task.
+    // This is a fresh DBC editor, not a conversion of an unrelated RAW frame.
+    if (!editingKey_ && displayedMode_ == 1 && channel_->currentText() == channel)
+        rememberSource(1);
+    else if (editingKey_ || channel_->currentText() != channel)
+        discardSourceMemory();
+    sourceMemory_[0] = {};
+    const QScopedValueRollback<bool> internal(internalSourceUpdate_, true);
     clearEditing();
     jobsTable_->clearSelection();
     jobsTable_->setCurrentCell(-1, -1);
@@ -1331,6 +1408,7 @@ bool TxPanel::prepareDbcDraft(const QString &channel, quint32 id, bool extended,
     return true;
 }
 void TxPanel::refreshMessages() {
+    sourceMemory_[0] = {}; // new mapping/channel: its previous DBC fields no longer exist
     {
         QSignalBlocker b(message_);
         message_->clear();
@@ -1351,8 +1429,48 @@ void TxPanel::refreshMessages() {
     rebuildSignalEditors();
     refreshPreview();
 }
+void TxPanel::discardSourceMemory() {
+    sourceMemory_[0] = {}; sourceMemory_[1] = {};
+}
+void TxPanel::rememberSource(int mode) {
+    if (mode < 0 || mode > 1) return;
+    auto &d=sourceMemory_[mode];
+    d.channel=channel_->currentText(); d.id=id_->text(); d.name=name_->text();
+    d.hex=mode==1 ? rawHex_->text() : QString(); d.ide=idFormat_->currentIndex();
+    d.frame=frame_->currentIndex(); d.brs=brs_->isChecked(); d.trigger=trigger_->currentIndex();
+    d.interval=interval_->value(); d.offset=offset_->value(); d.present=true;
+}
+void TxPanel::restoreSource(int mode) {
+    const auto &d=sourceMemory_[mode];
+    const bool known=d.present && d.channel==channel_->currentText();
+    name_->setText(known ? d.name : QString());
+    frame_->setCurrentIndex(known ? d.frame : 0);
+    brs_->setChecked(known && d.brs && frame_->currentIndex()==0);
+    trigger_->setCurrentIndex(known ? d.trigger : 0);
+    interval_->setValue(known ? d.interval : 100);
+    offset_->setValue(known ? d.offset : 50);
+    if (mode==1) {
+        idFormat_->setCurrentIndex(known ? d.ide : 0);
+        id_->setText(known ? d.id : QString());
+        rawHex_->setText(known ? d.hex : QString());
+    } else {
+        // RAW controls must never supply any part of a DBC frame. Its selected
+        // message and all in-progress physical field edits live in the DBC page.
+        syncDbcIdentity();
+    }
+}
 void TxPanel::setMode() {
-    const bool dbc = mode_->currentIndex() == 0;
+    const int target=mode_->currentIndex();
+    const bool switched=displayedMode_>=0 && displayedMode_!=target;
+    if (switched && editingKey_ && !internalSourceUpdate_) {
+        const QSignalBlocker lock(mode_);
+        mode_->setCurrentIndex(displayedMode_);
+        return; // change source via New, not by relabelling a saved row
+    }
+    const bool restore=switched && !internalSourceUpdate_;
+    if (restore) rememberSource(displayedMode_);
+    displayedMode_=target;
+    const bool dbc = target == 0;
     page_->setCurrentIndex(dbc ? 0 : 1);
     for (int i=0; i<page_->count(); ++i)
         page_->widget(i)->setSizePolicy(QSizePolicy::Expanding,
@@ -1360,9 +1478,24 @@ void TxPanel::setMode() {
     page_->updateGeometry();
     id_->setReadOnly(dbc);
     idFormat_->setEnabled(!dbc);
-    if (dbc)
+    if (restore)
+        restoreSource(target);
+    else if (dbc)
         rebuildSignalEditors();
     refreshPreview();
+}
+void TxPanel::syncDbcIdentity() {
+    const auto &messages=databases_[currentDbIndex()].messages();
+    const int idx=message_->currentIndex();
+    const QSignalBlocker bi(id_), bf(idFormat_);
+    if (idx<0 || idx>=messages.size()) {
+        id_->clear(); idFormat_->setCurrentIndex(0);
+        return;
+    }
+    const auto &m=messages.at(idx);
+    id_->setText(formatId(m.id)); idFormat_->setCurrentIndex(m.extended ? 1 : 0);
+    if (m.length>8) frame_->setCurrentIndex(0);
+    brs_->setEnabled(frame_->currentIndex()==0);
 }
 void TxPanel::rebuildSignalEditors() {
     signalEditors_.clear();
@@ -1371,16 +1504,8 @@ void TxPanel::rebuildSignalEditors() {
     if (idx < 0 || idx >= databases_[currentDbIndex()].messages().size())
         return;
     const DbcMessage &m = databases_[currentDbIndex()].messages().at(idx);
-    if (mode_->currentIndex() == 0) {
-        // A long DBC message may force Classic -> FD. Let the RAW payload
-        // editor observe that format change so its next DLC menu is accurate.
-        const QSignalBlocker bi(id_), bf(idFormat_);
-        id_->setText(formatId(m.id));
-        idFormat_->setCurrentIndex(m.extended ? 1 : 0);
-        if (m.length > 8)
-            frame_->setCurrentIndex(0);
-        brs_->setEnabled(frame_->currentIndex() == 0);
-    }
+    if (mode_->currentIndex() == 0)
+        syncDbcIdentity();
     signalTable_->setRowCount(m.fields.size());
     const bool demo = labels_[currentDbIndex()] == QStringLiteral("Demo_Radar · 合成");
     for (int i = 0; i < m.fields.size(); ++i) {
@@ -1640,6 +1765,8 @@ void TxPanel::clearWorkspaceDrafts() {
     notice_->setText(QStringLiteral("已清空发送控件草稿；工程 DBC 映射保留。"));
 }
 void TxPanel::resetEditor() {
+    const QScopedValueRollback<bool> internal(internalSourceUpdate_,true);
+    discardSourceMemory();
     clearEditing();
     mode_->setCurrentIndex(1);
     idFormat_->setCurrentIndex(0);
@@ -1663,7 +1790,7 @@ TxPanel::Job *TxPanel::findJob(quint64 key) {
 void TxPanel::updateEditorConstraints() {
     const bool protectedSource = dbcEdit_ != DbcEdit::None;
     const bool resolved = dbcEdit_ != DbcEdit::Unresolved;
-    mode_->setEnabled(!protectedSource);
+    mode_->setEnabled(!editingKey_);
     channel_->setEnabled(!managedBinding_ && !protectedSource);
     message_->setEnabled(!protectedSource);
     page_->setEnabled(resolved);
@@ -1689,6 +1816,8 @@ void TxPanel::editJob(quint64 key) {
     auto *j = findJob(key);
     if (!j || active(*j) || !draftChannelAllowed(j->channel))
         return;
+    const QScopedValueRollback<bool> internal(internalSourceUpdate_,true);
+    discardSourceMemory();
     editingKey_ = key;
     dbcEdit_ = DbcEdit::None;
     updateEditorConstraints();
@@ -2129,16 +2258,19 @@ void TxPanel::refreshSummary() {
         queued += j.queued;
         published += j.published;
     }
-    summary_->setText(!demoExamples_ ? QStringLiteral("%1 条  ·  入队 %2  /  SDK 接受 %3").arg(jobs_.size()).arg(queued).arg(published)
+    const QString full = !demoExamples_ ? QStringLiteral("%1 条  ·  入队 %2  /  SDK 接受 %3").arg(jobs_.size()).arg(queued).arg(published)
                           : QStringLiteral("%1 条 · 运行 %2 · 序列 %3 · 待复核 %4  |  累计接受 %5 / 发布 %6")
                           .arg(jobs_.size())
                           .arg(activeCount)
                           .arg(sequenceCount)
                           .arg(invalid)
                           .arg(queued)
-                          .arg(published));
+                          .arg(published);
+    const QString count=QStringLiteral("%1 条").arg(jobs_.size());
+    static_cast<TxSummaryLabel *>(summary_)->showCounts(full,
+        QStringLiteral("%1 · %2/%3").arg(count).arg(queued).arg(published),count);
     summary_->setToolTip(
-        summary_->text() +
+        full +
         QStringLiteral(
             "\n任务计数为中央队列接受及 UI 观测结果；真实台架仅表示 SDK 接受，不表示实际 CAN ACK。"));
 }
