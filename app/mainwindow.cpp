@@ -2755,7 +2755,9 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     if (serialPanel_)
         serialPanel_->closePort();
 #endif
-    triggerPanel_->resetScene();
+    // Validation may fail or be cancelled. Passive rule state and its hit
+    // list belong to the current scene; EventHub::reset clears them when
+    // the validated replay is actually installed. TX was already stopped.
     openingReplayPath_ = normalized;
     // Associate attempts only with the same bounded preflight summary;
     // this observation never replaces the full EventHub validation.

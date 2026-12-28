@@ -2,6 +2,7 @@
 #include "app/session_result_regression.h"
 #include "app/mainwindow.h"
 #include "ui/session_manager.h"
+#include "ui/fault_trigger_panel.h"
 #include <QApplication>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -18,6 +19,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -196,7 +198,30 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
               hash(path) != originalHash, "same size, mtime, footer declaration; changed valid body byte");
     const auto changedHash = hash(path);
     check(select("audit-mutable", 100), "bounded summary still matches before explicit new verification");
+    // Only passive RX observation is enabled; never arm a device or use TX.
+    auto *rules = w.findChild<FaultTriggerPanel *>("faultTriggerPanel");
+    auto *enableRules = w.findChild<QPushButton *>("faultTriggerArm");
+    auto *hits = w.findChild<QTableWidget *>("faultHitsTable");
+    const auto seedPassiveHit = [&] {
+        if (!rules || !enableRules || !hits || rules->armed()) return false;
+        if (!rules->setRules({TriggerRule{QStringLiteral("Synthetic"), QStringLiteral("NOTE"),
+                                          TriggerRole::CanLog, {}, false, 100}})) return false;
+        enableRules->click();
+        TriggerObservation o;
+        o.role = TriggerRole::CanLog;
+        o.channel = QStringLiteral("CAN0");
+        o.sourceKey = QStringLiteral("synthetic/rx");
+        o.text = QStringLiteral("NOTE fixture");
+        o.epoch = o.firstSeq = o.lastSeq = 1;
+        o.firstMonoNs = o.lastMonoNs = 100;
+        o.complete = true;
+        rules->observe(o);
+        return rules->armed() && hits->rowCount() == 1 && locked(w);
+    };
+    check(seedPassiveHit(), "passive observer and one synthetic hit in original scene");
     const auto failure = clickAndDismiss(open, false);
+    check(rules && rules->armed() && hits && hits->rowCount() == 1,
+          "failed replay open preserves current passive rule and hit");
     check(failure.sawWarning && failure.warning.contains("checksum", Qt::CaseInsensitive) &&
               !w.hub()->replayMode() && locked(w), "real full replay rejects same-summary body change");
     check(!select("audit-mutable", 100) && table->model()->rowCount() == 0,
@@ -223,6 +248,8 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
               select("audit-mutable", -1) && displayed().contains(QStringLiteral("未校验")),
           "changed summary clears previous result instead of certifying replacement");
     check(click(open) && w.hub()->replayMode() && locked(w), "explicit repaired fixture reopens after strict validation");
+    check(rules && !rules->armed() && hits && hits->rowCount() == 0,
+          "successful replay scene switch disarms passive rules and clears old hits");
     w.hub()->leaveReplay();
     check(select("audit-mutable", 100) && displayed().contains(QStringLiteral("曾成功回放")),
           "new completed success restores historical-open result");
@@ -233,7 +260,10 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
         return 1;
     w.hub()->leaveReplay();
     check(select("audit-cancellable", 100), "larger fixture success visible before cancellation");
+    check(seedPassiveHit(), "fresh passive observer and hit before cancelled attempt");
     const auto cancelled = clickAndDismiss(open, true);
+    check(rules && rules->armed() && hits && hits->rowCount() == 1,
+          "cancelled replay open preserves current passive rule and hit");
     check(cancelled.clickedCancel && cancelled.sawWarning && cancelled.warning.contains(QStringLiteral("已取消")) &&
               locked(w) && !w.hub()->replayMode(), "actual progress cancellation leaves replay unapplied");
     check(select("audit-cancellable", 100) && displayed().contains(QStringLiteral("曾成功回放")) &&
