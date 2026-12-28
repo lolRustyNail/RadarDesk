@@ -225,6 +225,7 @@ class MainWindow final : public QMainWindow {
     void chooseWorkspaceView();
     void showWorkspaceDevice(const QString &id);
     void ensureWorkspaceView(ViewKind kind);
+    void openPhysicalEndpointTrace(const QString &endpointId);
     void updateWorkspaceTree();
     void workspaceTreeMenu(const QPoint &);
     void syncWorkspaceDevices();

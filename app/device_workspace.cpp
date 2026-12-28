@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "app/endpoint_navigation.h"
 #include "core/workspace_device_settings.h"
 #include "ui/device_workspace_widgets.h"
 #include "ui/free_workspace_canvas.h"
@@ -282,7 +283,27 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         if(!id.isEmpty())chooseEditWorkspaceDevice(id);else statusBar()->showMessage(QStringLiteral("请先在设备树选择一个设备"),3000);
     });
     dev->addSeparator();
-    auto *manageDbc=dev->addAction(QStringLiteral("DBC 数据库管理"),this,&MainWindow::showDbcBrowser);
+    auto *manageDbc = dev->addAction(QStringLiteral("DBC 数据库管理"), this, [this] {
+        // Only this user command carries the Explorer's explicit, visible selection.
+        // Other DBC entry points, replay readers and the dictionary's own tab retain their context.
+        QString channel;
+        if (!hub_->replayMode() && tree_ && tree_->isVisible()) {
+            const auto selected = tree_->selectedItems();
+            auto *item = tree_->currentItem();
+            if (selected.size() == 1 && item == selected.front() && !item->isHidden() &&
+                tree_->visualItemRect(item).intersects(tree_->viewport()->rect())) {
+                const auto key = item->data(0, Qt::UserRole).toString();
+                if (key.startsWith("endpoint:")) {
+                    const auto ep = registry_.endpoint(key.mid(9));
+                    if (ep && ep->kind == DeviceKind::Zlg200U)
+                        channel = ep->channel;
+                }
+            }
+        }
+        showDbcBrowser();
+        if (!channel.isEmpty())
+            dbcBrowser_->setChannel(channel);
+    });
     manageDbc->setObjectName("manageDbcMappings");
     auto *viewsMenu=menuBar()->addMenu(QStringLiteral("控件"));
     viewMenu_=viewsMenu;
@@ -932,6 +953,37 @@ void MainWindow::showWorkspaceDevice(const QString &id) {
     dock->show();dock->raise();
     resizeDocks({dock},{qMin(460,qMax(350,width()/3))},Qt::Horizontal);
     syncActivityRail();
+}
+void MainWindow::openPhysicalEndpointTrace(const QString &endpointId) {
+    const auto endpoint = registry_.endpoint(endpointId);
+    if (!deviceFirst_ || hub_->replayMode() || !endpoint || endpoint->kind != DeviceKind::Zlg200U) {
+        statusBar()->showMessage(QStringLiteral("该物理端点已不可用，或正在回放；未更改任何接收窗。"), 4000);
+        return;
+    }
+    const auto views = registry_.views();
+    QSet<QString> visible;
+    for (const auto &v : views)
+        if (v.kind == ViewKind::Trace && workspaceViewVisible(v.id, true))
+            visible.insert(v.id);
+    const auto match = readerForEndpoint(views, endpointId, workspaceCompactTarget(), visible);
+    if (!match.isEmpty()) {
+        showWorkspaceView(match);
+        return;
+    }
+    QString id, err;
+    if (!addWorkspaceView(ViewKind::Trace, {}, {}, &id, &err)) {
+        statusBar()->showMessage(warnText(err), 4000);
+        return;
+    }
+    // Preserve every existing blank/filtered/differently bound reader. Only the new view may be bound.
+    if (hub_->replayMode() || !registry_.endpoint(endpointId) || !bindWorkspaceView(id, endpointId, &err)) {
+        removeWorkspaceView(id);
+        statusBar()->showMessage(warnText(err), 4000);
+        return;
+    }
+    showWorkspaceView(id);
+    statusBar()->showMessage(
+        QStringLiteral("已打开 %1 接收窗。此操作不会连接设备或发送报文。").arg(endpoint->channel), 3000);
 }
 void MainWindow::ensureWorkspaceView(ViewKind kind) {
     for(const auto &v:registry_.views())if(v.kind==kind){showWorkspaceView(v.id);return;}
@@ -1591,12 +1643,18 @@ void MainWindow::workspaceTreeMenu(const QPoint &pos) {
         if(key.startsWith("endpoint:")){auto ep=registry_.endpoint(key.mid(9));if(!ep)return;id=ep->deviceId;}
         if(!registry_.device(id))return;
         const auto endpoint = key.startsWith("endpoint:") ? registry_.endpoint(key.mid(9)) : std::optional<EndpointProfile>{};
-        QAction *dbcAction = nullptr;
+        QAction *dbcAction = nullptr, *receiveAction = nullptr;
         if(endpoint && endpoint->kind == DeviceKind::Zlg200U &&
            (endpoint->channel == QStringLiteral("CAN0") || endpoint->channel == QStringLiteral("CAN1"))) {
             const auto ch = endpoint->channel;
             const auto op = !tx_->dbcLoadError(ch).isEmpty() ? QStringLiteral("重新关联 DBC…") :
                             tx_->configuredDbcPath(ch).isEmpty() ? QStringLiteral("导入 DBC…") : QStringLiteral("更换 DBC…");
+            receiveAction = menu.addAction(theme::icon(iconName(ViewKind::Trace)),
+                                           hub_->replayMode()
+                                               ? QStringLiteral("在 %1 打开 CAN 接收（回放时不可用）").arg(ch)
+                                               : QStringLiteral("在 %1 打开 CAN 接收").arg(ch));
+            receiveAction->setObjectName("endpointOpenCanRx");
+            receiveAction->setEnabled(!hub_->replayMode());
             dbcAction = menu.addAction(theme::icon("database"), ch + QStringLiteral(" · ") + op);
             dbcAction->setObjectName("endpointImportDbc");
             menu.addSeparator();
@@ -1605,7 +1663,8 @@ void MainWindow::workspaceTreeMenu(const QPoint &pos) {
         auto *edit=menu.addAction(QStringLiteral("编辑名称 / 物理标识…"));
         auto *remove=menu.addAction(QStringLiteral("移除设备配置（解除相关绑定）"));
         auto *selected=menu.exec(tree_->viewport()->mapToGlobal(pos));
-        if(dbcAction && selected==dbcAction) {
+        if(receiveAction && selected==receiveAction)openPhysicalEndpointTrace(endpoint->id);
+        else if(dbcAction && selected==dbcAction) {
             if(registry_.endpoint(endpoint->id)) chooseDbcForChannel(endpoint->channel);
         }else if(selected==cfg)showWorkspaceDevice(id);
         else if(selected==edit)chooseEditWorkspaceDevice(id);

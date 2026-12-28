@@ -98,6 +98,7 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
+target_sources(RadarDesk PRIVATE app/endpoint_navigation.h app/endpoint_navigation_audit.cpp app/endpoint_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h)
 target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
@@ -321,6 +322,12 @@ if(BUILD_TESTING)
     set_tests_properties(archive_find_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME archive_find_hidpi COMMAND RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(archive_find_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
+    add_test(NAME endpoint_navigation_gui COMMAND RadarDesk --endpoint-navigation-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/endpoint-light")
+    add_test(NAME endpoint_navigation_hidpi COMMAND RadarDesk --endpoint-navigation-audit --theme dark --window-size 900x520 --font-size 11
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/endpoint-dark-150")
+    set_tests_properties(endpoint_navigation_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 75)
+    set_tests_properties(endpoint_navigation_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME asc_import_gui COMMAND RadarDesk --asc-import-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/asc-import-light")
     add_test(NAME asc_import_hidpi COMMAND RadarDesk --asc-import-audit --theme dark --font-size 11 --window-size 900x520
