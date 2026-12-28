@@ -26,6 +26,8 @@
 #include "app/trace_signal_link_audit.h"
 #include "app/asc_import_audit.h"
 #include "app/replay_provenance_ui_audit.h"
+#include "app/replay_health_ui_audit.h"
+#include "app/rx_flag_provenance_audit.h"
 #include "app/bookmark_identity_audit.h"
 #include "app/endpoint_navigation_audit.h"
 #include "drivers/can_device_panel.h"
@@ -178,6 +180,13 @@ int main(int argc, char **argv) {
         "replay-provenance-ui-audit",
         "Test real offline replay observation/source labels and unchanged CSV semantics.");
     parser.addOption(replayProvenanceUiAudit);
+    QCommandLineOption replayHealthUiAudit(
+        "replay-health-ui-audit", "Exercise actual Health and status declaration semantics; offline only.");
+    parser.addOption(replayHealthUiAudit);
+    QCommandLineOption rxFlagProvenanceAudit(
+        "rx-flag-provenance-audit",
+        "Verify read-only original CAN flags and length/code presentation without transport.");
+    parser.addOption(rxFlagProvenanceAudit);
     QCommandLineOption bookmarkIdentityAudit(
         "bookmark-identity-audit",
         "Test persistent archive bookmark identity and explicit migration; offline only.");
@@ -245,7 +254,7 @@ int main(int argc, char **argv) {
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) ||
                                 parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) ||
                                 parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) ||
-                                parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(txDraftExchangeAudit);
+                                parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(txDraftExchangeAudit) || parser.isSet(replayHealthUiAudit) || parser.isSet(rxFlagProvenanceAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -316,6 +325,10 @@ int main(int argc, char **argv) {
     if(parser.isSet(endpointAudit))return rd::runEndpointNavigationAudit(w,parser.value(captures));
     if (parser.isSet(bookmarkIdentityAudit))
         return rd::runBookmarkIdentityAudit(w, parser.value(captures));
+    if (parser.isSet(rxFlagProvenanceAudit))
+        return rd::runRxFlagProvenanceAudit(w, parser.value(captures));
+    if (parser.isSet(replayHealthUiAudit))
+        return rd::runReplayHealthUiAudit(w, parser.value(captures));
     if (parser.isSet(replayProvenanceUiAudit))
         return rd::runReplayProvenanceUiAudit(w, parser.value(captures));
     if(parser.isSet(ascAudit))return rd::runAscImportAudit(w,parser.value(captures));

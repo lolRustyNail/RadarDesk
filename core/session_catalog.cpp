@@ -353,6 +353,12 @@ bool SessionCatalog::setDirectory(const QString &input, QString *error) {
     return true;
 }
 bool SessionCatalog::addSessionPath(const QString &input, QString *error) {
+    if (!registerPath(input, error))
+        return false;
+    refresh();
+    return true;
+}
+bool SessionCatalog::registerPath(const QString &input, QString *error) {
     if (error)
         error->clear();
     QString p;
@@ -363,20 +369,18 @@ bool SessionCatalog::addSessionPath(const QString &input, QString *error) {
         return fail(error, QStringLiteral("请选择 .jsonl 或 .asc 会话文件。"));
     const QString key = pathKey(p);
     for (const auto &old : m_registered)
-        if (pathKey(old) == key) {
-            refresh();
+        if (pathKey(old) == key)
             return true;
-        }
     if (m_registered.size() >= MaxRegisteredSessions)
         return fail(error, QStringLiteral("当前显式登记会话已达 128 条。"));
     m_registered.insert(p);
-    refresh();
     return true;
 }
-bool SessionCatalog::markValidated(const QString &input, const SessionInfo *before) {
-    return recordAttempt(input, QString(), before);
+bool SessionCatalog::markValidated(const QString &input, const SessionInfo *before, Registration registration) {
+    return recordAttempt(input, QString(), before, registration);
 }
-bool SessionCatalog::markReplayFailed(const QString &input, const QString &reason, const SessionInfo *before) {
+bool SessionCatalog::markReplayFailed(const QString &input, const QString &reason, const SessionInfo *before,
+                                      Registration registration) {
     QString problem = reason;
     for (auto &c : problem)
         if (QChar(c).category() == QChar::Other_Control)
@@ -384,9 +388,15 @@ bool SessionCatalog::markReplayFailed(const QString &input, const QString &reaso
     problem = problem.simplified().left(400);
     if (problem.isEmpty())
         problem = QStringLiteral("回放打开未完成（具体原因未知）");
-    return recordAttempt(input, problem, before);
+    return recordAttempt(input, problem, before, registration);
 }
-bool SessionCatalog::recordAttempt(const QString &input, const QString &failure, const SessionInfo *before) {
+bool SessionCatalog::recordAttempt(const QString &input, const QString &failure, const SessionInfo *before,
+                                   Registration registration) {
+    // Registration only changes the explicit path set. The single refresh below
+    // still re-inspects every visible file, including the selected one. A full
+    // registration list need not prevent a result on an already visible row.
+    if (registration == Registration::IncludePath)
+        registerPath(input, nullptr);
     const auto s = inspect(input);
     const auto key = pathKey(s.path);
     // Never attach a completed attempt to a visibly different file summary.

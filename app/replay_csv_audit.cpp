@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app/replay_csv_audit.h"
 #include "app/mainwindow.h"
+#include "ui/session_manager.h"
 #include "tests/archive_find_fixture.h"
 #include "tests/replay_csv_fixture.h"
 #if (defined(Q_OS_WIN) && QT_POINTER_SIZE == 8) || defined(RD_TEST_UPDATE_SAVE_COMBINATION)
@@ -18,6 +19,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTimer>
@@ -178,6 +180,31 @@ int runReplayCsvAudit(MainWindow &w) {
     const auto fixtureHash=hashFile(fakeState->stagedPath);
     if(fixtureHash.isEmpty())return 1;
 #endif
+    // Combine the real session-center model with the full replay/CSV entry.
+    // The catalog retains only prior strict-open evidence; health and flag
+    // provenance belongs to the exact currently installed archive.
+    w.showSessions();qApp->processEvents();
+    auto *catalog=w.findChild<SessionManager *>("sessionManagerPage");
+    auto *catalogTable=catalog?catalog->findChild<QTableView *>("sessionTable"):nullptr;
+    if(!catalog||!catalogTable||!catalog->setDirectory(dir.path()))return 1;
+    QObject catalogLifetime;
+    int catalogResets=0;
+    QObject::connect(catalogTable->model(),&QAbstractItemModel::modelReset,&catalogLifetime,[&]{++catalogResets;});
+    const auto statusFor=[&](const QString &path){
+        const auto name=QFileInfo(path).fileName();
+        auto *model=catalogTable->model();
+        for(int r=0;r<model->rowCount();++r)
+            if(model->index(r,0).data().toString()==name)return model->index(r,1).data().toString();
+        return QString{};
+    };
+    const auto fdEvidence=[&](bool external){
+        int fd=0;
+        for(const auto &e:w.hub()->snapshot()) if(!e.serial&&e.can.fd){
+            ++fd;
+            if(e.archivedEsiDeclared!=external||e.can.esi!=external)return false;
+        }
+        return fd>0;
+    };
     if (!w.openReplayAt(original, &why)) {
         qCritical() << why;
         return 1;
@@ -188,6 +215,12 @@ int runReplayCsvAudit(MainWindow &w) {
         qInfo() << (yes ? "PASS" : "FAIL") << text;
         failures += !yes;
     };
+    const auto nativeLoss=w.hub()->replayDeclaredLosses();
+    check(catalogResets==1&&statusFor(original).contains(QStringLiteral("曾成功回放"))&&
+          w.hub()->replayArchiveSchema()==2&&nativeLoss.archiveAvailable&&nativeLoss.record==std::optional<quint64>(0)&&
+          !nativeLoss.ingress&&!nativeLoss.display&&!nativeLoss.externalCan&&fdEvidence(false),
+          "single actual catalog refresh for native full open; mandatory zero vs undeclared loss and historical absent FD ESI are distinct");
+    catalogResets=0;
     const auto noStages = [&] {
         return QDir(dir.path())
             .entryList({".radardesk-csv-*"}, QDir::Files | QDir::Hidden | QDir::System)
@@ -213,6 +246,9 @@ int runReplayCsvAudit(MainWindow &w) {
             << "bytes" << contents.size() << "worker-time heartbeat ticks" << success.ticks;
     check(noStages() && w.hub()->replayArchive() == archive && !w.hub()->txArmed(),
           "successful export leaves no temp and no scene/TX mutation");
+    check(catalogResets==0&&statusFor(original).contains(QStringLiteral("曾成功回放"))&&
+          w.hub()->replayDeclaredLosses().record==nativeLoss.record&&fdEvidence(false),
+          "background CSV does not republish catalog evidence or alter exact native health/FD provenance");
     const auto cancelOut = dir.filePath("cancel.csv");
     const auto cancel = exercise(w, cancelOut, original, Action::Cancel);
     check(cancel.action && !cancel.error && cancel.noPartial && !QFileInfo::exists(cancelOut) && noStages(),
@@ -250,6 +286,9 @@ int runReplayCsvAudit(MainWindow &w) {
           "switching session during export cannot publish a stale file");
     check(busyReplay&&busyCleanup&&!w.property("csvExportInProgress").toBool()&&w.updateInstallIdle(),
           "installer idle gate refuses ongoing export and post-switch cancellation until worker/stage cleanup");
+    check(!w.hub()->replayDeclaredLosses().archiveAvailable&&w.hub()->replayArchiveSchema()==-1&&
+          statusFor(original).contains(QStringLiteral("曾成功回放"))&&hashFile(original)==before,
+          "cancelled CSV and replay exit clear current archive provenance without erasing prior catalog result");
 #if (defined(Q_OS_WIN) && QT_POINTER_SIZE == 8) || defined(RD_TEST_UPDATE_SAVE_COMBINATION)
     const bool saved=chooseInstall(*update,false)&&update->result()==QDialog::Accepted&&updateSaves==1&&
         QFileInfo::exists(updateProject)&&!updates::pendingInstall&&hashFile(original)==before&&noStages();
@@ -269,10 +308,17 @@ int runReplayCsvAudit(MainWindow &w) {
     // accidentally get the native mono_ns column while being exported by the same worker.
     const auto asc = dir.filePath("synthetic.asc"), ascCsv = dir.filePath("external.csv"),
                ascCancel = dir.filePath("external-cancel.csv");
+    catalogResets=0;
     if (!replay_csv_fixture::writeAsc(asc) || !w.openReplayAt(asc, &why)) {
         qCritical() << why;
         return 1;
     }
+    const auto ascLoss=w.hub()->replayDeclaredLosses();
+    check(catalogResets==1&&statusFor(asc).contains(QStringLiteral("曾只读打开"))&&
+          statusFor(original).contains(QStringLiteral("曾成功回放"))&&w.hub()->replayArchiveSchema()==0&&
+          ascLoss.archiveAvailable&&!ascLoss.record&&!ascLoss.ingress&&!ascLoss.display&&!ascLoss.externalCan&&
+          fdEvidence(true),
+          "single catalog publication of distinct ASC source; all file loss fields unknown, explicit FD ESI retained");
     const auto ascSource = hashFile(asc);
     const auto ascSaved = exercise(w, ascCsv, asc, Action::Save);
     const auto ascBytes = read(ascCsv);

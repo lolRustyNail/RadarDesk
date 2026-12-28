@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ui/channel_stats.h"
 #include "ui/replay_observation.h"
+#include "ui/replay_health_labels.h"
 #include "ui/theme.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -283,6 +284,7 @@ QLabel *makeMetricCard(QHBoxLayout *layout, const QString &caption, const QStrin
     content->setContentsMargins(9, 5, 9, 5);
     content->setSpacing(2);
     auto *label = new QLabel(caption);
+    label->setObjectName("observationMetricCaption");
     theme::setRole(label, "muted");
     label->setWordWrap(true);
     auto *value = new QLabel(QStringLiteral("—"));
@@ -366,6 +368,7 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
                                     QStringLiteral("自本面板清空后实际观测到的独立逻辑来源"));
     lossMetric_ = makeMetricCard(summary, QStringLiteral("系统丢弃 · 入口/显示/记录"),
                                  QStringLiteral("系统累计分层计数，不可简单相加；非统计窗或物理总线错误"));
+    lossMetric_->setObjectName("channelStatsLossValue");
     auto *metricStrip = new QWidget(this);
     metricStrip->setProperty("rdRole", "section");
     summary->setContentsMargins(0, 1, 0, 1);
@@ -414,6 +417,7 @@ ChannelStatsPanel::ChannelStatsPanel(EventHub *hub, QWidget *parent) : QWidget(p
     talkers_->setItemDelegateForColumn(3, new ShareDelegate(talkers_));
     layout->addWidget(talkers_, 1);
     healthLabel_ = new QLabel;
+    healthLabel_->setObjectName("channelStatsLossDetail");
     healthLabel_->setWordWrap(true);
     theme::setRole(healthLabel_, "muted");
     layout->addWidget(healthLabel_);
@@ -530,11 +534,18 @@ void ChannelStatsPanel::refresh() {
     eventsMetric_->setText(rate(totalEvents, snap.windowSeconds));
     payloadMetric_->setText(rate(totalPayload, snap.windowSeconds));
     sourcesMetric_->setText(QString::number(snap.rows.size()));
-    lossMetric_->setText(asc ? QStringLiteral("未知")
-                             : QStringLiteral("%1 / %2 / %3")
-                                   .arg(health_.ingressDropped)
-                                   .arg(health_.displayDropped)
-                                   .arg(health_.recordDropped));
+    const auto declared = hub_ ? hub_->replayDeclaredLosses() : EventHub::ReplayDeclaredLosses{};
+    if (auto *caption = lossMetric_->parentWidget()->findChild<QLabel *>("observationMetricCaption"))
+        caption->setText(replay ? QStringLiteral("档案声明 · 入口/显示/记录")
+                                : QStringLiteral("系统丢弃 · 入口/显示/记录"));
+    lossMetric_->setText(replay ? replay_health::compact(declared)
+                                : QStringLiteral("%1 / %2 / %3")
+                                      .arg(health_.ingressDropped)
+                                      .arg(health_.displayDropped)
+                                      .arg(health_.recordDropped));
+    lossMetric_->parentWidget()->setToolTip(
+        replay ? replay_health::detail(hub_, declared)
+               : QStringLiteral("系统累计分层计数，不可简单相加；非统计窗或物理总线错误"));
     stats_->setRowCount(snap.rows.size());
     const int desired =
         qBound(84,
@@ -629,20 +640,25 @@ void ChannelStatsPanel::refresh() {
         ++row;
     }
     talkers_->setRowCount(row);
-    const auto healthTone = health_.ingressDropped || health_.recordDropped || health_.displayDropped
-        ? QStringLiteral("warning") : QString();
+    const auto healthTone =
+        (replay ? replay_health::nonzero(declared)
+                : bool(health_.ingressDropped || health_.recordDropped || health_.displayDropped))
+            ? QStringLiteral("warning")
+            : QString();
     if (healthLabel_->property("rdState").toString() != healthTone) theme::setState(healthLabel_, healthTone);
-    if (asc) {
+    if (replay) {
         healthLabel_->setText(
-            QStringLiteral("外部 ASC 不声明采集、显示或记录丢弃数；未知，不是零。当前回放历史淘汰 %1。")
-                .arg(health_.historyEvicted));
+            replay_health::detail(hub_, declared) +
+            (declared.archiveAvailable
+                 ? QStringLiteral(" 当前回放历史裁剪（含定位重建）%1。").arg(health_.historyEvicted)
+                 : QStringLiteral(" 当前回放源失效；不能证明没有事件或丢失。")) +
+            (snap.idSampleLimited ? QStringLiteral(" ID 样本上限 65536，热点/唯一 ID 为下界。") : QString()) +
+            (snap.ignoredEvents
+                 ? QStringLiteral(" 来源上限 64，其他来源事件 %1 未计入。").arg(snap.ignoredEvents)
+                 : QString()));
         return;
     }
-    const QString lossScope = replay
-        ? (hub_ && hub_->replayConfig().value("recovery").isObject()
-               ? QStringLiteral("恢复前缀：原始丢失未知；以下为派生记录计数")
-               : QStringLiteral("原档声明丢弃（非当前回放统计丢弃）"))
-        : QStringLiteral("系统级累计（非当前统计窗）");
+    const QString lossScope = QStringLiteral("系统级累计（非当前统计窗）");
     healthLabel_->setText(
         lossScope + QStringLiteral("：入口丢弃 %1 · 显示丢弃 %2 · 当前历史淘汰 %3 · 记录丢弃 %4。Seq "
                                    "缺口仅表示本面板观测差异，不代表物理总线错误。%5%6")

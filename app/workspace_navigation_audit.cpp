@@ -22,6 +22,8 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMdiSubWindow>
+#include <QStyleOptionTitleBar>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QProcess>
@@ -215,6 +217,108 @@ bool toolbarAudit(MainWindow &w,Checks &check,const QString &label,bool longLabe
     if(!longLabels)return all&&safe;
     return all&&safe;
 }
+bool nativePaneTitleClick(MainWindow &owner, QMdiSubWindow *pane, QStyle::SubControl target) {
+    if (!pane) return false;
+    // Allow QMdiSubWindow's native resize-title hit regions to settle.
+    settle(260);
+    QStyleOptionTitleBar option;
+    option.initFrom(pane);
+    option.titleBarFlags = pane->windowFlags();
+    option.titleBarState = int(pane->windowState());
+    option.subControls = QStyle::SC_All;
+    option.text = pane->windowTitle();
+    const int border = pane->isMaximized() ||
+                               pane->style()->styleHint(QStyle::SH_TitleBar_NoBorder, &option, pane)
+                           ? 0 : 4;
+    option.rect = QRect(border, border, pane->width() - 2 * border,
+                        pane->style()->pixelMetric(QStyle::PM_TitleBarHeight, &option, pane));
+    const auto local = pane->style()->subControlRect(QStyle::CC_TitleBar, &option, target, pane);
+    const QRect onOwner(pane->mapTo(&owner, local.topLeft()), local.size());
+    auto *hit = owner.childAt(onOwner.center());
+    if (!local.isValid() || !pane->rect().contains(local) || !owner.rect().contains(onOwner) ||
+        !hit || (hit != pane && !pane->isAncestorOf(hit)))
+        return false;
+    mouse(pane, QEvent::MouseMove, local.center(), Qt::NoButton);
+    return click(pane, local.center());
+}
+bool mainChromeReachable(MainWindow &w, QWidget *left, QWidget *right) {
+    auto *menu = w.menuBar();
+    auto *wordmark = w.findChild<QLabel *>("workbenchWordmark");
+    return menu->cornerWidget(Qt::TopLeftCorner) == left &&
+           menu->cornerWidget(Qt::TopRightCorner) == right && wordmark &&
+           wordmark->isVisible() && menu->rect().contains(mapped(menu, wordmark)) &&
+           reachable(menu, w.findChild<QToolButton *>("workspaceMinimize")) &&
+           reachable(menu, w.findChild<QToolButton *>("workspaceMaximize")) &&
+           reachable(menu, w.findChild<QToolButton *>("workspaceClose"));
+}
+// Qt's default MDI maximization can replace both main-menu corner widgets.
+// Require actual pane-local title buttons and independent application chrome
+// across multiple panes, titleless presentation, restoration and close.
+bool mdiChromeAudit(MainWindow &w, Checks &check, const QString &screens, bool leaveMaximized = false) {
+    if (!w.workspaceFreeLayout()) w.setWorkspaceFreeLayout(true);
+    auto *canvas = w.workspaceFreeCanvas();
+    if (!check(canvas && w.workspaceFreeLayout() && idle(w), "MDI title audit starts on the idle free canvas")) return false;
+    auto *left = w.menuBar()->cornerWidget(Qt::TopLeftCorner);
+    auto *right = w.menuBar()->cornerWidget(Qt::TopRightCorner);
+    if (!check(mainChromeReachable(w, left, right), "application title controls and wordmark present initially"))
+        return false;
+    w.showTrace();
+    w.showDbcBrowser();
+    canvas->setControlCompact("trace", false);
+    canvas->setControlCompact("dbc", false);
+    canvas->arrangeCascaded();
+    w.showWorkspaceView("trace");
+    settle(80);
+    auto *trace = canvas->window("trace");
+    auto *dbc = canvas->window("dbc");
+    if (!check(trace && dbc && !trace->isMaximized() && !dbc->isMaximized(),
+               "two real independent native subwindows")) return false;
+    const Qt::WindowStates systemStates = Qt::WindowMinimized | Qt::WindowMaximized | Qt::WindowFullScreen;
+    const auto parentState = w.windowState() & systemStates;
+    const auto parentRect = w.geometry();
+    const auto traceRect = trace->geometry();
+    if (!check(nativePaneTitleClick(w, trace, QStyle::SC_TitleBarMaxButton) && trace->isMaximized() &&
+                   (w.windowState() & systemStates) == parentState && w.geometry() == parentRect &&
+                   mainChromeReachable(w, left, right),
+               "real maximize of a pane leaves the application window and its title controls independent"))
+        return false;
+    check(capture(w, screens, "mdi-trace-max-app-chrome"), "capture independent application and pane titles");
+    if (!check(nativePaneTitleClick(w, trace, QStyle::SC_TitleBarNormalButton) && !trace->isMaximized() &&
+                   trace->geometry() == traceRect && mainChromeReachable(w, left, right),
+               "real pane restore returns its own normal rectangle, not the application"))
+        return false;
+    w.showWorkspaceView("dbc");
+    settle();
+    if (!check(nativePaneTitleClick(w, dbc, QStyle::SC_TitleBarMaxButton) && dbc->isMaximized() &&
+                   mainChromeReachable(w, left, right),
+               "second pane can maximize without taking application corners"))
+        return false;
+    if (!check(nativePaneTitleClick(w, dbc, QStyle::SC_TitleBarCloseButton) && !canvas->controlVisible("dbc") &&
+                   w.isVisible() && mainChromeReachable(w, left, right) && idle(w),
+               "pane-local close hides only that project control, never the application"))
+        return false;
+    w.showWorkspaceView("trace");
+    settle();
+    if (trace->isMaximized()) trace->showNormal();
+    settle();
+    if (!check(nativePaneTitleClick(w, trace, QStyle::SC_TitleBarMaxButton) && trace->isMaximized() &&
+                   canvas->setControlCompact("trace", true) && trace->isMaximized() &&
+                   mainChromeReachable(w, left, right),
+               "compact presentation on a maximized pane never takes application corners"))
+        return false;
+    if (!check(canvas->setControlCompact("trace", false) && trace->isMaximized() &&
+                   mainChromeReachable(w, left, right),
+               "restore native pane title while maximized without losing system controls"))
+        return false;
+    if (!leaveMaximized) {
+        if (!check(nativePaneTitleClick(w, trace, QStyle::SC_TitleBarNormalButton) && !trace->isMaximized() &&
+                       mainChromeReachable(w, left, right) && idle(w),
+                   "pane title restoration remains a real independent native control"))
+            return false;
+    }
+    return true;
+}
+
 }
 int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     Checks check;settle(80);auto *bar=w.findChild<QToolBar *>("mainToolbar");
@@ -455,6 +559,9 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
               open(a)&&!markItem(tree,seq1)&&markItem(tree,seq2)&&sha(a)==originalHash&&sha(b)==originalHash&&idle(w),
               "reopen project and both archives; deletion persisted, raw files unchanged, TX locked"))return 1;
     check(w.size()==original && toolbarAudit(w,check,"final replay layout"),"logical viewport retained after device, DBC and replay navigation");
+    w.hub()->leaveReplay();
+    settle();
+    if (!mdiChromeAudit(w, check, screens)) return 1;
     qInfo()<<"WORKSPACE NAVIGATION"<<check.n<<(check.good?"ALL PASS":"FAIL");return check.good?0:1;
 }
 
@@ -571,6 +678,49 @@ int runWorkspaceNativeFrameAudit(MainWindow &w,const QString &screens) {
     w.showNormal();w.raise();w.activateWindow();settle(220);
     check(!w.isMinimized()&&closeGeometry(w.geometry(),restored)&&idle(w),"native normal state restored after minimize; no device/TX");
     check(toolbarAudit(w,check,"native restored"),"actual native emergency stop remains reachable");
+    // Repeat real system gestures with an actually maximized child. The
+    // application and MDI window have different state/geometry and close paths.
+    auto *left = menu->cornerWidget(Qt::TopLeftCorner);
+    auto *right = menu->cornerWidget(Qt::TopRightCorner);
+    if (!mdiChromeAudit(w, check, screens, true)) return 1;
+    auto *trace = w.workspaceFreeCanvas()->window("trace");
+    const auto beforeGesture = w.geometry();
+    const QPoint title = blankCaption(menu);
+    const bool draggedChild = title.x() >= 0 && nativeGesture(w, menu->mapTo(&w, title), QPoint(-18, -16));
+    check(draggedChild && (w.geometry().topLeft() - beforeGesture.topLeft()).manhattanLength() >= 8 &&
+              w.size() == beforeGesture.size() && trace->isMaximized() &&
+              mainChromeReachable(w, left, right),
+          "native application-title drag still moves the main window while a pane is maximized");
+    const auto movedMain = w.geometry();
+    const bool resizedChild = nativeGesture(w, QPoint(w.width() - 2, w.height() - 2), QPoint(16, 16));
+    check(resizedChild && w.width() >= movedMain.width() + 5 && w.height() >= movedMain.height() + 5 &&
+              trace->isMaximized() && mainChromeReachable(w, left, right),
+          "native resize of application keeps the maximized pane and its title independent");
+    const auto mainNormal = w.geometry();
+    check(click(min, min->rect().center()), "actual application minimize while pane maximized");
+    settle(200);
+    check(w.isMinimized(), "operating-system minimize reached, rather than pane minimize");
+    w.showNormal();
+    w.raise();
+    w.activateWindow();
+    settle(240);
+    check(!w.isMinimized() && trace->isMaximized() && closeGeometry(w.geometry(), mainNormal) &&
+              mainChromeReachable(w, left, right),
+          "restoring application after minimize preserves pane maximization and both title sets");
+    check(click(max, max->rect().center()), "actual application maximize while pane maximized");
+    settle(240);
+    check(w.isMaximized() && trace->isMaximized() && mainChromeReachable(w, left, right),
+          "operating-system window and pane maximized states coexist independently");
+    check(click(max, max->rect().center()), "application restore independent of pane state");
+    settle(240);
+    check(!w.isMaximized() && trace->isMaximized() && closeGeometry(w.geometry(), mainNormal) &&
+              mainChromeReachable(w, left, right),
+          "application restore retains maximized pane");
+    check(toolbarAudit(w, check, "native MDI-focused"), "reachable emergency stop while pane maximized");
+    check(capture(w, screens, "native-mdi-independent-chrome"), "capture native independent application and pane controls");
+    check(click(close, close->rect().center()), "actual application close remains reachable while pane maximized");
+    settle(100);
+    check(!w.isVisible() && idle(w), "application close closes the main window safely, unlike pane close");
     qInfo()<<"WORKSPACE NATIVE FRAME"<<check.n<<(check.good?"ALL PASS":"FAIL")
            <<"physical multi-monitor and OS hover snap flyout not exercised by single-screen runner";
     return check.good?0:1;

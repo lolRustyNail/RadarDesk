@@ -225,6 +225,7 @@ bool parseEvent(const QJsonObject &o, RawEvent *event, int schema) {
         if (o.contains("esi") && !boolField("esi"))
             return false;
         e.can.esi = o["esi"].toBool(false);
+        e.archivedEsiDeclared = e.can.fd && o.contains("esi");
         if (!validateCan(e.can))
             return false;
     }
@@ -1571,6 +1572,7 @@ struct EventHub::ReplayArchive {
     QByteArray header, footer;
     qint64 footerOffset = 0, firstNs = 0, lastNs = 0;
     quint64 count = 0, dropped = 0, ingress = 0, display = 0, external = 0;
+    bool hasIngressDeclaration = false, hasDisplayDeclaration = false, hasExternalDeclaration = false;
     QVector<RawEvent> tail;
     qint64 tailBytes = 0;
 
@@ -1860,6 +1862,11 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
                 fail(error, "Trace footer count/checksum mismatch");
                 return {};
             }
+            // The fields are optional in valid historical schema2. Retain
+            // presence only; existing numerical counters and validation stay unchanged.
+            a->hasIngressDeclaration = o.contains("ingressDropped");
+            a->hasDisplayDeclaration = o.contains("displayDropped");
+            a->hasExternalDeclaration = o.contains("externalCanDropped");
             a->footer = line;
             a->footerOffset = offset;
             continue;
@@ -1926,6 +1933,24 @@ EventHub::ReplayArchivePtr EventHub::replayArchive() const {
 }
 int EventHub::replayArchiveSchema() const {
     return m_replayArchive ? m_replayArchive->schema : -1;
+}
+EventHub::ReplayDeclaredLosses EventHub::replayDeclaredLosses() const {
+    ReplayDeclaredLosses result;
+    const auto a = m_replayArchive;
+    if (!a || !m_replay)
+        return result;
+    result.archiveAvailable = true;
+    result.recoveredPrefix = a->config.value("recovery").isObject();
+    if (a->schema != 2)
+        return result;          // ASC and legacy schema1 have no native footer declarations.
+    result.record = a->dropped; // mandatory verified schema2 footer field
+    if (a->hasIngressDeclaration)
+        result.ingress = a->ingress;
+    if (a->hasDisplayDeclaration)
+        result.display = a->display;
+    if (a->hasExternalDeclaration)
+        result.externalCan = a->external;
+    return result;
 }
 QString EventHub::replayFilePath(const ReplayArchivePtr &a) {
     return a ? a->path : QString{};
@@ -2069,8 +2094,8 @@ EventHub::ReplayCanSearchResultPtr EventHub::findReplayCan(const ReplayArchivePt
                 if (!a->open(proof, &why) || !a->checkBlock(proof, n, proofBytes, &why))
                     return finish(ReplayMatchStatus::ReadFailure, why);
                 if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-                result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs,
-                                               e.channel, e.can, e.tx};
+                result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs, e.channel,
+                                               e.can,           e.tx,  e.archivedEsiDeclared};
                 return finish(ReplayMatchStatus::Found);
             }
             if (progress) progress(qint64(result->examined), total);

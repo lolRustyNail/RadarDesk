@@ -185,6 +185,7 @@ bool read(const QByteArray &bytes, ReadResult &out, QString *error, EventHub::Re
                 return err("FD 仅支持无符号名的明确 BRS/ESI 0 或 1");
             e.can.brs = f[5] == "1";
             e.can.esi = f[6] == "1";
+            e.archivedEsiDeclared = true; // this supported ASC FD syntax requires explicit ESI 0/1
             if (!number(f.value(7), 16, 1, 15, &dlc) || !number(f.value(8), 10, 2, 64, &len) ||
                 dlcForLen(int(len)) != int(dlc))
                 return err("FD DLC（hex）与数据长度（十进制）不一致，不填充或截断");

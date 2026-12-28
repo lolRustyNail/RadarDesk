@@ -18,6 +18,10 @@
 #include <QPushButton>
 #include <QTableView>
 #include <QTemporaryDir>
+#ifdef Q_OS_LINUX
+#include <sys/inotify.h>
+#include <unistd.h>
+#endif
 
 namespace {
 int failures = 0, checks = 0;
@@ -246,6 +250,77 @@ void testLastReplayEvidence() {
     CHECK(proof.open(QIODevice::ReadOnly) && proof.readAll() == original); // only our test edit changed the fixture
     CHECK(!realLoader.replayMode() && !realLoader.txArmed() && !realLoader.externalCanActive());
 }
+// An explicit attempt may originate outside the selected directory. One action
+// must still pick up unrelated additions/deletions and reject stale file identity.
+void testCombinedRefresh() {
+    using namespace rd;
+    QTemporaryDir dir, external;
+    const auto disappearing = dir.filePath("disappearing.jsonl");
+    const auto arriving = dir.filePath("arriving.jsonl");
+    const auto outside = external.filePath("pinned.jsonl");
+    CHECK(dir.isValid() && external.isValid());
+    CHECK(addFile(disappearing, complete()) && addFile(outside, complete()));
+    SessionManager page;
+    CHECK(page.setDirectory(dir.path()));
+    auto *table = page.findChild<QTableView *>("sessionTable");
+    CHECK(table && table->model()->rowCount() == 1);
+    if (!table) return;
+    QObject lifetime;
+    int resets = 0;
+    QObject::connect(table->model(), &QAbstractItemModel::modelReset, &lifetime, [&] { ++resets; });
+    EventHub strict;
+    QString why;
+    const auto before = SessionCatalog::inspect(outside);
+    CHECK(strict.loadReplay(outside, &why) && !strict.txArmed());
+    CHECK(QFile::remove(disappearing) && addFile(arriving, complete("2026-12-26T00:00:00.000Z")));
+#ifdef Q_OS_LINUX
+    // Model reset count alone cannot detect a second hidden catalog scan.
+    // Observe an unrelated input actually being read, not a production counter.
+    const int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    const auto watch = fd >= 0 ? inotify_add_watch(fd, QFile::encodeName(dir.path()).constData(),
+                                                   IN_OPEN | IN_CLOSE_NOWRITE) : -1;
+    CHECK(watch >= 0);
+#endif
+    page.setValidatedActiveSession(outside, before);
+#ifdef Q_OS_LINUX
+    if (fd >= 0) {
+        int opens = 0;
+        alignas(inotify_event) char events[4096];
+        ssize_t bytes;
+        while ((bytes = ::read(fd, events, sizeof(events))) > 0) {
+            for (size_t i = 0; i < size_t(bytes);) {
+                const auto *e = reinterpret_cast<const inotify_event *>(events + i);
+                if ((e->mask & IN_OPEN) && e->len && QByteArray(e->name) == "arriving.jsonl")
+                    ++opens;
+                i += sizeof(inotify_event) + e->len;
+            }
+        }
+        CHECK(opens == 1);
+        ::close(fd);
+    }
+#endif
+    CHECK(resets == 1 && table->model()->rowCount() == 2);
+    const auto name = [&](int row) {return table->model()->index(row, 0).data().toString();};
+    const auto status = [&](int row) {return table->model()->index(row, 1).data().toString();};
+    const int pin = name(0).contains("pinned") ? 0 : 1;
+    CHECK(pin == 1 && name(0) == "arriving.jsonl" && name(1) == "pinned.jsonl"); // newest first
+    CHECK(status(pin).contains(QStringLiteral("曾成功回放")));
+    table->selectRow(pin);
+    strict.leaveReplay();
+    CHECK(replaceFixturePayload(outside, "AQI=", "AQM=", false));
+    resets = 0;
+    page.markValidated(outside, &before); // prior observation must not bless replacement at same path
+    CHECK(resets == 1 && !status(pin).contains(QStringLiteral("成功回放")));
+    CHECK(table->selectionModel()->hasSelection() && table->selectionModel()->selectedRows().first().row() == pin);
+    const auto after = SessionCatalog::inspect(outside);
+    CHECK(!strict.loadReplay(outside, &why) && !why.isEmpty());
+    resets = 0;
+    page.markReplayFailed(outside, why, &after);
+    CHECK(resets == 1 && status(pin).contains(QStringLiteral("上次回放失败")));
+    resets = 0;
+    page.setActiveSession(outside, false);
+    CHECK(resets == 1 && status(pin).contains(QStringLiteral("上次回放失败")));
+}
 } // namespace
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
@@ -434,6 +509,7 @@ int main(int argc, char **argv) {
           sessionStatusText(*rv).contains(QStringLiteral("恢复前缀")));
     CHECK(QFileInfo::exists(path("beta.jsonl")) && QFileInfo::exists(external.filePath("registered.jsonl")));
     testLastReplayEvidence();
+    testCombinedRefresh();
     qInfo().noquote() << "session catalog/widget checks:" << checks << "failures:" << failures;
     return failures ? 1 : 0;
 }

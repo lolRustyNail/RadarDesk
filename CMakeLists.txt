@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.16 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.17 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -103,7 +103,7 @@ target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_
 target_sources(RadarDesk PRIVATE app/bookmark_source_review.cpp app/bookmark_identity_audit.cpp app/bookmark_identity_audit.h)
 target_sources(RadarDesk PRIVATE app/tx_draft_exchange_audit.cpp app/tx_draft_exchange_audit.h)
 target_sources(RadarDesk PRIVATE app/endpoint_navigation.h app/endpoint_navigation_audit.cpp app/endpoint_navigation_audit.h)
-target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h app/replay_provenance_ui_audit.cpp app/replay_provenance_ui_audit.h)
+target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h app/replay_provenance_ui_audit.cpp app/replay_provenance_ui_audit.h app/replay_health_ui_audit.cpp app/replay_health_ui_audit.h app/rx_flag_provenance_audit.cpp app/rx_flag_provenance_audit.h)
 target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 if(RADARDESK_ENABLE_ZLG_RX)
@@ -343,6 +343,33 @@ if(BUILD_TESTING)
     set_tests_properties(ui_audit_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_minimum_hidpi.log;QT_SCALE_FACTOR=1.25" TIMEOUT 180)
     add_test(NAME ui_audit_small_hidpi COMMAND RadarDesk --ui-audit --window-size 1090x610 --theme dark --font-size 11)
     set_tests_properties(ui_audit_small_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_small_hidpi.log;QT_SCALE_FACTOR=1.25" TIMEOUT 180)
+    # Exercise real widget geometry and Explorer focus/selection pixels at 200%
+    # in both toolbar presentations. Match the simulated screen to the requested
+    # logical viewport on Qt versions that support offscreen screen descriptions.
+    foreach(rd_edge_case IN ITEMS "minimum,900,520,dark" "expanded,1920,1080,light")
+        string(REPLACE "," ";" rd_edge_parts "${rd_edge_case}")
+        list(GET rd_edge_parts 0 rd_edge_name)
+        list(GET rd_edge_parts 1 rd_edge_width)
+        list(GET rd_edge_parts 2 rd_edge_height)
+        list(GET rd_edge_parts 3 rd_edge_theme)
+        set(rd_edge_test "ui_audit_${rd_edge_name}_200")
+        set(rd_edge_platform_args)
+        if(Qt6_VERSION VERSION_GREATER_EQUAL "6.8")
+            math(EXPR rd_edge_px_width "${rd_edge_width} * 2")
+            math(EXPR rd_edge_px_height "${rd_edge_height} * 2")
+            set(rd_edge_screen "${rd_edge_test}-screen.json")
+            file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${rd_edge_screen}"
+                "{\"screens\":[{\"name\":\"Synthetic 200 percent\",\"x\":0,\"y\":0,\"width\":${rd_edge_px_width},\"height\":${rd_edge_px_height},\"logicalDpi\":96,\"logicalBaseDpi\":96}],\"windowFrameMargins\":true}")
+            set(rd_edge_platform_args -platform "offscreen:configfile=${rd_edge_screen}")
+        endif()
+        add_test(NAME "${rd_edge_test}" COMMAND RadarDesk ${rd_edge_platform_args}
+                 --ui-audit --window-size "${rd_edge_width}x${rd_edge_height}" --theme "${rd_edge_theme}" --font-size 11
+                 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/${rd_edge_test}")
+        set_tests_properties("${rd_edge_test}" PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+            ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=2;RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/${rd_edge_test}.log"
+            TIMEOUT 180)
+    endforeach()
     add_test(NAME terminal_highlight_delegate_hidpi COMMAND terminal_highlight_delegate_tests)
     set_tests_properties(terminal_highlight_delegate_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
     add_test(NAME terminal_highlight_dialog_hidpi COMMAND terminal_highlight_dialog_tests)
@@ -384,6 +411,18 @@ if(BUILD_TESTING)
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/bookmark-source-dark-150")
     set_tests_properties(bookmark_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
     set_tests_properties(bookmark_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
+    add_test(NAME rx_flag_provenance_ui COMMAND RadarDesk --rx-flag-provenance-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/rx-flags-provenance-light")
+    add_test(NAME rx_flag_provenance_ui_hidpi COMMAND RadarDesk --rx-flag-provenance-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/rx-flags-provenance-dark-150")
+    set_tests_properties(rx_flag_provenance_ui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 90)
+    set_tests_properties(rx_flag_provenance_ui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 90)
+    add_test(NAME replay_health_ui COMMAND RadarDesk --replay-health-ui-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-health-light")
+    add_test(NAME replay_health_ui_hidpi COMMAND RadarDesk --replay-health-ui-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-health-dark-150")
+    set_tests_properties(replay_health_ui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
+    set_tests_properties(replay_health_ui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME replay_provenance_ui COMMAND RadarDesk --replay-provenance-ui-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-provenance-light")
     add_test(NAME replay_provenance_ui_hidpi COMMAND RadarDesk --replay-provenance-ui-audit --theme dark --font-size 11 --window-size 900x520

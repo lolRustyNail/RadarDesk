@@ -1,3 +1,9 @@
+# RadarDesk 0.10.17-preview — Independent window controls, receive declaration semantics and efficient session catalog refresh
+
+- Keep application and maximized MDI pane title actions independent; preserve native window move/resize, main and pane maximize/restore, minimize, close and reachable Stop TX. The active sorted DBC header fits actual styled label/arrow at larger type without globally widening every column or fighting deliberate manual resizing. Added real 200% DPR compact/expanded visual-interaction audits.
+- Display exact archived health declarations separately from current replay observation diagnostics, including explicit zero, absent or unknown fields, recovered prefix and invalid source states. Present historical FD ESI presence distinctly, Classic FD-only flags as not applicable, and legacy DLC as a compatible derived code. No change to archived bytes, CSV fields, numerical validation, physical playback, device gating or TX authorization.
+- Consolidate session catalog refresh per completed open/start/stop action without caching away strict body validation or creating false success/failure on cancellation. Combined offline regressions preserve independent archive identities, source data, byte-identical full CSV and the cancel-cleanup-before-update handoff gate.
+
 # RadarDesk 0.10.16-preview — Offline draft exchange, cancellable complete CSV and replay observation provenance
 
 - Versioned local .rdtx.json exchange of already saved CAN TX drafts: bounded strict parsing, read-only preview/default Cancel, transactional append, duplicate rejection and no overwrite. RAW/DBC source isolation remains; exact DBC fingerprint and bytes must match the selected channel definition. No filesystem paths, device permissions, runtime owner or send actions are imported.

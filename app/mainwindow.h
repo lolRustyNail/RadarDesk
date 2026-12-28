@@ -50,6 +50,7 @@ class TimelineWidget;
 class SignalScope;
 class DbcBrowser;
 class SessionManager;
+struct SessionInfo;
 class FaultTriggerPanel;
 class ChannelStatsPanel;
 struct TriggerHit;
@@ -454,7 +455,7 @@ class MainWindow final : public QMainWindow {
     void exportSession();
     void exportFaultWindow();
     void chooseRecoverTrace();
-    void syncSessionUi();
+    void syncSessionUi(const SessionInfo *validatedReplay = nullptr);
     void activateBookmarks();
     bool addBookmark(quint64 seq, qint64 monoNs, const QString &label, const QString &viewId = {}, bool manual = false);
     void addAutoBookmark(const TriggerHit &);

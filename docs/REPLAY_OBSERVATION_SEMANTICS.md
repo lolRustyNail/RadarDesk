@@ -19,3 +19,5 @@ Trace 的时间列及原始 CSV 保留原文件事件时标；ASC 时间列显�
 - schema1 老原始记录没有独立来源元数据。为保持既有 CSV 兼容，`source=channel`、`source_seq=seq`、`epoch=0`、`capture_ns` / `capture_mono_ns = mono_ns` 是兼容派生列，不是独立测量；`device_ns=-1` 表示未提供。须结合原档 schema 解释；CSV 扁平结构并不携带完整原档 schema 签名。不要用这些占位列计算设备/采集时钟差或验证无硬件丢帧。原始 JSONL 未改写。
 - 趋势 CSV 使用 `host_mono_ns` 或 `asc_time_ns`，保存保留的精确样本时间、原始事件序号、来源与方向等；不是完整会话。Watch 是显示流最近接收值；独立曲线游标是被选中的历史原始事件。
 - CSV 中方向仍为 RX/TX，便于既有脚本处理。解释时用原始文件和实际导出入口区分当前观察和历史档案。例如在回放窗口导出的所有 TX 都是历史方向，不是当前发送确认。CSV 不取代原始档案。
+
+健康与诊断及统计中的源端声明/当前缓存区别见[回放健康来源](REPLAY_HEALTH_PROVENANCE.md)，缺失计数不能当作零。

@@ -19,6 +19,7 @@ class SessionManager : public QWidget {
     QString directory() const;
     bool addSessionPath(const QString &path);
     void setActiveSession(const QString &path, bool recording = false);
+    void setValidatedActiveSession(const QString &path, const SessionInfo &before);
     void markValidated(const QString &path, const SessionInfo *before = nullptr);
     void markReplayFailed(const QString &path, const QString &reason, const SessionInfo *before = nullptr);
     void refresh();

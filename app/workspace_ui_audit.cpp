@@ -243,18 +243,37 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     auto *desktop=w.findChild<QTabBar*>("workspaceDesktopTabs");
     auto *desktopSave=w.findChild<QWidget*>("workspaceDesktopSave");
     bool visible=true;
+    QList<QRect> commandRects;
+    const bool grouped = bar->property("commandGroups").toBool();
+    const bool expanded = grouped && w.height() >= 800 &&
+                          w.width() * 9 >= 1130 * qMax(9, bar->font().pointSize());
+    const auto commandArea = bar->rect().adjusted(0, 0, 0, -bar->contentsMargins().bottom());
     for(const auto &id:{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle","recordingToggle",
                         "workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction","stopAllTx"}){
         auto *b=actionButton(w,bar,id);
         const bool hit=b&&inside(bar,b)&&inside(&w,b)&&named(b)&&b->focusPolicy()!=Qt::NoFocus;
         visible&=hit;
+        if (hit) {
+            const auto r = mapped(bar, b);
+            visible &= commandArea.contains(r);
+            for (const auto &prior : commandRects)
+                visible &= !r.intersects(prior);
+            commandRects.append(r);
+        }
         report(QStringLiteral("toolbar %1 · rect %2 · visible/reachable %3")
                .arg(QString::fromLatin1(id),b?rectText(mapped(bar,b)):QStringLiteral("missing"))
                .arg(hit));
     }
-    const int rowLimit=bar->property("commandGroups").toBool()?60:50;
-    check(visible&&bar->height()<rowLimit&&!w.findChild<QToolBar*>("workspaceRibbonToolbar"),
-          "single compact global command row (with group footer when enabled) keeps all project, measurement and safety actions inside the actual viewport");
+    // Expanded groups deliberately use icons above their labels; at the
+    // comfortable font size their footer and native controls occupy exactly
+    // 90 logical pixels (60 in compact mode). Keep the same strict bounds as
+    // the navigation audit, without treating a valid equality as overflow.
+    const int rowLimit = grouped ? (expanded ? 90 : 60) : 50;
+    const bool presentation = !grouped ||
+        (bar->toolButtonStyle() == Qt::ToolButtonTextUnderIcon) == expanded;
+    check(visible && presentation && bar->height() <= rowLimit &&
+              !w.findChild<QToolBar *>("workspaceRibbonToolbar"),
+          "single bounded global command row retains disjoint reachable actions above its group footer");
     auto *arm=actionButton(w,bar,"workspaceArmAction"),*stop=actionButton(w,bar,"stopAllTx");
     auto *measure=actionButton(w,bar,"measurementToggle");
     check(arm&&stop&&measure&&!measure->isEnabled()&&!arm->isEnabled()&&stop->isEnabled()&&

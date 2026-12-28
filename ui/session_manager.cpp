@@ -335,15 +335,18 @@ bool SessionManager::addSessionPath(const QString &path) {
 void SessionManager::setActiveSession(const QString &path, bool recording) {
     m_activePath = path;
     m_recording = recording;
-    if (!path.isEmpty())
-        addSessionPath(path);
-    refresh();
+    // Successful registration already refreshes the catalog and its table.
+    if (path.isEmpty() || !addSessionPath(path))
+        refresh();
+}
+void SessionManager::setValidatedActiveSession(const QString &path, const SessionInfo &before) {
+    m_activePath = path;
+    m_recording = false;
+    markValidated(path, &before);
 }
 void SessionManager::markValidated(const QString &path, const SessionInfo *before) {
     // Caller only invokes this after the real EventHub replay loader succeeded.
-    QString ignored;
-    m_catalog.addSessionPath(path, &ignored);
-    const bool remembered = m_catalog.markValidated(path, before);
+    const bool remembered = m_catalog.markValidated(path, before, SessionCatalog::Registration::IncludePath);
     updateRows();
     if (!remembered)
         feedback(QStringLiteral("会话摘要变化或未登记；本次成功打开不附到当前目录行。"));
@@ -351,9 +354,7 @@ void SessionManager::markValidated(const QString &path, const SessionInfo *befor
 void SessionManager::markReplayFailed(const QString &path, const QString &reason, const SessionInfo *before) {
     // An actual non-cancelled preparation/install failure supersedes earlier
     // success. A retry remains available; IO failure isn't proof of corruption.
-    QString ignored;
-    m_catalog.addSessionPath(path, &ignored);
-    m_catalog.markReplayFailed(path, reason, before);
+    m_catalog.markReplayFailed(path, reason, before, SessionCatalog::Registration::IncludePath);
     updateRows();
 }
 void SessionManager::refresh() {

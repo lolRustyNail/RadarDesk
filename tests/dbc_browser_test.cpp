@@ -125,6 +125,18 @@ int main(int argc, char **argv) {
     // Make each actual table as narrow as an embedded workbench pane. The
     // sort arrow and full Chinese name must fit even when its stretch column
     // has no free width, and remaining columns must still be scrollable.
+    const auto sortedWidth = [](QTableView *table, int column) {
+        auto *header = table->horizontalHeader();
+        QStyleOptionHeader option;
+        option.initFrom(header);
+        option.section = column;
+        option.orientation = Qt::Horizontal;
+        option.text = table->model()->headerData(column, Qt::Horizontal).toString();
+        option.sortIndicator = QStyleOptionHeader::SortDown;
+        return header->style()->sizeFromContents(QStyle::CT_HeaderSection, &option, {}, header).width();
+    };
+    check(sigs->horizontalHeader()->sectionSize(1) >= sortedWidth(sigs, 1),
+          "default narrow sorted header also fits at the initial 9pt preference");
     const int originalPoints = app.font().pointSize();
     theme::setInterfacePointSize(app, 11);
     browser.refreshTheme();
@@ -149,6 +161,41 @@ int main(int argc, char **argv) {
               "narrow DBC column fits its complete styled heading and sorting arrow; overflow scrolls");
         table->setMaximumWidth(oldMax);
     }
+    // The default sorted signal header is 起始/位宽, longer than the
+    // stretched 2-character name header. On high-DPI 11pt it previously
+    // clipped its final Han character before the native sort arrow.
+    auto *signalHeader = sigs->horizontalHeader();
+    sigs->sortByColumn(1, Qt::AscendingOrder);
+    app.processEvents();
+    const int startNeed = sortedWidth(sigs, 1);
+    check(signalHeader->sortIndicatorSection() == 1 && signalHeader->sectionSize(1) >= startNeed,
+          "default sorted start/length heading fits every glyph plus arrow");
+    if (sigs->model()->rowCount() > 0) sigs->setCurrentIndex(sigs->model()->index(0, 0));
+    const auto selected = sigs->currentIndex().data().toString();
+    const int manualWidth = signalHeader->minimumSectionSize();
+    signalHeader->resizeSection(1, manualWidth);
+    app.processEvents();
+    theme::setAppearance(app, theme::Appearance::Light);
+    browser.refreshTheme();
+    check(signalHeader->sectionSize(1) == manualWidth && sigs->currentIndex().data().toString() == selected,
+          "manual sorted-column width remains interactive across same-font theme refresh");
+
+    // Showing and sorting another real column gives it its own one-time fit;
+    // the user remains free to resize it, and sorting back restores the
+    // original heading's readable initial width.
+    columns->menu()->actions().at(1)->trigger();
+    sigs->sortByColumn(2, Qt::DescendingOrder);
+    app.processEvents();
+    check(!sigs->isColumnHidden(2) && signalHeader->sortIndicatorSection() == 2 &&
+              signalHeader->sortIndicatorOrder() == Qt::DescendingOrder &&
+              signalHeader->sectionSize(2) >= sortedWidth(sigs, 2),
+          "newly shown sorted physical-range heading fits without disabling native sorting");
+    columns->menu()->actions().at(0)->trigger();
+    sigs->sortByColumn(1, Qt::AscendingOrder);
+    app.processEvents();
+    check(signalHeader->sectionSize(1) >= startNeed &&
+              sigs->currentIndex().data().toString() == selected,
+          "sorting back fits the longer caption and preserves the exact selected signal");
     theme::setInterfacePointSize(app, originalPoints);
     theme::setAppearance(app, theme::Appearance::Light);
     browser.refreshTheme();
