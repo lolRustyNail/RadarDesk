@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: MIT
+#include "app/bookmark_identity_audit.h"
+#include "app/mainwindow.h"
+#include "tests/bookmark_identity_fixture.h"
+#include <QAction>
+#include <QApplication>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QEventLoop>
+#include <QJsonArray>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QTableView>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+
+namespace rd {
+namespace {
+namespace fx = bookmark_identity_fixture;
+void pump(int ms = 0) {
+    if (ms) {
+        QEventLoop l;
+        QTimer::singleShot(ms, &l, &QEventLoop::quit);
+        l.exec();
+    }
+    QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+    QApplication::processEvents();
+    QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+bool hit(QWidget *w, const QPoint &p) {
+    if (!w || !w->isVisible() || !w->isEnabled() || !w->rect().contains(p))
+        return false;
+    for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent e(type, QPointF(p), QPointF(w->mapToGlobal(p)), Qt::LeftButton,
+                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(w, &e);
+    }
+    pump();
+    return true;
+}
+QTreeWidgetItem *item(QTreeWidget *tree, const QString &id) {
+    for (QTreeWidgetItemIterator i(tree); *i; ++i)
+        if ((*i)->data(0, Qt::UserRole).toString() == id)
+            return *i;
+    return nullptr;
+}
+bool treeHit(QTreeWidget *tree, const QString &id) {
+    auto *it = item(tree, id);
+    if (!it)
+        return false;
+    for (auto *p = it->parent(); p; p = p->parent())
+        p->setExpanded(true);
+    tree->scrollToItem(it);
+    pump();
+    it = item(tree, id);
+    if (!it)
+        return false;
+    const auto p = tree->visualItemRect(it).intersected(tree->viewport()->rect());
+    return p.isValid() && tree->itemAt(p.center()) == it && hit(tree->viewport(), p.center());
+}
+void del(QTreeWidget *tree) {
+    for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        QKeyEvent e(type, Qt::Key_Delete, Qt::NoModifier);
+        QApplication::sendEvent(tree, &e);
+    }
+    pump();
+}
+bool traceRow(MainWindow &w, quint64 seq) {
+    w.showWorkspaceView("trace");
+    pump(50);
+    auto *pane = w.findChild<QWidget *>("workspacePane_trace");
+    auto *table = pane ? pane->findChild<QTableView *>("traceTable") : nullptr;
+    if (!table || !table->isVisible())
+        return false;
+    for (int i = 0; i < table->model()->rowCount(); ++i) {
+        const auto index = table->model()->index(i, 0);
+        if (index.data(Qt::UserRole + 1).toULongLong() == seq) {
+            table->scrollTo(index);
+            pump();
+            const auto r = table->visualRect(index).intersected(table->viewport()->rect());
+            return r.isValid() && hit(table->viewport(), r.center()) && w.selectedSeq() == seq;
+        }
+    }
+    return false;
+}
+bool active(MainWindow &w) {
+    return !w.hub()->externalCanActive() && !w.hub()->txArmed() && !w.hub()->isMockRunning() &&
+           !w.hub()->health().txDepth && !w.hub()->replayPlaying() && !w.hub()->recording();
+}
+QJsonObject project(const QString &p) {
+    return QJsonDocument::fromJson(fx::bytes(p)).object();
+}
+QJsonArray marks(const QString &p) {
+    return project(p).value("bookmarksV3").toArray();
+}
+bool editMark(const QString &out, const QJsonObject &source, const QJsonObject &mark) {
+    auto p = source;
+    p["bookmarksV3"] = QJsonArray{mark};
+    return fx::put(out, QJsonDocument(p).toJson());
+}
+struct Review {
+    QPointer<QDialog> d;
+    QTableWidget *rows{};
+    QPushButton *preview{}, *commit{};
+    QCheckBox *ack{};
+    QPlainTextEdit *details{};
+    QLabel *status{};
+    bool load(MainWindow &w, QTreeWidget *tree, bool viaToolbar = false, bool viaKeyboard = false) {
+        if (viaToolbar) {
+            auto *bar = w.findChild<QToolBar *>("mainToolbar");
+            auto *a = w.findChild<QAction *>("workspaceBookmarkAction");
+            auto *btn = (bar && a) ? qobject_cast<QToolButton *>(bar->widgetForAction(a)) : nullptr;
+            if (!btn || !btn->isVisible() || !btn->menu())
+                return false;
+            auto *menu = btn->menu();
+            menu->popup(btn->mapToGlobal(QPoint(0, btn->height())));
+            pump();
+            auto *review = menu->findChild<QAction *>("reviewBookmarkSources");
+            if (!review || !review->isEnabled()) {
+                menu->hide();
+                return false;
+            }
+            menu->setActiveAction(review);
+            QKeyEvent down(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(menu, &down);
+            pump();
+        } else if (viaKeyboard) {
+            auto *entry = item(tree, "review:bookmarks");
+            if (!entry)
+                return false;
+            for (auto *p = entry->parent(); p; p = p->parent())
+                p->setExpanded(true);
+            tree->setCurrentItem(entry);
+            tree->scrollToItem(entry);
+            tree->setFocus(Qt::OtherFocusReason);
+            pump();
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(tree, &enter);
+            pump();
+        } else if (!treeHit(tree, "review:bookmarks"))
+            return false;
+        d = w.findChild<QDialog *>("bookmarkSourceReview");
+        if (!d || !d->isVisible())
+            return false;
+        rows = d->findChild<QTableWidget *>("bookmarkSourceTable");
+        preview = d->findChild<QPushButton *>("bookmarkSourcePreview");
+        commit = d->findChild<QPushButton *>("bookmarkSourceCommit");
+        ack = d->findChild<QCheckBox *>("bookmarkSourceAcknowledge");
+        details = d->findChild<QPlainTextEdit *>("bookmarkSourceDetails");
+        status = d->findChild<QLabel *>("bookmarkSourceStatus");
+        return rows && preview && commit && ack && details && status;
+    }
+    bool select(int index = 0) {
+        if (rows->rowCount() <= index)
+            return false;
+        const auto r = rows->visualItemRect(rows->item(index, 0)).intersected(rows->viewport()->rect());
+        return r.isValid() && hit(rows->viewport(), r.center());
+    }
+    bool showEvent() {
+        if (!preview || !preview->isEnabled())
+            return false;
+        preview->click();
+        pump();
+        return ack->isEnabled() && !ack->isChecked() && !commit->isEnabled();
+    }
+    bool approve() {
+        if (!ack || !ack->isEnabled())
+            return false;
+        ack->click();
+        pump();
+        if (!commit->isEnabled())
+            return false;
+        commit->click();
+        pump(25);
+        return !d || !d->isVisible();
+    }
+    void cancel() {
+        if (d) {
+            auto *b = d->findChild<QDialogButtonBox *>();
+            if (b && b->button(QDialogButtonBox::Cancel))
+                b->button(QDialogButtonBox::Cancel)->click();
+            else
+                d->reject();
+            pump(25);
+        }
+    }
+};
+} // namespace
+int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
+    QTemporaryDir tmp;
+    int n = 0;
+    QString error;
+    const auto ok = [&](bool pass, const QString &message) {
+        qInfo().noquote() << (pass ? "PASS" : "FAIL") << ++n << message << (pass ? QString{} : error);
+        return pass;
+    };
+    auto *tree = w.findChild<QTreeWidget *>("projectTree");
+    auto *trace = w.findChild<QAction *>("workspaceViewAction_trace");
+    auto *add = w.findChild<QAction *>("workspaceBookmarkAction");
+    if (!ok(tmp.isValid() && tree && trace && add && active(w),
+            "normal blank, true workbench actions, no device or TX"))
+        return 1;
+    trace->trigger();
+    pump(50);
+    const auto blank = tmp.filePath("blank.rdp");
+    if (!ok(w.saveProject(blank, &error), "save isolated blank project baseline"))
+        return 1;
+    const auto open = [&](const QString &p) {
+        if (!w.openReplayAt(p, &error) || !w.bindWorkspaceView("trace", "replay:CAN0", &error))
+            return false;
+        w.showWorkspaceView("trace");
+        pump(70);
+        return w.hub()->snapshot().size() == 3 && active(w);
+    };
+    const auto off = [&] {
+        if (w.hub()->replayMode())
+            w.hub()->leaveReplay();
+        pump(50);
+    };
+    const auto add2 = [&] {
+        if (!traceRow(w, 2))
+            return false;
+        add->trigger();
+        pump(30);
+        return item(tree, "mark:2") != nullptr;
+    };
+    const auto raw2 = [&](quint32 id) {
+        for (const auto &r : w.hub()->snapshot())
+            if (r.seq == 2)
+                return r.monoNs == 1000000 && r.can.id == id;
+        return false;
+    };
+    const auto shot = [&](QWidget *v, const QString &name) {
+        return screens.isEmpty() ||
+               (v && QDir().mkpath(screens) && v->grab().save(QDir(screens).filePath(name + ".png")));
+    };
+    for (const bool asc : {false, true}) {
+        off();
+        if (!ok(w.openProject(blank, &error), "explicit project reset, no implicit replay"))
+            return 1;
+        const auto prefix = asc ? "asc" : "native";
+        const QString root = tmp.filePath(prefix);
+        QDir().mkpath(root + "/old");
+        QDir().mkpath(root + "/new");
+        const auto ext = asc ? ".asc" : ".jsonl";
+        const QString path = root + "/old/capture" + ext, moved = root + "/new/renamed" + ext,
+                      projectPath = root + "/project.rdp", exported = root + "/checked.rdp",
+                      ambiguous = root + "/ambiguous.rdp", legacy = root + "/legacy.rdp",
+                      invalid = root + "/invalid.rdp", wrongTime = root + "/missing.rdp",
+                      v2 = root + "/v2.rdp";
+        const auto a = fx::sample(asc, false), b = fx::sample(asc, true);
+        const auto ha = QCryptographicHash::hash(a, QCryptographicHash::Sha256),
+                   hb = QCryptographicHash::hash(b, QCryptographicHash::Sha256);
+        if (!ok(fx::put(path, a) && open(path) && raw2(0x311) && add2() && w.saveProject(projectPath, &error),
+                prefix + QString(" real CAN RX click and toolbar add/save original #2")))
+            return 1;
+        const auto originalProject = fx::bytes(projectPath);
+        const auto sourceProject = project(projectPath);
+        const auto stored = marks(projectPath);
+        if (!ok(stored.size() == 1 &&
+                    stored.first().toObject().value("recordSha256").toString().toLatin1() == ha.toHex() &&
+                    stored.first().toObject()["file"].toString() == "old/capture" + QString(ext),
+                "explicit save writes exact SHA-256 plus portable relative file reference"))
+            return 1;
+        off();
+        if (!ok(QFile::rename(path, moved) && fx::put(path, b) && w.openProject(projectPath, &error) &&
+                    !w.hub()->replayMode() && open(path) && raw2(0x711) && !item(tree, "mark:2") &&
+                    item(tree, "review:bookmarks"),
+                "same path, same seq/ns but changed source bytes: never activate A's bookmark on B"))
+            return 1;
+        del(tree);
+        Review mismatch;
+        if (!ok(mismatch.load(w, tree, false, true) && mismatch.select() && !mismatch.preview->isEnabled() &&
+                    !mismatch.commit->isEnabled() && !mismatch.ack->isEnabled() &&
+                    mismatch.status->text().contains(QStringLiteral("内容不符")) &&
+                    mismatch.details->toPlainText().contains(QString::fromLatin1(ha.toHex())) &&
+                    mismatch.details->toPlainText().contains(QString::fromLatin1(hb.toHex())) &&
+                    shot(mismatch.d, prefix + QString("-replaced")),
+                "different archive is blocked, original and actual fingerprints visible, Delete did not "
+                "alter any bookmark"))
+            return 1;
+        mismatch.cancel();
+        if (!ok(add2() && w.saveProject(ambiguous, &error) && marks(ambiguous).size() == 2,
+                "independent new bookmark B#2 can coexist with A#2 with same path, seq and ns"))
+            return 1;
+        w.activateWindow();
+        tree->setFocus(Qt::MouseFocusReason);
+        pump(40);
+        if (!ok(treeHit(tree, "mark:2") && item(tree, "mark:2")->isSelected(),
+                "select only current archive B bookmark"))
+            return 1;
+        del(tree);
+        if (!ok(!item(tree, "mark:2") && w.saveProject(ambiguous, &error) && marks(ambiguous).size() == 1 &&
+                    marks(ambiguous)[0].toObject()["recordSha256"].toString().toLatin1() == ha.toHex(),
+                "Delete removed explicit B bookmark only; replaced A remains"))
+            return 1;
+        if (!ok(open(moved) && !item(tree, "mark:2") && item(tree, "review:bookmarks") && raw2(0x311),
+                "matching bytes at changed path are not automatically merged or rebound"))
+            return 1;
+        Review copy;
+        const auto cursor = w.hub()->replayCursorIndex(), chosen = w.selectedSeq();
+        if (!ok(copy.load(w, tree) && copy.select() && copy.showEvent() &&
+                    copy.details->toPlainText().contains("0x311") &&
+                    copy.details->toPlainText().contains("11") && w.hub()->replayCursorIndex() == cursor &&
+                    w.selectedSeq() == chosen && shot(copy.d, prefix + QString("-review")),
+                "read-only preview shows true raw event, defaults off, cursor and selection unchanged"))
+            return 1;
+        copy.cancel();
+        if (!ok(!item(tree, "mark:2") && fx::bytes(projectPath) == originalProject && fx::bytes(moved) == a &&
+                    fx::bytes(path) == b,
+                "cancel leaves both raw files and saved project byte-for-byte unchanged"))
+            return 1;
+        const auto tempCopy = root + "/new/preflight-copy" + ext;
+        if (!ok(QFile::copy(moved, tempCopy) && open(tempCopy),
+                "independent copy for change-between-preview-and-confirm check"))
+            return 1;
+        Review altered;
+        if (!ok(altered.load(w, tree) && altered.select() && altered.showEvent() &&
+                    QFile::rename(tempCopy, tempCopy + ".preserved") && fx::put(tempCopy, b) &&
+                    !altered.approve() && altered.status->text().contains(QStringLiteral("已失效")) &&
+                    !item(tree, "mark:2") && fx::bytes(projectPath) == originalProject,
+                "file changed after preview: bounded recheck refuses commit without altering project"))
+            return 1;
+        altered.cancel();
+        if (!ok(open(moved) && fx::bytes(tempCopy + ".preserved") == a && fx::bytes(tempCopy) == b,
+                "explicitly reopen intact original; preflight fixtures unchanged by reader"))
+            return 1;
+        if (!ok(add2(), "operator explicitly creates an independently identical copy bookmark"))
+            return 1;
+        Review duplicate;
+        if (!ok(duplicate.load(w, tree) && duplicate.select() && duplicate.showEvent() &&
+                    !duplicate.approve() && duplicate.status->text().contains(QStringLiteral("未覆盖")) &&
+                    duplicate.d->isVisible(),
+                "explicit relink refuses to overwrite an existing destination marker"))
+            return 1;
+        duplicate.cancel();
+        off();
+        if (!ok(w.openProject(projectPath, &error) && open(moved),
+                "reload original only after deliberate cancellation"))
+            return 1;
+        Review stale;
+        if (!ok(stale.load(w, tree) && stale.select() && stale.showEvent(),
+                "preview prepared on stable archive snapshot"))
+            return 1;
+        if (!ok(open(path) && !stale.commit->isEnabled() && !stale.ack->isEnabled() &&
+                    stale.status->text().contains(QStringLiteral("已经切换")),
+                "stale review disabled after archive change"))
+            return 1;
+        stale.cancel();
+        if (!ok(open(moved), "reopen approved candidate independently"))
+            return 1;
+        Review move;
+        if (!ok(move.load(w, tree) && move.select() && move.showEvent() && move.approve() &&
+                    item(tree, "mark:2") && !item(tree, "review:bookmarks") &&
+                    fx::bytes(projectPath) == originalProject,
+                "explicit confirmation rebinds selected mark in memory only"))
+            return 1;
+        if (!ok(w.saveProject(exported, &error) && marks(exported).size() == 1 &&
+                    marks(exported)[0].toObject()["file"].toString() == "new/renamed" + QString(ext) &&
+                    marks(exported)[0].toObject()["recordSha256"].toString().toLatin1() == ha.toHex(),
+                "explicit separate Save persists only selected relative rename and matching fingerprint"))
+            return 1;
+        off();
+        if (!ok(w.openProject(exported, &error) && !w.hub()->replayMode() && open(moved) &&
+                    item(tree, "mark:2") && treeHit(tree, "mark:2") && w.selectedSeq() == 2 && raw2(0x311),
+                "reopened renamed project still locates exact event through true tree"))
+            return 1;
+        auto old = stored[0].toObject();
+        old.remove("recordSha256");
+        auto bad = old;
+        bad["recordSha256"] = "abc";
+        auto noTime = old;
+        noTime["monoNs"] = "1000001";
+        if (!ok(editMark(legacy, sourceProject, old) && editMark(invalid, sourceProject, bad) &&
+                    editMark(wrongTime, sourceProject, noTime),
+                "construct old and malformed projects from actual saved schema"))
+            return 1;
+        off();
+        if (!ok(!w.openProject(invalid, &error) && error.contains("SHA-256") && open(moved) &&
+                    item(tree, "mark:2"),
+                "malformed provided fingerprint rejected before it can erase current selection/project or "
+                "downgrade to legacy"))
+            return 1;
+        off();
+        if (!ok(w.openProject(wrongTime, &error) && open(path) && !item(tree, "mark:2"),
+                "unverified legacy mark with missing original timestamp remains unresolved"))
+            return 1;
+        Review absent;
+        if (!ok(absent.load(w, tree) && absent.select() && !absent.showEvent() &&
+                    !absent.commit->isEnabled() && absent.status->text().contains(QStringLiteral("无法核验")),
+                "do not choose nearby raw event when stored timestamp differs"))
+            return 1;
+        absent.cancel();
+        off();
+        const auto legacyBefore = fx::bytes(legacy);
+        if (!ok(w.openProject(legacy, &error) && open(path) && !item(tree, "mark:2") &&
+                    item(tree, "review:bookmarks"),
+                "legacy missing identity is readable but cannot automatically point at B"))
+            return 1;
+        if (!ok(open(moved) && !item(tree, "mark:2") && !item(tree, "review:bookmarks"),
+                "other-path legacy mark is not suggested as a verified move"))
+            return 1;
+        Review elsewhere;
+        if (!ok(elsewhere.load(w, tree, true) && !elsewhere.rows->rowCount(),
+                "actual bookmark dropdown opens review; unrelated legacy paths hidden by default"))
+            return 1;
+        auto *showOthers = elsewhere.d->findChild<QCheckBox *>("bookmarkOtherLegacy");
+        if (!showOthers)
+            return 1;
+        showOthers->click();
+        pump();
+        if (!ok(elsewhere.select() && elsewhere.showEvent() &&
+                    elsewhere.details->toPlainText().contains("0x311") && !elsewhere.commit->isEnabled(),
+                "explicit opt-in previews other-path legacy candidate; still no automatic association"))
+            return 1;
+        elsewhere.cancel();
+        if (!ok(open(path) && !item(tree, "mark:2") && fx::bytes(legacy) == legacyBefore,
+                "different-path review cancellation leaves original project and A/B unchanged"))
+            return 1;
+        Review legacyReview;
+        if (!ok(legacyReview.load(w, tree) && legacyReview.select() &&
+                    legacyReview.status->text().contains(QStringLiteral("不能证明")) &&
+                    legacyReview.showEvent() && legacyReview.details->toPlainText().contains("0x711") &&
+                    legacyReview.approve() && item(tree, "mark:2") && fx::bytes(legacy) == legacyBefore,
+                "legacy relink exposes actual B raw values and needs explicit operator opt-in; old project "
+                "not rewritten"))
+            return 1;
+        if (!ok(w.saveProject(ambiguous, &error) && marks(ambiguous).size() == 1 &&
+                    marks(ambiguous)[0].toObject()["recordSha256"].toString().toLatin1() == hb.toHex(),
+                "separate explicit migration saves verified target bytes, not an assumed A"))
+            return 1;
+        auto older = sourceProject;
+        older["version"] = 2;
+        older.remove("bookmarksV3");
+        older["markSession"] = old["file"];
+        older["bookmarks"] = QJsonArray{"2"};
+        older["markerTimes"] = QJsonObject{{"2", "1000000"}};
+        off();
+        if (!ok(fx::put(v2, QJsonDocument(older).toJson()) && w.openProject(v2, &error) && open(path) &&
+                    !item(tree, "mark:2") && item(tree, "review:bookmarks"),
+                "historical v2 session/sequence bookmarks stay accessible only as unverified entries"))
+            return 1;
+        if (!ok(fx::bytes(moved) == a && fx::bytes(path) == b && fx::bytes(projectPath) == originalProject &&
+                    active(w),
+                "both originals unchanged, no device / recording / physical TX"))
+            return 1;
+    }
+    // Separate isolated synthetic acceptance workbench. Normal device-first gates are never bypassed.
+    MainWindow synthetic(nullptr, true, false);
+    synthetic.show();
+    pump(80);
+    synthetic.hub()->stopMock();
+    const auto live = tmp.filePath("synthetic-recording.jsonl"), during = tmp.filePath("live-before.rdp"),
+               after = tmp.filePath("live-after.rdp");
+    if (!ok(synthetic.startRecordingAt(live, &error),
+            "synthetic-only real recording starts with no physical device"))
+        return 1;
+    for (int i = 0; i < 3; ++i) {
+        RawEvent r;
+        r.channel = "CAN0";
+        r.can.id = 0x120 + i;
+        r.can.data = QByteArray(2, char(i));
+        synthetic.hub()->injectMock(r);
+    }
+    pump(120);
+    const auto events = synthetic.hub()->snapshot();
+    if (!ok(!events.isEmpty() && QMetaObject::invokeMethod(&synthetic, "chooseEvent", Qt::DirectConnection,
+                                                           Q_ARG(quint64, events.last().seq)),
+            "choose actual in-progress synthetic raw event"))
+        return 1;
+    synthetic.mark();
+    if (!ok(synthetic.saveProject(during, &error) && marks(during).size() == 1 &&
+                !marks(during).first().toObject().contains("recordSha256"),
+            "incomplete recorder has no invented stable file identity"))
+        return 1;
+    const auto before = fx::bytes(during);
+    synthetic.stopRecording();
+    pump(100);
+    if (!ok(synthetic.saveProject(after, &error) && marks(after).size() == 1 &&
+                marks(after).first().toObject()["recordSha256"].toString().toLatin1() ==
+                    fx::sha(live).toHex() &&
+                fx::bytes(during) == before,
+            "after footer flush one-time digest joins pre-existing live bookmark without rewriting its older "
+            "project"))
+        return 1;
+    if (!ok(synthetic.openProject(after, &error) && synthetic.openReplayAt(live, &error) &&
+                !synthetic.hub()->externalCanActive() && !synthetic.hub()->txArmed(),
+            "finalized synthetic file/project reopens without hardware or sending"))
+        return 1;
+    qInfo() << "Bookmark source GUI passed" << n;
+    return 0;
+}
+} // namespace rd

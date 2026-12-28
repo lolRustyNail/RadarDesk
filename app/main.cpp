@@ -23,6 +23,7 @@
 #include "app/project_dbc_recovery_audit.h"
 #include "app/trace_signal_link_audit.h"
 #include "app/asc_import_audit.h"
+#include "app/bookmark_identity_audit.h"
 #include "app/endpoint_navigation_audit.h"
 #include "drivers/can_device_panel.h"
 #ifdef RADARDESK_HAVE_SERIALPORT
@@ -168,6 +169,10 @@ int main(int argc, char **argv) {
     parser.addOption(rxSignalAudit);
     QCommandLineOption ascAudit("asc-import-audit", "Verify read-only ASC import through actual native workbench controls.");
     parser.addOption(ascAudit);
+    QCommandLineOption bookmarkIdentityAudit(
+        "bookmark-identity-audit",
+        "Test persistent archive bookmark identity and explicit migration; offline only.");
+    parser.addOption(bookmarkIdentityAudit);
     QCommandLineOption endpointAudit("endpoint-navigation-audit", "Verify exact physical endpoint navigation in the offline workbench.");
     parser.addOption(endpointAudit);
     QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
@@ -222,10 +227,14 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(fontAudit) || parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
-                                parser.isSet(bookmarkWindow) || parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
+    const bool workspaceAudit = parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
+                                parser.isSet(nativeFrameAudit) || parser.isSet(bookmarkWindow) ||
+                                parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
-                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) || parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) || parser.isSet(endpointAudit);
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) ||
+                                parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) ||
+                                parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) ||
+                                parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -294,6 +303,8 @@ int main(int argc, char **argv) {
     if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
     if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
     if(parser.isSet(endpointAudit))return rd::runEndpointNavigationAudit(w,parser.value(captures));
+    if (parser.isSet(bookmarkIdentityAudit))
+        return rd::runBookmarkIdentityAudit(w, parser.value(captures));
     if(parser.isSet(ascAudit))return rd::runAscImportAudit(w,parser.value(captures));
     if(parser.isSet(rxSignalAudit))return rd::runTraceSignalLinkAudit(w,parser.value(captures));
     if(parser.isSet(dbcChannelUiAudit))return rd::runDbcChannelUiAudit(w);

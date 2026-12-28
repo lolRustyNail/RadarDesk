@@ -528,6 +528,11 @@ void MainWindow::buildDeviceMenusAndToolbar() {
             next->setEnabled(!markers_.isEmpty() && index+1<markers_.size());
             bookmarks->addSeparator();
             bookmarkRemovalAction(bookmarks,selected_)->setObjectName("removeCurrentBookmark");
+            bookmarks->addSeparator();
+            auto *review = bookmarks->addAction(QStringLiteral("核对书签来源…"), this,
+                                                &MainWindow::showBookmarkSourceReview);
+            review->setObjectName("reviewBookmarkSources");
+            review->setEnabled(hub_->replayMode() && bool(hub_->replayArchive()) && !bookmarks_.isEmpty());
         });
         button->setMenu(bookmarks);
         button->setPopupMode(QToolButton::MenuButtonPopup);
@@ -1674,6 +1679,12 @@ void MainWindow::updateWorkspaceTree() {
         auto *records=make(root,QStringLiteral("关联原始记录"),"group:records","session");
         const auto status=hub_->recording()?QStringLiteral(" · 录制中"):hub_->replayMode()?QStringLiteral(" · 回放中"):QStringLiteral(" · 未打开");
         make(records,QFileInfo(referencedRecordPath_).fileName()+status,"record:linked","session")->setToolTip(0,referencedRecordPath_);
+    }
+    if (hasBookmarkSourceReview()) {
+        auto *group = make(root, QStringLiteral("待核对的书签来源"), "group:pending-bookmarks", "bookmark");
+        auto *action = make(group, QStringLiteral("核对来源，不自动定位…"), "review:bookmarks", "bookmark");
+        action->setToolTip(
+            0, QStringLiteral("旧版、内容不符或不同路径但内容相同的书签，在核对前不跳转、不删除。"));
     }
     if(!markers_.isEmpty()){
         auto *marks=make(root,QStringLiteral("当前书签"),"group:marks","bookmark");
