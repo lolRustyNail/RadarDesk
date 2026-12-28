@@ -214,6 +214,7 @@ bool parseEvent(const QJsonObject &o, RawEvent *event, int schema) {
         if (o.contains("esi") && !boolField("esi"))
             return false;
         e.can.esi = o["esi"].toBool(false);
+        e.archivedEsiDeclared = e.can.fd && o.contains("esi");
         if (!validateCan(e.can))
             return false;
     }
@@ -2082,8 +2083,8 @@ EventHub::ReplayCanSearchResultPtr EventHub::findReplayCan(const ReplayArchivePt
                 if (!a->open(proof, &why) || !a->checkBlock(proof, n, proofBytes, &why))
                     return finish(ReplayMatchStatus::ReadFailure, why);
                 if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-                result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs,
-                                               e.channel, e.can, e.tx};
+                result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs, e.channel,
+                                               e.can,           e.tx,  e.archivedEsiDeclared};
                 return finish(ReplayMatchStatus::Found);
             }
             if (progress) progress(qint64(result->examined), total);

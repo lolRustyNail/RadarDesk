@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "ui/trace_terminal.h"
 #include "ui/replay_observation.h"
+#include "ui/can_field_provenance.h"
 #include "ui/theme.h"
 #include "ui/terminal_highlight_delegate.h"
 #include "ui/terminal_highlight_dialog.h"
@@ -428,6 +429,15 @@ class TraceModel : public QAbstractTableModel {
             if (s == 15)
                 return externalTime() ? QStringLiteral("ASC Δt ms") : QStringLiteral("原档 Δt ms");
         }
+        if (role == Qt::ToolTipRole && s == 4)
+            return QStringLiteral("Classic/FD 与 STD/EXT 独立分组；固定 ID 不混合同数值的不同格式。");
+        if (role == Qt::ToolTipRole && s == 5)
+            return QStringLiteral("BRS 是 FD 标志；Classic 中不适用。固定 ID "
+                                  "为该组最近代表帧的标志，而非整组所有帧；ESI 原始声明状态见行提示。");
+        if (role == Qt::ToolTipRole && s == 6)
+            return frame_evidence::dlcDescription() + QStringLiteral(" 固定 ID 为最近代表帧的代码。");
+        if (role == Qt::ToolTipRole && s == 7)
+            return QStringLiteral("实际保留的载荷字节数（非 DLC 代码）；固定 ID 为最近代表帧。");
         if (role == Qt::ToolTipRole && s == 2)
             return observation::directionDetail(timeHub_);
         if (role == Qt::ToolTipRole && (s == 11 || s == 12 || s == 14)) {
@@ -529,8 +539,18 @@ class TraceModel : public QAbstractTableModel {
                     text += QStringLiteral("\n") + e.note;
             }
             if (e.can.fd)
-                text +=
-                    QStringLiteral("\nCAN FD: BRS=%1 / ESI=%2").arg(e.can.brs ? 1 : 0).arg(e.can.esi ? 1 : 0);
+                text += QStringLiteral("\nCAN FD: BRS=%1 / ESI=%2")
+                            .arg(e.can.brs ? 1 : 0)
+                            .arg(frame_evidence::esi(timeHub_, e.can, e.archivedEsiDeclared)) +
+                        QStringLiteral("\n") +
+                        frame_evidence::flagsDetail(timeHub_, e.can, e.archivedEsiDeclared);
+            else
+                text += QStringLiteral("\nClassic CAN · BRS/ESI 不适用。");
+            text += QStringLiteral("\n%1 B · DLC 代码 %2（由长度换算）")
+                        .arg(e.can.data.size())
+                        .arg(dlcForLen(e.can.data.size()));
+            if (aggregate_)
+                text += QStringLiteral("\n当前为固定 ID 汇总的最近代表帧；标志不是整组全部帧的状态。");
             if (r.compared) {
                 text += QStringLiteral("\n已知前序帧的 payload 变化位置：");
                 QStringList changed;

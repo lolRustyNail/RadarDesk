@@ -38,6 +38,10 @@ struct RawEvent {
     quint64 epoch = 0;
     quint64 txOwner = 0;
     qint64 captureMonoNs = -1;
+    // Read-only replay evidence, independent of CanPacket. A JSONL reader may
+    // use false as the compatible ESI value when the original omitted it.
+    // Neither transport, encoding nor CSV writes this presence bit.
+    bool archivedEsiDeclared = false;
 };
 // Immutable, typed source evidence from the strict whole-file validation pass.
 struct ReplaySources {
@@ -166,6 +170,7 @@ class EventHub : public QObject {
         QString channel;
         CanPacket can;
         bool tx = false;
+        bool archivedEsiDeclared = false;
     };
     struct ReplayCanSearchResult {
         ReplayArchivePtr archive;

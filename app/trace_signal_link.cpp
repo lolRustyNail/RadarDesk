@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
 #include "ui/replay_observation.h"
+#include "ui/can_field_provenance.h"
 #include "dbc/dbc_start_provenance.h"
 #include "ui/theme.h"
 #include "ui/trace_terminal.h"
@@ -94,7 +95,9 @@ void MainWindow::inspectTraceSignals(TracePanel *origin, quint64 seq, quint64 sc
                           .arg(e.sourceSeq)
                           .arg(e.epoch)
                           .arg(timeKind)
-                          .arg(e.monoNs));
+                          .arg(e.monoNs) +
+                      QStringLiteral("\n") + frame_evidence::summary(hub_, e.can, e.archivedEsiDeclared) +
+                      QStringLiteral("\n") + frame_evidence::dlcDescription());
     box->addWidget(bytes);
     auto *status = textLabel({}, d);
     status->setObjectName("traceSignalState");

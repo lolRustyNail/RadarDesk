@@ -3,6 +3,7 @@
 #include "app/mainwindow.h"
 #include "ui/replay_observation.h"
 #include "ui/replay_health_labels.h"
+#include "ui/can_field_provenance.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
 #endif
@@ -2280,14 +2281,18 @@ void MainWindow::updateInspector() {
     if (hub_->replayMode())
         out += note(observation::timeDetail(hub_) + QStringLiteral(" ") + observation::directionDetail(hub_),
                     false);
-    if (!e.serial)
-        out += field(QStringLiteral("实际长度 / DLC / BRS / ESI"),
-                     QStringLiteral("%1 B  /  %2  /  %3  /  %4")
-                         .arg(e.can.data.size())
-                         .arg(dlcForLen(e.can.data.size()))
-                         .arg(e.can.brs ? "ON" : "OFF")
-                         .arg(e.can.fd ? (e.can.esi ? "1" : "0") : "—"),
-                     true);
+    if (!e.serial) {
+        out += field(
+            QStringLiteral("字节长度 / DLC 代码（换算） / BRS / ESI"),
+            QStringLiteral("%1 B  /  %2  /  %3  /  %4")
+                .arg(e.can.data.size())
+                .arg(dlcForLen(e.can.data.size()))
+                .arg(frame_evidence::brs(e.can), frame_evidence::esi(hub_, e.can, e.archivedEsiDeclared)),
+            true);
+        out += note(frame_evidence::dlcDescription() + QStringLiteral(" ") +
+                        frame_evidence::flagsDetail(hub_, e.can, e.archivedEsiDeclared),
+                    false);
+    }
     if (terminalEvidenceSeq_ == e.seq && !terminalEvidence_.isEmpty())
         out += field(QStringLiteral("终端行 · 原始分片"), terminalEvidence_);
     if (nearbyAnchorSeq_)
@@ -3209,16 +3214,19 @@ void MainWindow::searchReplayArchive() {
                         .arg(times)
                         .arg(hit.channel, formatId(hit.can.id),
                              hit.can.extended ? QStringLiteral("扩展") : QStringLiteral("标准"),
-                             hit.can.fd ? QStringLiteral("CAN FD / BRS %1 / ESI %2")
-                                              .arg(int(hit.can.brs))
-                                              .arg(int(hit.can.esi))
-                                        : QStringLiteral("Classic CAN"),
+                             hit.can.fd
+                                 ? QStringLiteral("CAN FD / BRS %1 / ESI %2")
+                                       .arg(int(hit.can.brs))
+                                       .arg(frame_evidence::esi(hub_, hit.can, hit.archivedEsiDeclared, true))
+                                 : QStringLiteral("Classic CAN"),
                              hit.tx ? QStringLiteral("历史 TX（记录）") : QStringLiteral("历史 RX"))
                         .arg(hit.can.data.size())
                         .arg(hit.can.data.isEmpty() ? QStringLiteral("（零长度载荷）")
                                                     : hexBytes(hit.can.data)));
                 preview->setToolTip(observation::timeDetail(hub_) + QStringLiteral("\n") +
-                                    observation::directionDetail(hub_));
+                                    observation::directionDetail(hub_) + QStringLiteral("\n") +
+                                    frame_evidence::summary(hub_, hit.can, hit.archivedEsiDeclared) +
+                                    QStringLiteral("\n") + frame_evidence::dlcDescription());
             } else if (answer->status == Status::NotFound) {
                 if (forward) noNext = true; else noPrevious = true;
                 setStatus(heading + QStringLiteral("无更多匹配（检查 %1 条，不循环）。").arg(answer->examined) +
