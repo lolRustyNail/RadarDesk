@@ -851,7 +851,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     connect(trace_, &TracePanel::eventSelected, this, &MainWindow::chooseEvent);
     connect(trace_, &TracePanel::eventMarked, this, [this](quint64 seq) {
         chooseEvent(seq);
-        mark();
+        markFrom(trace_);
     });
     connect(timeline_, &TimelineWidget::eventSelected, this, &MainWindow::chooseEvent);
     connect(hub_, &EventHub::eventBatch, this, &MainWindow::refreshBatch);
@@ -863,6 +863,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
                                         }),
                          bookmarks_.end());
         selected_ = 0;
+        selectedEventView_.clear();
         selectedUnavailable_ = false;
         nearbyAnchorSeq_ = terminalEvidenceSeq_ = 0;
         terminalEvidence_.clear();
@@ -1015,7 +1016,7 @@ QDockWidget *MainWindow::addTerminal(const QString &kind, const QString &objectN
         }
     });
     connect(panel, &TerminalPanel::nearbyCanRequested, this, &MainWindow::showNearbyCanMenu);
-    connect(panel, &TerminalPanel::textLineReady, this, [this](const rd::TerminalLine &line) {
+    connect(panel, &TerminalPanel::textLineReady, this, [this,panel](const rd::TerminalLine &line) {
         if (!triggerPanel_ || restoring_ || !triggerPanel_->armed())
             return;
         TriggerObservation o;
@@ -1033,6 +1034,9 @@ QDockWidget *MainWindow::addTerminal(const QString &kind, const QString &objectN
         o.complete = line.complete;
         o.uncertain = line.uncertain;
         o.replay = line.replay;
+        // The passive rule signal is synchronous. Attribute to the observed
+        // terminal, not whichever window the user happens to be looking at.
+        QScopedValueRollback<QString> observer(observingEventView_, bookmarkViewFor(panel));
         triggerPanel_->observe(o);
     });
     connect(panel, &TerminalPanel::configChanged, this, [this] {
@@ -1425,6 +1429,12 @@ void MainWindow::buildStatus() {
 }
 void MainWindow::buildTree() {
     updateTree();
+    // Native double-click and keyboard activation as well as the existing
+    // single-click route. Resolving the same marker twice is idempotent.
+    connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item, int) {
+        const auto key = item->data(0, Qt::UserRole).toString();
+        if (key.startsWith("mark:")) goMarker(key.mid(5).toULongLong());
+    });
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
         const QString act = item->data(0, Qt::UserRole).toString();
         if (deviceFirst_) {
@@ -2056,6 +2066,9 @@ void MainWindow::chooseEvent(quint64 seq) {
     if (seq == 0 || selectingEvent_)
         return;
     QScopedValueRollback<bool> selectedGuard(selectingEvent_, true);
+    const QString source = bookmarkViewFor(qobject_cast<QWidget *>(sender()));
+    if (!source.isEmpty() || selected_ != seq)
+        selectedEventView_ = source;
     selected_ = seq;
     selectedUnavailable_ = false;
     if (terminalEvidenceSeq_ != seq) {
@@ -2315,7 +2328,33 @@ void MainWindow::activateBookmarks() {
     }
     markSession_ = hub_->replayMode() ? file : QString();
 }
-bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label) {
+bool MainWindow::isBookmarkView(const QString &id) const {
+    const auto p = registry_.view(id);
+    if (!deviceFirst_ || !p || !workspaceViews_.contains(id)) return false;
+    switch (p->kind) {
+    case ViewKind::Trace: case ViewKind::Console: case ViewKind::Log: case ViewKind::Uart:
+    case ViewKind::Scope: case ViewKind::Timeline: case ViewKind::Inspector:
+        return true;
+    default: return false; // never navigate to a device or sending tool from file-supplied metadata
+    }
+}
+QString MainWindow::bookmarkViewFor(const QWidget *widget) const {
+    if (!deviceFirst_ || !widget) return {};
+    for (const auto &p : registry_.views()) {
+        if (!isBookmarkView(p.id)) continue;
+        const auto m = workspaceViews_.constFind(p.id);
+        const QWidget *body = p.kind == ViewKind::Timeline ? static_cast<QWidget *>(timeline_) : m->pane;
+        if (body && (widget == body || body->isAncestorOf(widget))) return p.id;
+    }
+    return {};
+}
+void MainWindow::forgetBookmarkView(const QString &id) {
+    for (auto &mark : bookmarks_)
+        if (mark.viewId == id) mark.viewRemoved = true;
+    if (selectedEventView_ == id) selectedEventView_.clear();
+}
+bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label,
+                             const QString &viewId, bool manual) {
     if (!seq || monoNs < 0)
         return false;
     QString file;
@@ -2336,6 +2375,12 @@ bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label) {
             existing.label = (existing.label + QStringLiteral(" / ") + normalizedLabel).left(128);
         if (existing.file.isEmpty() && !file.isEmpty())
             existing.file = file;
+        // One marker per exact event. A fresh explicit manual mark can
+        // retarget it; an overlapping passive subscription cannot steal it.
+        if (!viewId.isEmpty() && (manual || (existing.viewId.isEmpty() && !existing.viewRemoved))) {
+            existing.viewId = viewId;
+            existing.viewRemoved = false;
+        }
         activateBookmarks();
         updateTree();
         updateTimeline();
@@ -2346,13 +2391,14 @@ bool MainWindow::addBookmark(quint64 seq, qint64 monoNs, const QString &label) {
         return false;
     }
     bookmarks_.append(
-        Bookmark{seq, monoNs, file, normalizedLabel, hub_->replayMode() ? 0 : sceneGeneration_});
+        Bookmark{seq, monoNs, file, normalizedLabel, hub_->replayMode() ? 0 : sceneGeneration_, viewId, false});
     activateBookmarks();
     updateTree();
     updateTimeline();
     return true;
 }
-void MainWindow::mark() {
+void MainWindow::mark() { markFrom(nullptr); }
+void MainWindow::markFrom(const QWidget *widget) {
     if (selectedUnavailable_) {
         statusBar()->showMessage(QStringLiteral("当前书签原始事件未定位；不能对替代报文建书签。"), 3500);
         return;
@@ -2366,7 +2412,13 @@ void MainWindow::mark() {
         statusBar()->showMessage(QStringLiteral("所选原始事件已不在当前有界历史，不能建立准确书签。"), 3500);
         return;
     }
-    if (addBookmark(it->seq, it->monoNs, QStringLiteral("手动书签")))
+    QString id = bookmarkViewFor(widget);
+    if (id.isEmpty() && deviceFirst_) {
+        const QString active = workspaceCompactTarget();
+        if (isBookmarkView(active) && workspaceViewVisible(active)) id = active;
+        else if (isBookmarkView(selectedEventView_)) id = selectedEventView_;
+    }
+    if (addBookmark(it->seq, it->monoNs, QStringLiteral("手动书签"), id, true))
         statusBar()->showMessage(
             QStringLiteral("已添加事件书签 #%1（只有关联原始记录的书签跨会话可定位）").arg(it->seq), 4000);
 }
@@ -2374,7 +2426,7 @@ void MainWindow::addAutoBookmark(const TriggerHit &hit) {
     if (!triggerPanel_ || !triggerPanel_->armed() || hub_->replayMode() || restoring_)
         return;
     if (addBookmark(hit.lastSeq, hit.lastMonoNs,
-                    QStringLiteral("规则：%1 / %2").arg(hit.rule, hit.channel))) {
+                    QStringLiteral("规则：%1 / %2").arg(hit.rule, hit.channel), observingEventView_)) {
         statusBar()->showMessage(QStringLiteral("被动规则命中 #%1：%2").arg(hit.lastSeq).arg(hit.rule), 3500);
         appendDiagnostic(
             QStringLiteral("被动书签 #%1 / %2 / %3").arg(hit.lastSeq).arg(hit.rule, hit.channel));
@@ -3170,12 +3222,14 @@ bool MainWindow::saveProject(const QString &path, QString *error) {
         return !rel.startsWith("..") && !QDir::isAbsolutePath(rel) ? rel : file;
     };
     QJsonArray marks;
-    for (const auto &m : bookmarks_)
-        if (!m.file.isEmpty())
-            marks.append(QJsonObject{{"seq", QString::number(m.seq)},
-                                     {"monoNs", QString::number(m.monoNs)},
-                                     {"file", portableRef(m.file)},
-                                     {"label", m.label}});
+    for (const auto &m : bookmarks_) {
+        if (m.file.isEmpty()) continue;
+        QJsonObject mark{{"seq", QString::number(m.seq)}, {"monoNs", QString::number(m.monoNs)},
+                         {"file", portableRef(m.file)}, {"label", m.label}};
+        if (!m.viewId.isEmpty()) mark["sourceView"] = m.viewId;
+        if (m.viewRemoved) mark["sourceViewRemoved"] = true;
+        marks.append(mark);
+    }
     o["bookmarksV3"] = marks;
     o["recordPath"] = portableRef(recordPath_.isEmpty() ? referencedRecordPath_ : recordPath_);
     QJsonArray wa;
@@ -3495,8 +3549,13 @@ bool MainWindow::openProject(const QString &path, QString *error) {
             const auto seq = m["seq"].toString().toULongLong(&seqOk);
             const auto ns = m["monoNs"].toString().toLongLong(&timeOk);
             const auto file = localReference(m["file"].toString());
-            if (seqOk && seq && timeOk && ns >= 0 && !file.isEmpty())
-                bookmarks_.append(Bookmark{seq, ns, file, m["label"].toString().left(128), 0});
+            if (seqOk && seq && timeOk && ns >= 0 && !file.isEmpty()) {
+                const auto id = m["sourceView"].toString();
+                const bool missing = m["sourceViewRemoved"].toBool() ||
+                                     (!id.isEmpty() && !isBookmarkView(id));
+                bookmarks_.append(Bookmark{seq, ns, file, m["label"].toString().left(128), 0,
+                                           isBookmarkView(id) ? id : QString(), missing});
+            }
         }
     } else {
         const auto legacyFile = localReference(o["markSession"].toString());
@@ -3508,7 +3567,7 @@ bool MainWindow::openProject(const QString &path, QString *error) {
             const auto seq = v.toString().toULongLong(&seqOk);
             const auto ns = times[v.toString()].toString().toLongLong(&timeOk);
             if (seqOk && seq && timeOk && ns >= 0 && !legacyFile.isEmpty())
-                bookmarks_.append(Bookmark{seq, ns, legacyFile, QStringLiteral("旧版书签"), 0});
+                bookmarks_.append(Bookmark{seq, ns, legacyFile, QStringLiteral("旧版书签"), 0, {}, false});
         }
     }
     referencedRecordPath_ = localReference(o["recordPath"].toString());
@@ -3793,6 +3852,38 @@ void MainWindow::exportFaultWindow() {
     });
 }
 void MainWindow::goMarker(quint64 seq) {
+    QString origin;
+    bool originRemoved = false;
+    if (deviceFirst_ && markerTimes_.contains(seq)) {
+        for (const auto &mark : bookmarks_) {
+            const bool current = hub_->replayMode() ? mark.file == recordPath_ : mark.scene == sceneGeneration_;
+            if (current && mark.seq == seq && mark.monoNs == markerTimes_.value(seq)) {
+                origin = mark.viewId;
+                originRemoved = mark.viewRemoved || (!origin.isEmpty() && !isBookmarkView(origin));
+                break;
+            }
+        }
+    }
+    const auto locate = [this,seq,origin,originRemoved] {
+        if (originRemoved) {
+            chooseEvent(seq);
+            statusBar()->showMessage(QStringLiteral("书签 #%1 的原始事件已定位；来源窗口已删除，未打开替代窗口").arg(seq), 5000);
+        } else if (!origin.isEmpty()) {
+            chooseEvent(seq);
+            // A historical seek may refresh the workspace. Restore the same
+            // instance at the end, retaining the current layout and binding.
+            if (!isBookmarkView(origin)) return;
+            showWorkspaceView(origin);
+            const auto m = workspaceViews_.constFind(origin);
+            const bool visible = m->trace ? m->trace->revealEvent(seq, false)
+                               : m->terminal ? m->terminal->revealLine(seq) : true;
+            selectedEventView_ = origin;
+            if (!visible) statusBar()->showMessage(QStringLiteral("已打开书签来源窗口；事件 #%1 不在该窗口当前筛选、绑定或缓存中，未选择替代事件").arg(seq), 5500);
+        } else if (!navigateExactCan(seq, false)) {
+            // Old projects/marks lack window identity; retain event-only navigation.
+            chooseEvent(seq);
+        }
+    };
     const auto find = [this, seq] {
         const auto es = hub_->snapshot();
         return std::any_of(es.cbegin(), es.cend(), [this, seq](const RawEvent &e) {
@@ -3800,10 +3891,7 @@ void MainWindow::goMarker(quint64 seq) {
         });
     };
     if (find()) {
-        // The bookmark is an explicit locating command; keep the former
-        // display-filter restriction and navigate only a compatible Trace.
-        if (!navigateExactCan(seq, false))
-            chooseEvent(seq);
+        locate();
         return;
     }
     if (hub_->replayMode() && markerTimes_.contains(seq)) {
@@ -3812,12 +3900,13 @@ void MainWindow::goMarker(quint64 seq) {
             hub_->pauseReplay();
             QString error;
             if (seekReplayAt(ns, &error) && find()) {
-                if (!navigateExactCan(seq, false))
-                    chooseEvent(seq);
+                locate();
                 return;
             }
         }
     }
+    if (!originRemoved && !origin.isEmpty() && isBookmarkView(origin))
+        showWorkspaceView(origin); // still show the historical window, never invent a replacement row
     // Keep the requested bookmark identity, but clear every exact event selection.
     // A same sequence in a different scene/time must not be selected as a substitute.
     selected_ = seq;

@@ -966,7 +966,7 @@ bool MainWindow::createWorkspaceViewUi(const ViewProfile &p) {
         else {
             auto *tr=new TracePanel(hub_,this);tr->setObjectName("trace_"+p.id);m.trace=tr;m.dynamicContent=true;
             connect(tr,&TracePanel::eventSelected,this,&MainWindow::chooseEvent);
-            connect(tr,&TracePanel::eventMarked,this,[this](quint64 seq){chooseEvent(seq);mark();});
+            connect(tr,&TracePanel::eventMarked,this,[this,tr](quint64 seq){chooseEvent(seq);markFrom(tr);});
             for(const auto &ch:{QString("CAN0"),QString("CAN1")}) {
                 QHash<quint64, QString> names;
                 if(const auto *db=tx_->databaseForChannel(ch))
@@ -1071,6 +1071,7 @@ bool MainWindow::removeWorkspaceView(const QString &id) {
     const auto p=registry_.view(id);if(!p||!workspaceViews_.contains(id))return false;
     if(workspaceFocus_)toggleWorkspaceFocus();
     {QScopedValueRollback<bool> guard(workspacePresentationChanging_,true);if(freeWorkspaceMode_)detachWorkspaceCanvasControl(id);}
+    forgetBookmarkView(id); // closing only hides; explicit deletion invalidates this instance
     auto m=workspaceViews_.take(id);
     registry_.removeView(id);replayViewBindings_.remove(id);
     forgetNamedWorkspaceView(id);
