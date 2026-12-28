@@ -104,6 +104,7 @@ class MainWindow final : public QMainWindow {
     void showStats();
     void showCanDevice();
     void refreshAppearance();
+    void setWorkbenchFontSize(int points, bool persist = false);
     void setWorkbenchAppearance(rd::theme::Appearance appearance, bool persist = false);
     // Isolated synthetic evidence walkthrough. The standard workspace is never
     // overwritten by the example. The API is also used by the actual GUI smoke.

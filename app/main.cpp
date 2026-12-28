@@ -4,6 +4,7 @@
 #include "app/mainwindow.h"
 #include "app/bookmark_window_regression.h"
 #include "app/workspace_navigation_audit.h"
+#include "app/workspace_font_audit.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
 #endif
@@ -131,6 +132,8 @@ int main(int argc, char **argv) {
     parser.addOption(bookmarkWindow);
     QCommandLineOption navigationAudit("workspace-navigation-audit","Verify grouped commands, caption layout and session-exact bookmark deletion.");
     parser.addOption(navigationAudit);
+    QCommandLineOption fontAudit("workbench-font-audit","Offline rendered-glyph, density and safety-control audit on CAN receive/transmit pages.");
+    parser.addOption(fontAudit);
     QCommandLineOption nativeFrameAudit("workspace-native-frame-audit","Verify actual native title drag, resize, minimize/maximize and restore on a disposable test desktop.");
     parser.addOption(nativeFrameAudit);
     QCommandLineOption canDeviceSmoke(
@@ -209,7 +212,7 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
+    const bool workspaceAudit = parser.isSet(fontAudit) || parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
                                 parser.isSet(bookmarkWindow) || parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit);
@@ -220,7 +223,7 @@ int main(int argc, char **argv) {
                           parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) ||
                           parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit) || parser.isSet(sessionResultAudit);
     app.setProperty("radarTestMode", testMode);
-    app.setProperty("radardeskChromeAudit",parser.isSet(navigationAudit));
+    app.setProperty("radardeskChromeAudit",parser.isSet(navigationAudit) || parser.isSet(fontAudit));
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     // Launchers and shortcuts may supply an unrelated working directory.
     // Set this once at startup, never during an active device session.
@@ -274,6 +277,7 @@ int main(int argc, char **argv) {
     }
     w.show();
     if(parser.isSet(navigationAudit))return rd::runWorkspaceNavigationAudit(w,parser.value(captures));
+    if(parser.isSet(fontAudit))return rd::runWorkspaceFontAudit(w,parser.value(captures));
     if(parser.isSet(nativeFrameAudit))return rd::runWorkspaceNativeFrameAudit(w,parser.value(captures));
     if(parser.isSet(bookmarkWindow))return rd::runBookmarkWindowRegression(w);
     if(parser.isSet(txInspectorAudit))return rd::runTxInspectorRegression(w,parser.value(captures));

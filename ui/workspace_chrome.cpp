@@ -268,7 +268,9 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
     const bool tight = compact && size.width()*9 < 1020*fontSize;
     const Mode mode = expanded ? Mode::Expanded : tight ? Mode::Tight : compact ? Mode::Compact : Mode::Inline;
     QFont caption = font();
-    caption.setPixelSize(expanded ? qBound(11,fontMetrics().height()-4,13) : 11);
+    // Follow the selected interface point size and screen DPI. A fixed
+    // 11-pixel caption ignored the 10/11 pt accessibility settings.
+    caption.setPointSizeF(qMax(8.0, font().pointSizeF() - (expanded ? 0.0 : 1.0)));
     if (mode == mode_ && caption == caption_) return;
     mode_ = mode;
     caption_ = caption;

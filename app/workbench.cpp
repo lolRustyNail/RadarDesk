@@ -358,6 +358,24 @@ void MainWindow::refreshAppearance() {
     syncActivityRail();
     refreshingAppearance_ = false;
 }
+void MainWindow::setWorkbenchFontSize(int points, bool persist) {
+    if (points < 9 || points > 11) return;
+    const bool changed = qApp->font().pointSize() != points;
+    if (changed) {
+        auto font = qApp->font();
+        font.setPointSize(points);
+        qApp->setFont(font);
+    }
+    for (auto *top : QApplication::topLevelWidgets()) {
+        auto *window = qobject_cast<MainWindow *>(top);
+        if (!window) continue;
+        if (auto *choice = window->findChild<QAction *>(QStringLiteral("workbenchFont%1").arg(points)))
+            choice->setChecked(true);
+        if (changed) window->refreshAppearance();
+    }
+    if (persist && !qApp->property("radarTestMode").toBool())
+        QSettings().setValue("ui/fontPt", points);
+}
 void MainWindow::setWorkbenchAppearance(theme::Appearance appearance, bool persist) {
     if (theme::currentAppearance() != appearance) {
         const int pt = qApp->font().pointSize();
@@ -437,11 +455,7 @@ void MainWindow::showPreferences() {
     setWorkbenchAppearance(mode->currentData().toString() == "light" ? theme::Appearance::Light
                                                                      : theme::Appearance::Dark,
                            persist);
-    auto f = qApp->font();
-    f.setPointSize(density->currentData().toInt());
-    qApp->setFont(f);
-    if (persist)
-        QSettings().setValue("ui/fontPt", f.pointSize());
+    setWorkbenchFontSize(density->currentData().toInt(), persist);
     if (project->isChecked() != projectDock_->isVisible())
         toggleExplorer();
     if (inspect->isChecked() != activityInspector_->isChecked())

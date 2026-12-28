@@ -3,6 +3,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QFontDatabase>
+#ifdef Q_OS_WIN
+#include <QDir>
+#include <QFileInfo>
+#endif
 #include <QFont>
 #include <QPainter>
 #include <QPainterPath>
@@ -470,10 +474,32 @@ void apply(QApplication &app, Density density, Appearance appearance) {
     p.setColor(QPalette::Inactive, QPalette::Highlight, t.selectionInactive);
     p.setColor(QPalette::Inactive, QPalette::HighlightedText, t.selectionInactiveText);
     app.setPalette(p);
+#ifdef Q_OS_WIN
+    // Qt's offscreen FreeType plugin in 6.8 scans TTF/OTF but not TTC.
+    // Only the explicitly opted-in headless test process registers these
+    // installed system collections; do not change native rendering, install,
+    // redistribute or download a font. Read only known system font names.
+    if (app.platformName() == QStringLiteral("offscreen") && qEnvironmentVariableIntValue("RADARDESK_TEST_WINDOWS_CJK") == 1) {
+        static const bool registered = [] {
+            const auto root = qEnvironmentVariable("WINDIR");
+            if (root.isEmpty() || !QDir::isAbsolutePath(root)) return false;
+            const QDir fonts(QDir(root).filePath(QStringLiteral("Fonts")));
+            bool any = false;
+            for (const auto &name : {QStringLiteral("msyh.ttc"), QStringLiteral("msyhbd.ttc"), QStringLiteral("simsun.ttc")}) {
+                const QString path = fonts.filePath(name);
+                if (QFileInfo(path).isFile()) any |= QFontDatabase::addApplicationFont(path) >= 0;
+            }
+            return any;
+        }();
+        Q_UNUSED(registered);
+    }
+#endif
     const auto families = QFontDatabase::families();
     QString family;
     for (const auto &candidate : {QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei"),
-                                  QStringLiteral("Noto Sans CJK SC"), QStringLiteral("WenQuanYi Micro Hei"),
+                                  QStringLiteral("Noto Sans CJK SC"), QStringLiteral("Noto Sans SC"),
+                                  QStringLiteral("Source Han Sans SC"), QStringLiteral("PingFang SC"),
+                                  QStringLiteral("WenQuanYi Micro Hei"),
                                   QStringLiteral("Segoe UI")})
         if (families.contains(candidate)) {
             family = candidate;

@@ -1173,11 +1173,8 @@ void MainWindow::buildMenusAndToolbar() {
         action->setCheckable(true);
         group->addAction(action);
         action->setChecked(QApplication::font().pointSize() == points);
-        connect(action, &QAction::triggered, this, [points] {
-            auto font = QApplication::font();
-            font.setPointSize(points);
-            QApplication::setFont(font);
-        });
+        action->setObjectName(QStringLiteral("workbenchFont%1").arg(points));
+        connect(action, &QAction::triggered, this, [this, points] { setWorkbenchFontSize(points, true); });
     }
     viewMenu_->addAction(QStringLiteral("工作台设置…"), this, &MainWindow::showPreferences);
     viewMenu_->addSeparator();
@@ -2140,8 +2137,10 @@ void MainWindow::updateInspector() {
     if (!inspector_)
         return;
     const auto &p = theme::tokens();
-    const QString body =
-        QStringLiteral("<body style='color:%1;font-family:sans-serif;font-size:9pt'>").arg(p.text.name());
+    // The inspector shares the user's chosen family and point size with the
+    // workbench. An explicit 9pt HTML body used to override both indefinitely.
+    inspector_->document()->setDefaultFont(inspector_->font());
+    const QString body = QStringLiteral("<body style='color:%1'>").arg(p.text.name());
     auto head = [&p](const QString &s) {
         return QStringLiteral("<h3 style='color:%1;margin-top:5px;margin-bottom:6px'>%2</h3>")
             .arg(p.text.name(), html(s));

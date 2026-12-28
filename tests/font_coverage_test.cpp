@@ -4,34 +4,9 @@
 #include <QDebug>
 #include <QFontDatabase>
 #include <QFontInfo>
-#include <QFontMetricsF>
-#include <QGlyphRun>
+#include "app/font_render_probe.h"
 #include <QLabel>
-#include <QRawFont>
-#include <QTextLayout>
-#include <algorithm>
 
-namespace {
-// Check the Qt shaping path, not just the cmap of the primary font: a valid
-// fallback is a success. All samples here are BMP text with no control chars.
-bool covered(const QString &s, const QFont &font, QStringList &faces) {
-    QTextLayout layout(s, font);
-    layout.beginLayout();
-    auto line = layout.createLine();
-    if (line.isValid()) line.setLineWidth(100000);
-    layout.endLayout();
-    const auto runs = layout.glyphRuns();
-    if (!line.isValid() || runs.isEmpty()) return false;
-    bool ok = true;
-    for (const auto &run : runs) {
-        const auto glyphs = run.glyphIndexes();
-        ok &= run.rawFont().isValid() && !glyphs.isEmpty() && !glyphs.contains(0u);
-        const QString face = run.rawFont().familyName();
-        if (!faces.contains(face)) faces.append(face);
-    }
-    return ok;
-}
-}
 int main(int argc, char **argv) {
     QApplication app(argc,argv);
     const auto available = QFontDatabase::families(QFontDatabase::SimplifiedChinese);
@@ -50,11 +25,11 @@ int main(int argc, char **argv) {
                 label.ensurePolished();
                 const auto effective = label.font();
                 QStringList faces;
-                const bool shaped = covered(strings, effective, faces);
+                const bool shaped = rd::audit::fontCovers(strings, effective, faces);
                 if (!shaped) {
                     QString missing;
                     for (QChar c : strings)
-                        if (!missing.contains(c) && !covered(QString(c), effective, faces)) missing += c;
+                        if (!missing.contains(c) && !rd::audit::fontCovers(QString(c), effective, faces)) missing += c;
                     qWarning().noquote() << "Missing glyphs:" << missing;
                 }
                 qInfo().noquote() << role << points << "pt / effective" << effective.pointSizeF()
