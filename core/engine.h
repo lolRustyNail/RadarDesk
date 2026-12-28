@@ -107,6 +107,11 @@ class EventHub : public QObject {
     bool beginExternalCan(const QStringList &channels, QString *error = nullptr);
     bool beginExternalCan(const QStringList &channels, bool activeBench, QString *error = nullptr);
     bool externalCanTxMode() const;
+    // Observation only. A nonzero token identifies this exact owner already
+    // handed to the adapter; it is not a permission or a new dispatch.
+    quint64 pendingPhysicalRequestForOwner(quint64 owner) const {
+        return owner && m_physicalTxFrame.txOwner == owner ? m_physicalTxPending : 0;
+    }
     void setExternalCanTxAuthorized(bool authorized);
     void completeExternalCanTx(quint64 requestId, const QString &channel, const CanPacket &packet,
                                bool accepted, qint64 captureSteadyNs, const QString &detail);
@@ -222,6 +227,10 @@ class EventHub : public QObject {
     void replayPositionChanged(qint64 positionNs, qint64 durationNs);
     void physicalCanTxRequested(quint64 requestId, const QString &channel, const rd::CanPacket &packet);
     void physicalTxStopRequested();
+    // Non-lossy control-plane receipt (not a bus ACK). Unlike eventBatch,
+    // accepted results do not depend on paint/model backpressure.
+    void physicalCanTxReceipt(quint64 requestId, quint64 owner, quint64 generation, const QString &channel,
+                              const rd::CanPacket &packet, bool sdkAccepted, const QString &detail);
     // Observation only: a matched in-flight request was not confirmed. The hub
     // has already stopped the queue and revoked permission before notifying.
     void physicalCanTxUnconfirmed(quint64 owner, quint64 generation, const QString &channel,

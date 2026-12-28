@@ -991,6 +991,7 @@ void EventHub::completeExternalCanTx(quint64 requestId, const QString &channel, 
         event.captureMonoNs = captureSteadyNs - origin;
         event.deviceTimestampNs = -1;
         publish(event);
+        emit physicalCanTxReceipt(requestId, event.txOwner, event.epoch, event.channel, event.can, true, {});
     } else {
         ++m_health.txRejected;
         const quint64 generation = externalCanGeneration();
@@ -998,6 +999,7 @@ void EventHub::completeExternalCanTx(quint64 requestId, const QString &channel, 
         stopAllTx();
         emit notice(reason);
         emit physicalCanTxUnconfirmed(event.txOwner, generation, event.channel, event.can, reason);
+        emit physicalCanTxReceipt(requestId, event.txOwner, generation, event.channel, event.can, false, reason);
     }
 }
 void EventHub::accountExternalCanDrops(quint64 count) {
