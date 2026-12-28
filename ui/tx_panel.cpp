@@ -32,6 +32,11 @@
 #include <QMessageBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QTemporaryFile>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QPlainTextEdit>
+#include <QTextOption>
 #include <QDir>
 #include <QFontDatabase>
 #include <QRegularExpression>
@@ -426,6 +431,23 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
         sequenceStop_->hide();
     }
     planBar->addWidget(newDraft);
+    auto *exchange=button(QStringLiteral("草稿文件"),QStringLiteral("txDraftExchange"),plan);
+    exchange->setAccessibleName(QStringLiteral("发送草稿文件交换"));
+    exchange->setToolTip(QStringLiteral("交换离线草稿文件，不连接设备、不发送"));
+    exchange->setAutoDefault(false);
+    auto *exchangeMenu=new QMenu(exchange);
+    exchangeMenu->setObjectName(QStringLiteral("txDraftExchangeMenu"));
+    exchangeMenu->setToolTipsVisible(true);
+    importDrafts_=exchangeMenu->addAction(QStringLiteral("导入草稿文件…"),this,&TxPanel::importDraftFile);
+    importDrafts_->setObjectName(QStringLiteral("txImportDrafts"));
+    exchangeMenu->addSeparator();
+    exportSelectedDraft_=exchangeMenu->addAction(QStringLiteral("导出所选草稿…"),this,[this]{exportDraftFile(true);});
+    exportSelectedDraft_->setObjectName(QStringLiteral("txExportSelectedDraft"));
+    exportAllDrafts_=exchangeMenu->addAction(QStringLiteral("导出全部草稿…"),this,[this]{exportDraftFile(false);});
+    exportAllDrafts_->setObjectName(QStringLiteral("txExportAllDrafts"));
+    exchange->setMenu(exchangeMenu);
+    connect(exchangeMenu,&QMenu::aboutToShow,this,&TxPanel::refreshDraftExchange);
+    planBar->addWidget(exchange);
     planLayout->addLayout(planBar);
     jobsTable_ = new TxJobsTable(plan);
     jobsTable_->setObjectName(QStringLiteral("txJobs"));
@@ -1054,6 +1076,7 @@ bool TxPanel::loadDbc(const QString &channel, const QString &path, QString *erro
     DbcDatabase candidate;
     if (!candidate.loadFile(path, error))
         return false;
+    ++draftRevision_;
     stopAll();
     // Replacing an active DBC source must not leave its former preview as a fresh RAW draft.
     if (dbcEdit_ != DbcEdit::None)
@@ -1107,6 +1130,7 @@ QJsonObject TxPanel::config() const {
                        {"jobs", rows}};
 }
 void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirectory) {
+    ++draftRevision_; // modal preview may outlive a project replacement, even identical rows
     // Explicit configuration loading always stops timers, discards pending mock
     // sends, and disarms the hub. Runtime authorization/status is never saved.
     stopAll();
@@ -1782,6 +1806,7 @@ void TxPanel::stopAll() {
 void TxPanel::clearWorkspaceDrafts() {
     // Invalidate the old generation and never reuse previous draft owner keys.
     ++bindingRevision_;
+    ++draftRevision_;
     stopAll();
     jobs_.clear();
     resetEditor();
@@ -1936,11 +1961,287 @@ void TxPanel::copyJob(quint64 key) {
     j.physicalOwner=j.retiredOwner=j.retiredRequest=0;
     j.status = QStringLiteral("待命");
     jobs_.append(j);
+    ++draftRevision_;
     refreshJobs();
     refreshPreview();
     jobsTable_->setCurrentCell(jobs_.size() - 1, 0);
     jobsTable_->scrollToItem(jobsTable_->currentItem());
     notice_->setText(QStringLiteral("已选中副本；原报文未更改，未发送。"));
+}
+bool TxPanel::draftExchangeIdle() const {
+    if (hub_->externalCanActive() || hub_->externalSerialActive() || hub_->isMockRunning() ||
+        hub_->recording() || hub_->replayMode() || hub_->txArmed() || bindingOnline_)
+        return false;
+    const auto health=hub_->health();
+    if (health.txDepth || health.ingressDepth || health.recordDepth)
+        return false;
+    for (const auto &job : jobs_)
+        if (active(job)) return false;
+    return true;
+}
+void TxPanel::refreshDraftExchange() {
+    if (!importDrafts_) return;
+    const bool idle=draftExchangeIdle();
+    importDrafts_->setEnabled(idle && jobs_.size()<txdraft::MaxRows);
+    exportSelectedDraft_->setEnabled(idle && selectedKey()!=0);
+    exportAllDrafts_->setEnabled(idle && !jobs_.isEmpty());
+    const auto why=idle?QStringLiteral("仅处理离线草稿文件；不改变设备或发送许可"):
+        QStringLiteral("请先断开设备并停止模拟、录制、回放及发送，再交换草稿");
+    for (auto *action : {importDrafts_,exportSelectedDraft_,exportAllDrafts_})
+        action->setToolTip(why);
+}
+txdraft::Record TxPanel::exchangeRecord(const Job &j) const {
+    txdraft::Record r;
+    r.name=j.name;r.channel=j.channel;r.packet=j.packet;
+    r.periodic=j.periodic;r.sequence=j.sequence;r.dbc=j.dbcDraft;
+    r.interval=j.interval;r.offset=j.offset;r.dbcRevision=j.dbcRevision;
+    return r;
+}
+bool TxPanel::exchangeCandidates(const QVector<txdraft::Record> &rows,QVector<Job> *out,QString *error) const {
+    out->clear();
+    auto fail=[error](const QString &why) {
+        if (error) *error=why;
+        return false;
+    };
+    if (!draftExchangeIdle())
+        return fail(QStringLiteral("工作台不再离线；未添加任何草稿。"));
+    if (rows.isEmpty() || rows.size()>txdraft::MaxRows-jobs_.size())
+        return fail(QStringLiteral("草稿列表最多 64 条；本次会超出容量。所有原任务保持不变。"));
+    QVector<Job> complete;
+    complete.reserve(rows.size());
+    for (int i=0;i<rows.size();++i) {
+        const auto &r=rows[i];
+        for (const auto &existing : jobs_)
+            if (txdraft::sameRecord(r,exchangeRecord(existing)))
+                return fail(QStringLiteral("第 %1 条与现有草稿完全重复；整批未添加。").arg(i+1));
+        Job j;
+        j.name=r.name;j.channel=r.channel;j.packet=r.packet;
+        j.periodic=r.periodic;j.sequence=r.sequence;j.interval=r.interval;j.offset=r.offset;
+        j.dbcDraft=r.dbc;j.dbcRevision=r.dbcRevision;
+        if (j.dbcDraft) {
+            const auto *db=databaseForChannel(j.channel);
+            if (!db || db->fingerprint()!=j.dbcRevision)
+                return fail(QStringLiteral("第 %1 条：%2 的当前 DBC 映射缺失或指纹不同；请先手动关联原 DBC。整批未添加。")
+                                .arg(i+1).arg(j.channel));
+            if (!checkDbcSnapshot(j))
+                return fail(QStringLiteral("第 %1 条：DBC 原始字节不能精确重建；整批未添加。").arg(i+1));
+            j.dbcSnapshotValid=true;
+        }
+        complete.append(std::move(j));
+    }
+    *out=std::move(complete);
+    return true;
+}
+void TxPanel::exchangeFailed(const QString &why) {
+    notice_->setText(QStringLiteral("草稿文件：")+why);
+    QMessageBox::warning(this,QStringLiteral("草稿文件未完成"),why);
+}
+void TxPanel::importDraftFile() {
+    if (!draftExchangeIdle()) {
+        exchangeFailed(QStringLiteral("仅在设备、模拟、录制、回放和发送均停止时导入离线草稿。"));
+        return;
+    }
+    const quint64 revision=draftRevision_, binding=bindingRevision_;
+    const auto path=QFileDialog::getOpenFileName(this,QStringLiteral("导入发送草稿"),{},
+                                QStringLiteral("RadarDesk 草稿 (*.rdtx.json);;JSON (*.json)"));
+    if (path.isEmpty()) return;
+    if (revision!=draftRevision_ || binding!=bindingRevision_ || !draftExchangeIdle()) {
+        exchangeFailed(QStringLiteral("工程或工作台状态已变化；未读取或添加草稿。"));
+        return;
+    }
+    // Apply the existing lexical local-file path restrictions. File contents
+    // never supply another path to resolve or open.
+    const QString local=configuredLocalDbc(path,{});
+    if (local.isEmpty()) {
+        exchangeFailed(QStringLiteral("请选择普通本地草稿文件；不支持设备、资源或网络路径。"));
+        return;
+    }
+    const QFileInfo info(local);
+    if (!info.isFile() || info.isSymLink() || info.size()<1 || info.size()>txdraft::MaxBytes) {
+        exchangeFailed(QStringLiteral("只支持非空、大小不超过 64 KiB 的普通草稿文件。"));
+        return;
+    }
+    QFile file(local);
+    if (!file.open(QIODevice::ReadOnly)) {
+        exchangeFailed(QStringLiteral("无法读取草稿文件。"));
+        return;
+    }
+    const QByteArray bytes=file.read(txdraft::MaxBytes+1);
+    const bool readOk=file.error()==QFileDevice::NoError && file.atEnd();
+    file.close();
+    QVector<txdraft::Record> rows;
+    QVector<Job> candidates;
+    QString why;
+    if (!readOk) {
+        exchangeFailed(QStringLiteral("读取失败或草稿文件超过 64 KiB。"));
+        return;
+    }
+    if (!txdraft::decode(bytes,&rows,&why) || !exchangeCandidates(rows,&candidates,&why)) {
+        exchangeFailed(why);
+        return;
+    }
+
+    QDialog preview(this);
+    preview.setObjectName(QStringLiteral("txDraftImportPreview"));
+    preview.setWindowTitle(QStringLiteral("导入草稿 · 确认预览"));
+    preview.resize(qMin(870,qMax(520,window()->width()-24)),430);
+    auto *body=new QVBoxLayout(&preview);
+    auto *description=new QLabel(&preview);
+    description->setTextFormat(Qt::PlainText);
+    description->setWordWrap(true);
+    int unbound=0;
+    for (const auto &record : rows)
+        if (!draftChannelAllowed(record.channel)) ++unbound;
+    description->setText(QStringLiteral("将添加 %1 条离线草稿。已有任务及编辑器保持不变；不改变绑定、不加载 DBC、不授权、不发送。添加后需保存工程。")
+                         .arg(rows.size())+
+                         (unbound?QStringLiteral("\n%1 条不属于当前 CAN 绑定，仍不能发送。").arg(unbound):QString()));
+    body->addWidget(description);
+    auto *table=new QTableWidget(int(rows.size()),7,&preview);
+    table->setObjectName(QStringLiteral("txDraftPreviewRows"));
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setAlternatingRowColors(true);
+    table->setWordWrap(false);
+    table->setHorizontalHeaderLabels({QStringLiteral("名称"),QStringLiteral("通道"),QStringLiteral("CAN ID"),
+        QStringLiteral("帧格式"),QStringLiteral("字节/DLC"),QStringLiteral("触发 / 来源"),QStringLiteral("数据 HEX")});
+    auto *headers=table->horizontalHeader();
+    headers->setMinimumSectionSize(qMax(55,headers->fontMetrics().horizontalAdvance(QStringLiteral("数据 HEX"))+16));
+    headers->setSectionResizeMode(QHeaderView::Interactive);
+    table->setColumnWidth(0,110);
+    // Never elide short safety-relevant fields such as EXT/FD/BRS or DLC.
+    // At smaller widths the table scrolls; the selected detail below always
+    // displays the complete original bytes and DBC fingerprint.
+    for (int c=1;c<6;++c) headers->setSectionResizeMode(c,QHeaderView::ResizeToContents);
+    headers->setSectionResizeMode(6,QHeaderView::Stretch);
+    for (int i=0;i<rows.size();++i) {
+        const auto &r=rows[i];
+        const QString source=r.dbc?QStringLiteral("DBC"):QStringLiteral("RAW");
+        const QStringList cells={r.name,r.channel,txdraft::idText(r.packet),frameDescription(r.packet),
+            QStringLiteral("%1 / %2").arg(r.packet.data.size()).arg(dlcForLen(r.packet.data.size())),
+            durationText(r.periodic,r.interval,r.sequence,r.offset)+QStringLiteral(" · ")+source,
+            r.packet.data.isEmpty()?QStringLiteral("（空）"):hexBytes(r.packet.data)};
+        for (int c=0;c<cells.size();++c) {
+            auto *item=new QTableWidgetItem(cells[c]);
+            const QString tail=c==5 && r.dbc?QStringLiteral("<br/>SHA-256: ")+QString::fromLatin1(r.dbcRevision.toHex()):QString();
+            item->setToolTip(QStringLiteral("<qt>%1%2</qt>").arg(cells[c].toHtmlEscaped(),tail));
+            table->setItem(i,c,item);
+        }
+    }
+    body->addWidget(table,1);
+    auto *detail=new QPlainTextEdit(&preview);
+    detail->setObjectName(QStringLiteral("txDraftPreviewDetail"));
+    detail->setAccessibleName(QStringLiteral("所选草稿完整字节与来源"));
+    detail->setReadOnly(true);
+    detail->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    detail->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    detail->setMaximumHeight(104);
+    detail->setMinimumHeight(76);
+    body->addWidget(detail);
+    const auto showDetail=[&rows,detail](int index) {
+        if(index<0||index>=rows.size()){detail->clear();return;}
+        const auto &record=rows[index];
+        detail->setPlainText(QStringLiteral("%1 · %2 / %3 · %4\nHEX (%5 B / DLC %6): %7\n来源：%8")
+            .arg(record.name,record.channel,txdraft::idText(record.packet),frameDescription(record.packet))
+            .arg(record.packet.data.size()).arg(dlcForLen(record.packet.data.size()))
+            .arg(record.packet.data.isEmpty()?QStringLiteral("（空）"):hexBytes(record.packet.data))
+            .arg(record.dbc?QStringLiteral("DBC SHA-256 ")+QString::fromLatin1(record.dbcRevision.toHex()):QStringLiteral("RAW")));
+    };
+    connect(table,&QTableWidget::currentCellChanged,&preview,[showDetail](int row,int,int,int){showDetail(row);});
+    table->setCurrentCell(0,0);
+    showDetail(0);
+    auto *buttons=new QDialogButtonBox(QDialogButtonBox::Cancel,&preview);
+    auto *confirm=buttons->addButton(QStringLiteral("添加 %1 条草稿").arg(rows.size()),QDialogButtonBox::AcceptRole);
+    confirm->setObjectName(QStringLiteral("txConfirmImportDrafts"));
+    confirm->setAutoDefault(false);
+    buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("txCancelImportDrafts"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    buttons->button(QDialogButtonBox::Cancel)->setFocus();
+    connect(buttons,&QDialogButtonBox::accepted,&preview,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&preview,&QDialog::reject);
+    body->addWidget(buttons);
+    if (preview.exec()!=QDialog::Accepted) {
+        notice_->setText(QStringLiteral("取消导入；未添加任何草稿。"));
+        return;
+    }
+    // Recheck state, exact project identity and DBC snapshots after the
+    // modal interaction. Only allocate fresh row keys when committing all.
+    if (revision!=draftRevision_ || binding!=bindingRevision_ || !draftExchangeIdle() ||
+        !exchangeCandidates(rows,&candidates,&why)) {
+        exchangeFailed(why.isEmpty()?QStringLiteral("工程或工作台状态已变化；整批未添加。"):why);
+        return;
+    }
+    const int selectedRow=jobsTable_->currentRow();
+    for (auto &candidate : candidates) {
+        candidate.key=nextKey_++;
+        jobs_.append(std::move(candidate));
+    }
+    ++draftRevision_;
+    refreshJobs();
+    refreshPreview();
+    jobsTable_->setCurrentCell(selectedRow,selectedRow>=0?0:-1);
+    if (selectedRow<0) jobsTable_->clearSelection();
+    refreshSelection();
+    notice_->setText(QStringLiteral("已添加 %1 条未运行草稿，原任务未更改；未发送，需保存工程。").arg(rows.size()));
+}
+void TxPanel::exportDraftFile(bool selected) {
+    if (!draftExchangeIdle()) {
+        exchangeFailed(QStringLiteral("仅在设备、模拟、录制、回放和发送均停止时导出离线草稿。"));
+        return;
+    }
+    const quint64 revision=draftRevision_,binding=bindingRevision_;
+    const quint64 key=selected?selectedKey():0;
+    QVector<txdraft::Record> rows;
+    for (const auto &j : jobs_) {
+        if (selected && j.key!=key) continue;
+        if (j.dbcDraft && (!dbcReady(j) || !checkDbcSnapshot(j))) {
+            exchangeFailed(QStringLiteral("DBC 草稿 %1 尚未精确复核，未导出。请恢复匹配定义并重新保存。").arg(txdraft::idText(j.packet)));
+            return;
+        }
+        rows.append(exchangeRecord(j));
+    }
+    QByteArray bytes;
+    QString why;
+    if (!txdraft::encode(rows,&bytes,&why)) {
+        exchangeFailed(why);
+        return;
+    }
+    auto path=QFileDialog::getSaveFileName(this,QStringLiteral("导出为新草稿文件"),
+                    QStringLiteral("RadarDesk-TX.rdtx.json"),QStringLiteral("RadarDesk 草稿 (*.rdtx.json)"),
+                    nullptr,QFileDialog::DontConfirmOverwrite);
+    if (path.isEmpty()) return;
+    if (!path.endsWith(QStringLiteral(".rdtx.json"),Qt::CaseInsensitive)) path+=QStringLiteral(".rdtx.json");
+    if (revision!=draftRevision_ || binding!=bindingRevision_ || !draftExchangeIdle() ||
+        (selected && selectedKey()!=key)) {
+        exchangeFailed(QStringLiteral("工程、所选项或工作台状态已变化；未导出。"));
+        return;
+    }
+    const QString local=configuredLocalDbc(path,{});
+    if (local.isEmpty()) {
+        exchangeFailed(QStringLiteral("请选择普通本地新文件；不支持设备、资源或网络路径。"));
+        return;
+    }
+    const QFileInfo destination(local);
+    if (destination.exists() || destination.isSymLink()) {
+        exchangeFailed(QStringLiteral("目标文件已存在；草稿导出不会覆盖文件，请选择新文件名。"));
+        return;
+    }
+    // Publish a complete temporary file only to an absent path. QFile's
+    // rename refuses an existing target; no QSaveFile overwrite or project
+    // write is performed. A failed attempt removes just our temporary file.
+    QTemporaryFile staging(destination.dir().filePath(QStringLiteral(".radardesk-tx-XXXXXX")));
+    if (!staging.open() || staging.write(bytes)!=bytes.size() || !staging.flush()) {
+        exchangeFailed(QStringLiteral("无法完整写入新草稿文件，未覆盖现有文件。"));
+        return;
+    }
+    staging.close();
+    if (!staging.rename(destination.absoluteFilePath())) {
+        exchangeFailed(QStringLiteral("无法发布新草稿文件（目标可能已存在），未覆盖现有文件。"));
+        return;
+    }
+    staging.setAutoRemove(false);
+    notice_->setText(QStringLiteral("已导出 %1 条离线草稿至新文件，未发送。").arg(rows.size()));
 }
 void TxPanel::addJob() {
     if (jobs_.size() >= 64 && !editingKey_)
@@ -1972,6 +2273,7 @@ void TxPanel::addJob() {
         *existing = j;
     } else
         jobs_.append(j);
+    ++draftRevision_;
     clearEditing();
     refreshJobs();
     refreshPreview();
@@ -2160,6 +2462,7 @@ void TxPanel::removeJob(quint64 key) {
                 return;
             cancelQueuedFor(jobs_[i]);
             jobs_.removeAt(i);
+            ++draftRevision_;
             if (editingKey_ == key)
                 resetEditor();
             break;
@@ -2202,7 +2505,8 @@ void TxPanel::refreshJobs() {
                 jobsTable_->setItem(i, c, new QTableWidgetItem);
             auto *item=jobsTable_->item(i,c);
             item->setText(cells[c]);
-            if (c==0 || c==9) item->setToolTip(cells[c]);
+            if (c==0) item->setToolTip(QStringLiteral("<qt>%1</qt>").arg(cells[c].toHtmlEscaped()));
+            if (c==9) item->setToolTip(cells[c]);
             if (c==2 || c==9) item->setFont(preview_->font());
             if (c!=0 && c!=9) item->setTextAlignment(Qt::AlignCenter);
             if (c == 5)

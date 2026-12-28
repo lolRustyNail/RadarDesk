@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT
+#include "app/tx_draft_exchange_audit.h"
+#include "app/mainwindow.h"
+#include "ui/tx_panel.h"
+#include "tests/tx_draft_exchange_fixture.h"
+#include <QApplication>
+#include <QComboBox>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLineEdit>
+#include <QMenu>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QTemporaryDir>
+
+namespace rd {
+namespace {
+bool writeNew(const QString &path,const QByteArray &bytes) {
+    QFile f(path);return f.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&f.write(bytes)==bytes.size()&&f.flush();
+}
+QByteArray readAll(const QString &path) {
+    QFile f(path);return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray();
+}
+}
+int runTxDraftExchangeAudit(MainWindow &w,const QString &screenshots) {
+    qApp->setAttribute(Qt::AA_DontUseNativeDialogs,true);
+    int n=0;bool good=true;
+    const auto check=[&](bool ok,const QString &label){++n;good&=ok;qInfo().noquote()<<(ok?"PASS":"FAIL")<<label;return ok;};
+    int handoffs=0;
+    QObject::connect(w.hub(),&EventHub::physicalCanTxRequested,&w,[&](quint64,const QString&,const CanPacket&){++handoffs;});
+    const auto idle=[&]{auto *h=w.hub();return !h->mockAllowed()&&!h->isMockRunning()&&!h->externalCanActive()&&
+        !h->externalSerialActive()&&!h->recording()&&!h->replayMode()&&!h->txArmed()&&!h->health().txDepth&&
+        h->snapshot().isEmpty()&&handoffs==0;};
+    QTemporaryDir tmp;
+    QString error,device,view;
+    if(!check(tmp.isValid()&&w.deviceWorkspaceMode()&&idle()&&
+              w.addWorkspaceDevice(DeviceKind::Zlg200U,"Offline fixture",{},0,&device,&error)&&
+              w.addWorkspaceView(ViewKind::Tx,"tx","离线草稿", &view,&error),
+              "actual device-first project and disconnected CAN profile: "+error))return 1;
+    QString endpoint;
+    for(const auto &ep:w.workspaceRegistry().endpoints())
+        if(ep.deviceId==device&&ep.channel=="CAN0") endpoint=ep.id;
+    w.setWorkspaceFreeLayout(false);
+    if(!check(!endpoint.isEmpty()&&w.bindWorkspaceView(view,endpoint,&error)&&idle(),
+              "bind offline endpoint without opening device"))return 1;
+    w.showWorkspaceView(view);qApp->processEvents();
+    auto *tx=w.txPanel();
+    auto *id=tx->findChild<QLineEdit *>("txId"),*hex=tx->findChild<QLineEdit *>("txRawHex"),*name=tx->findChild<QLineEdit *>("txJobName");
+    auto *mode=tx->findChild<QComboBox *>("txMode");
+    auto *add=tx->findChild<QPushButton *>("txAddJob"),*exchange=tx->findChild<QPushButton *>("txDraftExchange");
+    auto *stop=tx->findChild<QPushButton *>("txStopAll");
+    auto *menu=tx->findChild<QMenu *>("txDraftExchangeMenu");
+    auto *import=tx->findChild<QAction *>("txImportDrafts");
+    auto *exportAll=tx->findChild<QAction *>("txExportAllDrafts");
+    if(!check(tx->isVisible()&&id&&hex&&name&&mode&&add&&menu&&import&&exportAll&&exchange&&stop,
+              "actual central TX workbench and file menu"))return 1;
+    check(exchange->isVisible()&&stop->isVisible()&&exchange->visibleRegion().boundingRect().width()>=exchange->width()-1&&
+          exchange->fontMetrics().horizontalAdvance(exchange->text())+12<=exchange->width(),
+          "draft exchange and emergency stop remain visible with actual interface font");
+    const auto dbc=tmp.filePath("only-synthetic.dbc");
+    const QByteArray dbcText="VERSION \"Draft exchange audit\"\nBU_: Demo\nBO_ 801 Fixture: 12 Demo\n"
+        " SG_ Value : 0|8@1+ (1,0) [0|255] \"\" Demo\n";
+    if(!check(writeNew(dbc,dbcText)&&tx->loadDbc("CAN1",dbc,&error)&&idle(),
+              "explicit local CAN1 definition selected, no device or TX"))return 1;
+    mode->setCurrentIndex(1);id->setText("0x456");hex->setText("01 23");name->setText("Original");
+    add->click();
+    const auto original=tx->config();
+    if(!check(original["jobs"].toArray().size()==1,"original raw draft saved in actual workbench"))return 1;
+    const auto before=tmp.filePath("before.rdp"),after=tmp.filePath("after.rdp");
+    if(!check(w.saveProject(before,&error),"save original actual project: "+error))return 1;
+    const auto beforeBytes=readAll(before);
+    txdraft::Record a;a.name=QStringLiteral("扩展 FD 草稿");a.channel="CAN0";a.packet.id=0x123;
+    a.packet.extended=true;a.packet.fd=true;a.packet.brs=true;a.packet.data=QByteArray::fromHex("0102030405060708090A0B0C");
+    txdraft::Record b;b.name=QStringLiteral("CAN1 DBC 草稿");b.channel="CAN1";b.packet.id=801;
+    b.packet.fd=true;b.packet.data=QByteArray(12,char(0));b.packet.data[0]=9;b.dbc=true;
+    b.dbcRevision=tx->database("CAN1").fingerprint();
+    QByteArray bytes;const auto input=tmp.filePath("drafts.rdtx.json");
+    if(!check(txdraft::encode({a,b},&bytes,&error)&&writeNew(input,bytes),"isolated two-row own template"))return 1;
+    if(!screenshots.isEmpty())QDir().mkpath(screenshots);
+    // Use the real native menu action and file-selection/preview transaction.
+    menu->popup(exchange->mapToGlobal(QPoint(0,exchange->height())));qApp->processEvents();menu->hide();
+    draftfixture::Interaction interact;
+    interact.path=input;interact.approve=true;
+    bool captured=true;
+    interact.onPreview=[&](QDialog *dialog){
+        if(auto *table=dialog->findChild<QTableWidget *>("txDraftPreviewRows"))table->setCurrentCell(1,0);
+        if(!screenshots.isEmpty())captured=dialog->grab().save(QDir(screenshots).filePath("import-preview.png"));
+    };
+    interact.run(import);
+    const auto combined=tx->config();const auto jobs=combined["jobs"].toArray();
+    if(!check(interact.sawPreview&&interact.previewRows==2&&interact.defaultCancel&&interact.warning.isEmpty()&&captured&&
+              jobs.size()==3&&jobs[0]==original["jobs"].toArray()[0]&&idle(),
+              "actual native preview appended RAW and DBC without changing prior draft or binding"))return 1;
+    if(!check(w.saveProject(after,&error)&&readAll(before)==beforeBytes&&readAll(input)==bytes&&readAll(dbc)==dbcText,
+              "save new actual .rdp without overwriting earlier project, template or definition: "+error))return 1;
+    const auto afterBytes=readAll(after);
+    const auto afterJson=QJsonDocument::fromJson(afterBytes).object();
+    check(afterJson["tx"].toObject()["jobs"].toArray()==jobs&&
+          !afterJson["physicalCanAutoConnect"].toBool()&&!afterJson["txAuthorizationPersisted"].toBool(),
+          "actual .rdp records exact drafts and never persists authorization");
+    if(!check(w.openProject(before,&error)&&w.txPanel()->config()==original&&idle(),
+              "reopen original actual project unchanged and offline: "+error))return 1;
+    if(!check(w.openProject(after,&error)&&w.txPanel()->config()==combined&&idle(),
+              "reopen imported actual project preserving every byte, IDE, DLC, trigger, channel and DBC fingerprint"))return 1;
+    w.showWorkspaceView(view);qApp->processEvents();
+    if(!screenshots.isEmpty())
+        check(w.grab().save(QDir(screenshots).filePath("workbench-imported.png")),"capture actual reopened TX workbench");
+    tx=w.txPanel();menu=tx->findChild<QMenu *>("txDraftExchangeMenu");exportAll=tx->findChild<QAction *>("txExportAllDrafts");
+    const auto output=tmp.filePath("reopened.rdtx.json");
+    menu->popup(w.mapToGlobal(QPoint(20,80)));qApp->processEvents();menu->hide();
+    draftfixture::Interaction exportDialog;exportDialog.path=output;exportDialog.run(exportAll);
+    QVector<txdraft::Record> roundtrip;
+    check(exportDialog.sawFile&&exportDialog.warning.isEmpty()&&txdraft::decode(readAll(output),&roundtrip,&error)&&
+          roundtrip.size()==3&&txdraft::sameRecord(roundtrip[1],a)&&txdraft::sameRecord(roundtrip[2],b)&&idle(),
+          "actual reopened project exports same independent drafts, without send");
+    check(readAll(before)==beforeBytes&&readAll(after)==afterBytes&&readAll(input)==bytes&&readAll(dbc)==dbcText,
+          "both on-disk projects and original sources remain byte-identical");
+    qInfo()<<"TX DRAFT PROJECT checks"<<n<<(good?"ALL PASS":"FAIL");
+    return good?0:1;
+}
+}

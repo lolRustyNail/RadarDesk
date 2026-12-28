@@ -6,6 +6,7 @@
 #include <QMap>
 #include <QJsonObject>
 #include "core/engine.h"
+#include "core/tx_draft_exchange.h"
 #include "dbc/dbc.h"
 
 class QComboBox;
@@ -18,6 +19,7 @@ class QLabel;
 class QPushButton;
 class QTimer;
 class QEvent;
+class QAction;
 
 namespace rd {
 class TxPanel : public QWidget {
@@ -114,6 +116,13 @@ class TxPanel : public QWidget {
     void addJob();
     void editJob(quint64 key);
     void copyJob(quint64 key);
+    bool draftExchangeIdle() const;
+    void refreshDraftExchange();
+    void importDraftFile();
+    void exportDraftFile(bool selected);
+    void exchangeFailed(const QString &why);
+    txdraft::Record exchangeRecord(const Job &) const;
+    bool exchangeCandidates(const QVector<txdraft::Record> &, QVector<Job> *, QString *) const;
     void runSequence();
     void cancelSequence();
     void clearEditing();
@@ -158,6 +167,7 @@ class TxPanel : public QWidget {
     enum class DbcEdit { None, Ready, Review, Unresolved };
     DbcEdit dbcEdit_ = DbcEdit::None;
     quint64 nextKey_ = 1, editingKey_ = 0, lastSingleKey_ = 0, lastReceiptRequest_ = 0;
+    quint64 draftRevision_ = 0;
     QVector<Job> jobs_;
     QComboBox *mode_, *channel_, *frame_, *idFormat_, *message_, *trigger_;
     QLineEdit *id_, *rawHex_, *name_;
@@ -169,6 +179,7 @@ class TxPanel : public QWidget {
     QLabel *gate_, *validation_, *preview_, *dbInfo_, *notice_, *summary_, *selection_;
     QPushButton *arm_, *add_, *single_, *stop_, *sequenceRun_, *sequenceStop_, *cancelEdit_;
     QPushButton *selectedStart_, *selectedStop_, *selectedEdit_, *selectedCopy_, *selectedDelete_;
+    QAction *importDrafts_ = nullptr, *exportSelectedDraft_ = nullptr, *exportAllDrafts_ = nullptr;
     QMap<QString, QWidget *> signalEditors_;
 };
 } // namespace rd

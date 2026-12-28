@@ -26,7 +26,7 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(radardesk_core STATIC core/engine.cpp core/engine.h core/asc_import.cpp core/asc_import.h dbc/dbc.cpp dbc/dbc.h
+add_library(radardesk_core STATIC core/engine.cpp core/engine.h core/asc_import.cpp core/asc_import.h core/tx_draft_exchange.cpp core/tx_draft_exchange.h dbc/dbc.cpp dbc/dbc.h
             core/fault_trigger.cpp core/fault_trigger.h core/session_catalog.cpp core/session_catalog.h core/demo_story.cpp core/demo_story.h core/workspace_registry.cpp core/workspace_registry.h)
 target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
@@ -99,6 +99,7 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
 target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
+target_sources(RadarDesk PRIVATE app/tx_draft_exchange_audit.cpp app/tx_draft_exchange_audit.h)
 target_sources(RadarDesk PRIVATE app/endpoint_navigation.h app/endpoint_navigation_audit.cpp app/endpoint_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h)
 target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
@@ -240,12 +241,15 @@ if(BUILD_TESTING)
     add_test(NAME replay_archive_find_tests COMMAND replay_archive_find_tests)
     set_tests_properties(replay_archive_find_tests PROPERTIES TIMEOUT 120)
 
-    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts tx_receipt signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
+    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts tx_receipt tx_draft_exchange signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_ui)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+    add_test(NAME tx_draft_project_gui COMMAND RadarDesk --tx-draft-exchange-audit --window-size 900x520
+             --theme dark --font-size 11 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx-draft")
+    set_tests_properties(tx_draft_project_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
 
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx")
     set_property(TEST tx_panel_tests APPEND PROPERTY ENVIRONMENT

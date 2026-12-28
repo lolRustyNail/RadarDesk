@@ -125,6 +125,13 @@ class EventHub : public QObject {
     QString replayCanMode() const;
     bool beginExternalSerial(const QString &channel, bool allowTx = false);
     quint64 externalSerialEpoch(const QString &channel) const;
+    // Read-only offline-workbench observation; never opens, closes or grants
+    // a serial session.
+    bool externalSerialActive() const {
+        for (const auto &source : m_external)
+            if (source.active && source.explicitLifecycle) return true;
+        return false;
+    }
     void endExternalSerial(const QString &channel);
     bool injectExternalSerial(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
     bool injectExternalSerialTx(const QString &channel, const QByteArray &bytes, QString *error = nullptr);

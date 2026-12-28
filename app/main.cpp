@@ -2,6 +2,7 @@
 #include <QAction>
 #include <QCheckBox>
 #include "app/mainwindow.h"
+#include "app/tx_draft_exchange_audit.h"
 #include "app/bookmark_window_regression.h"
 #include "app/workspace_navigation_audit.h"
 #include "app/workspace_font_audit.h"
@@ -164,6 +165,8 @@ int main(int argc, char **argv) {
     parser.addOption(projectDbcRecoveryAudit);
     QCommandLineOption dbcChannelUiAudit("dbc-channel-ui-audit", "Check channel-context DBC imports in the native offline workbench.");
     parser.addOption(dbcChannelUiAudit);
+    QCommandLineOption txDraftExchangeAudit("tx-draft-exchange-audit","Verify offline native CAN draft preview, project save/reopen and exact export.");
+    parser.addOption(txDraftExchangeAudit);
     QCommandLineOption rxSignalAudit("rx-signal-link-audit", "Verify exact read-only RX row to DBC/curve navigation.");
     parser.addOption(rxSignalAudit);
     QCommandLineOption ascAudit("asc-import-audit", "Verify read-only ASC import through actual native workbench controls.");
@@ -225,7 +228,7 @@ int main(int argc, char **argv) {
     const bool workspaceAudit = parser.isSet(fontAudit) || parser.isSet(navigationAudit) || parser.isSet(nativeFrameAudit) ||
                                 parser.isSet(bookmarkWindow) || parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
-                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) || parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) || parser.isSet(endpointAudit);
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) || parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) || parser.isSet(endpointAudit) || parser.isSet(txDraftExchangeAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -297,6 +300,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(ascAudit))return rd::runAscImportAudit(w,parser.value(captures));
     if(parser.isSet(rxSignalAudit))return rd::runTraceSignalLinkAudit(w,parser.value(captures));
     if(parser.isSet(dbcChannelUiAudit))return rd::runDbcChannelUiAudit(w);
+    if(parser.isSet(txDraftExchangeAudit))return rd::runTxDraftExchangeAudit(w,parser.value(captures));
     if(parser.isSet(projectDbcRecoveryAudit))return rd::runProjectDbcRecoveryAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
