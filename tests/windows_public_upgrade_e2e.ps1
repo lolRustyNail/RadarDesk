@@ -102,7 +102,7 @@ function Fetch-Release([string]$Version) {
     $p=$pins[$Version];$tag='v'+$Version
     $jsonFile=Join-Path $downloadDir ("api-"+$Version+".json")
     Fetch "https://api.github.com/repos/lolRustyNail/RadarDesk/releases/tags/$tag" $jsonFile 2097152 -1 $false
-    $r=Get-Content -LiteralPath $jsonFile -Raw | ConvertFrom-Json
+    $r=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($jsonFile,[Text.Encoding]::UTF8))
     if ($r.tag_name -cne $tag -or $r.target_commitish -cne $p.commit -or $r.draft -or !$r.prerelease -or !$r.published_at) {
         throw 'Release identity/publication differs from the confirmed official tag.'
     }
@@ -120,7 +120,7 @@ function Fetch-Release([string]$Version) {
     $manifest=Join-Path $downloadDir $manifestName
     Fetch $manifestUrl $manifest 16384 $p.manifestSize $true
     AssertPinnedFile $manifest $p.manifestSize $p.manifestSha
-    $m=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    $m=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($manifest,[Text.Encoding]::UTF8))
     if (@($m.PSObject.Properties).Count -ne 8 -or $m.schema -ne 1 -or $m.productVersion -cne $Version -or
         $m.tag -cne $tag -or $m.platform -cne 'windows' -or $m.architecture -cne 'x64' -or
         $m.asset -cne $setupName -or $m.size -ne $p.setupSize -or $m.sha256 -cne $p.setupSha) {
@@ -143,13 +143,17 @@ function Fetch-Release([string]$Version) {
 # public release appears.
 $listFile=Join-Path $downloadDir 'public-list.json'
 Fetch 'https://api.github.com/repos/lolRustyNail/RadarDesk/releases?per_page=30' $listFile 2097152 -1 $false
-$ranked=@(Get-Content -LiteralPath $listFile -Raw | ConvertFrom-Json | Where-Object {
-    !$_.draft -and $_.tag_name -cmatch '^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-preview)?$'
-} | ForEach-Object {
-    [pscustomobject]@{Version=$_.tag_name.Substring(1);Rank=[Version]($_.tag_name.Substring(1).Replace('-preview',''));Stable=(!$_.prerelease)}
-} | Sort-Object -Property @{Expression='Rank';Descending=$true},@{Expression='Stable';Descending=$true})
+$public=ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($listFile,[Text.Encoding]::UTF8))
+# Windows PowerShell 5.1 ConvertFrom-Json emits the entire root array as one
+# pipeline object. Enumerate it explicitly rather than filtering that object.
+$eligible=foreach($release in $public) {
+    if (!$release.draft -and $release.tag_name -cmatch '^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-preview)?$') {
+        [pscustomobject]@{Version=$release.tag_name.Substring(1);Rank=[Version]($release.tag_name.Substring(1).Replace('-preview',''));Stable=(!$release.prerelease)}
+    }
+}
+$ranked=@($eligible | Sort-Object -Property @{Expression='Rank';Descending=$true},@{Expression='Stable';Descending=$true})
 if (!$ranked.Count -or !$pins.ContainsKey($ranked[0].Version) -or $ranked[0].Version -ceq $oldVersion) {
-    Record 'selected-public-target' 'BLOCKED' 'Latest eligible public release not on the independently verified allowlist.'
+    Record 'selected-public-target' 'BLOCKED' @{reason='Latest eligible public release not on verified allowlist';observed=@($ranked|Select-Object -ExpandProperty Version)}
     throw 'No permitted latest public target; stop before execution.'
 }
 $targetVersion=$ranked[0].Version
