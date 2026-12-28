@@ -23,7 +23,8 @@ jobs:
       - name: Test mock and PTY
         run: ctest --test-dir build --output-on-failure
       - name: Verify native X11 test was registered
-        run: ctest --test-dir build -N -R workspace_native_frame_xcb | grep 'Total Tests: 1'
+        run: |
+          ctest --test-dir build -N -R workspace_native_frame_xcb | grep -F 'Total Tests: 1'
       - name: Upload synthetic navigation captures (Linux)
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
