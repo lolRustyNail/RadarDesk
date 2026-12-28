@@ -511,6 +511,39 @@ int main(int argc, char **argv) {
               "Inspector never treats same-name stale generation as a current source despite the new global grant");
         managed.setWorkspaceBinding("CAN0",true,normal.externalCanGeneration());
         check(!normal.txArmed()&&!managed.inspectorBinding().channelAuthorized&&actual.size()==2, "rebinding a new generation needs a fresh grant");
+        // All operations below use the existing in-process fake CAN sink.
+        normal.setExternalCanTxAuthorized(true);
+        mt->setCurrentCell(0,0);
+        auto *editSelection=managed.findChild<QPushButton *>("txEditSelected");
+        auto *cancel=managed.findChild<QPushButton *>("txCancelEdit");
+        auto *copy=managed.findChild<QPushButton *>("txCopySelected");
+        auto *name=managed.findChild<QLineEdit *>("txJobName");
+        auto rowButton=[&](int row){ return mt->cellWidget(row,7)->findChild<QPushButton *>("txStartJob"); };
+        copy->click();
+        check(mt->rowCount()==2 && mt->currentRow()==1 && mt->item(1,0)->text().endsWith(QStringLiteral("副本")),
+              "copy selects the new saved draft, not the source");
+        editSelection->click(); mhex->setText("AA BB"); name->setText("Copy edit");
+        check(mt->item(1,6)->text()==QStringLiteral("编辑中") && !rowButton(1)->isEnabled() &&
+              !mstart->isEnabled() && rowButton(0)->isEnabled() && ms->isEnabled(),
+              "edited saved row is marked and cannot transmit stale saved bytes; other rows are unaffected");
+        rowButton(1)->click(); mstart->click(); waitMs(80);
+        check(actual.size()==2 && normal.health().txDepth==0, "neither saved-row action sends while editing");
+        ma->click();
+        check(mt->item(0,9)->text()=="01 02" && mt->item(1,9)->text()=="AA BB" && rowButton(1)->isEnabled() &&
+              actual.size()==2, "saving updates only the copy and does not transmit");
+        editSelection->click(); mhex->setText("DE AD"); cancel->click();
+        check(mid->text().isEmpty() && mhex->text().isEmpty() && !ms->isEnabled() &&
+              mt->item(1,9)->text()=="AA BB" && rowButton(1)->isEnabled(),
+              "cancel discards unsaved editor bytes and keeps original saved row");
+        mid->setText("0x456"); mhex->setText("DE AD"); name->setText("Previous project");
+        auto nextProject=managed.config();
+        managed.applyConfig(nextProject);
+        check(mt->rowCount()==2 && mt->currentRow()==-1 && mid->text().isEmpty() && mhex->text().isEmpty() &&
+              name->text().isEmpty() && !normal.txArmed() && !ms->isEnabled() && actual.size()==2,
+              "loading another project forgets editor, selection and permission even on same live fake channel");
+        normal.setExternalCanTxAuthorized(true);
+        check(!ms->isEnabled() && rowButton(1)->isEnabled() && actual.size()==2,
+              "subsequent explicit permission never makes the previous project's unsaved payload sendable");
         normal.endExternalCan();
     }
     {

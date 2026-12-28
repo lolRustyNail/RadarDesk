@@ -110,6 +110,7 @@ class TxPanel : public QWidget {
     void runSequence();
     void cancelSequence();
     void clearEditing();
+    void resetEditor();
     quint64 selectedKey() const;
     void refreshSelection();
     void refreshSummary();

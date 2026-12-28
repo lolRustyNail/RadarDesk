@@ -597,16 +597,14 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     editorScroll->setWidget(editor);
     splitter->setSizes({175, 187});
     connect(newDraft, &QPushButton::clicked, this, [this] {
-        clearEditing();
+        if (managedBinding_) {
+            resetEditor();
+            id_->setFocus();
+        } else {
+            clearEditing();
+        }
         jobsTable_->clearSelection();
         jobsTable_->setCurrentCell(-1, -1);
-        if (managedBinding_) {
-            mode_->setCurrentIndex(1);
-            id_->clear();
-            rawHex_->clear();
-            trigger_->setCurrentIndex(0);
-            id_->setFocus();
-        }
         notice_->setText(QStringLiteral("正在新建报文，加入列表仅保存。"));
         refreshSelection();
     });
@@ -701,7 +699,10 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     connect(stop_, &QPushButton::clicked, this, &TxPanel::stopAll);
     connect(sequenceRun_, &QPushButton::clicked, this, &TxPanel::runSequence);
     connect(sequenceStop_, &QPushButton::clicked, this, &TxPanel::cancelSequence);
-    connect(cancelEdit_, &QPushButton::clicked, this, &TxPanel::clearEditing);
+    connect(cancelEdit_, &QPushButton::clicked, this, [this] {
+        resetEditor();
+        notice_->setText(QStringLiteral("已取消编辑；列表中的原报文未更改。"));
+    });
     connect(add_, &QPushButton::clicked, this, &TxPanel::addJob);
     connect(single_, &QPushButton::clicked, this, [this] {
         CanPacket p;
@@ -1154,6 +1155,13 @@ void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirector
             jobs_.append(j);
         }
     }
+    if (managedBinding_) {
+        // The editor is transient. Never carry a prior project's unsaved frame,
+        // even when the new project uses the same channel and device session.
+        resetEditor();
+        jobsTable_->clearSelection();
+        jobsTable_->setCurrentCell(-1, -1);
+    }
     refreshGate();
     QString msg = QStringLiteral("项目草稿已载入（未运行），%1 条有效").arg(jobs_.size());
     if (rejected)
@@ -1580,6 +1588,11 @@ void TxPanel::clearWorkspaceDrafts() {
     ++bindingRevision_;
     stopAll();
     jobs_.clear();
+    resetEditor();
+    refreshGate();
+    notice_->setText(QStringLiteral("已清空发送控件草稿；工程 DBC 映射保留。"));
+}
+void TxPanel::resetEditor() {
     clearEditing();
     mode_->setCurrentIndex(1);
     idFormat_->setCurrentIndex(0);
@@ -1592,8 +1605,7 @@ void TxPanel::clearWorkspaceDrafts() {
     offset_->setValue(50);
     message_->setCurrentIndex(-1);
     rebuildSignalEditors();
-    refreshGate();
-    notice_->setText(QStringLiteral("已清空发送控件草稿；工程 DBC 映射保留。"));
+    refreshPreview();
 }
 TxPanel::Job *TxPanel::findJob(quint64 key) {
     for (auto &j : jobs_)
@@ -1602,11 +1614,14 @@ TxPanel::Job *TxPanel::findJob(quint64 key) {
     return nullptr;
 }
 void TxPanel::clearEditing() {
+    const bool wasEditing = editingKey_ != 0;
     editingKey_ = 0;
     name_->clear();
     add_->setText(QStringLiteral("加入列表"));
     cancelEdit_->hide();
     refreshPreview();
+    if (wasEditing)
+        refreshJobs();
 }
 void TxPanel::editJob(quint64 key) {
     auto *j = findJob(key);
@@ -1669,6 +1684,7 @@ void TxPanel::editJob(quint64 key) {
                          ? QStringLiteral("编辑原 DBC 物理值；已重新校验完整字节。未发送。")
                          : QStringLiteral("编辑已保存的 HEX 快照；映射可用时切换 DBC 重新编码。未发送。"));
     refreshPreview();
+    refreshJobs();
 }
 void TxPanel::copyJob(quint64 key) {
     auto *found = findJob(key);
@@ -1676,7 +1692,8 @@ void TxPanel::copyJob(quint64 key) {
         return;
     Job j = *found;
     j.key = nextKey_++;
-    j.name += QStringLiteral(" 副本");
+    const auto suffix = QStringLiteral(" 副本");
+    j.name = j.name.left(120 - suffix.size()) + suffix;
     j.timer = nullptr;
     j.queued = 0;
     j.published = 0;
@@ -1684,7 +1701,9 @@ void TxPanel::copyJob(quint64 key) {
     jobs_.append(j);
     refreshJobs();
     refreshPreview();
-    notice_->setText(QStringLiteral("已复制草稿，未发送"));
+    jobsTable_->setCurrentCell(jobs_.size() - 1, 0);
+    jobsTable_->scrollToItem(jobsTable_->currentItem());
+    notice_->setText(QStringLiteral("已选中副本；原报文未更改，未发送。"));
 }
 void TxPanel::addJob() {
     if (jobs_.size() >= 64 && !editingKey_)
@@ -1805,7 +1824,7 @@ void TxPanel::runSequence() {
 void TxPanel::startJob(quint64 key) {
     auto *j = findJob(key);
     const bool physical = hub_->externalCanTxMode();
-    if (!j || active(*j) || j->sequence || !dbcReady(*j) || !canTransmitChannel(j->channel) ||
+    if (!j || editingKey_ == key || active(*j) || j->sequence || !dbcReady(*j) || !canTransmitChannel(j->channel) ||
         ((physical || managedBinding_) && j->periodic))
         return;
     if (conflicts(j->channel, j->packet, key)) {
@@ -1926,7 +1945,8 @@ void TxPanel::refreshJobs() {
             QStringLiteral("%1 / %2").arg(j.packet.data.size()).arg(dlcForLen(j.packet.data.size())),
             durationText(j.periodic, j.interval, j.sequence, j.offset),
             QStringLiteral("%1 / %2").arg(j.queued).arg(j.published),
-            dbcReady(j) ? j.status : QStringLiteral("DBC 待复核"), {},
+            !dbcReady(j) ? QStringLiteral("DBC 待复核") :
+                j.key == editingKey_ ? QStringLiteral("编辑中") : j.status, {},
             frameDescription(j.packet), j.packet.data.isEmpty() ? QStringLiteral("—") : hexBytes(j.packet.data)};
         for (int c = 0; c < cells.size(); ++c) {
             if (c == 7) continue;
@@ -1983,10 +2003,11 @@ void TxPanel::refreshJobs() {
             jobsTable_->setCellWidget(i, 7, w);
         }
         w->findChild<QPushButton *>(QStringLiteral("txStartJob"))
-            ->setEnabled(enabled && canTransmitChannel(j.channel) && !active(j) && !j.sequence && dbcReady(j) &&
+            ->setEnabled(j.key != editingKey_ && enabled && canTransmitChannel(j.channel) && !active(j) && !j.sequence && dbcReady(j) &&
                          (!physical || !j.periodic) && !conflicts(j.channel, j.packet, j.key));
         w->findChild<QPushButton *>(QStringLiteral("txStartJob"))
-            ->setToolTip(!draftChannelAllowed(j.channel) ? QStringLiteral("任务通道未绑定")
+            ->setToolTip(j.key == editingKey_ ? QStringLiteral("正在编辑此行；请先保存或取消。编辑器中的“发送一次”使用当前草稿。")
+                         : !draftChannelAllowed(j.channel) ? QStringLiteral("任务通道未绑定")
                          : physical && (j.periodic || j.sequence) ? QStringLiteral("真实台架仅允许单次发送")
                          : j.sequence                           ? QStringLiteral("序列任务从全局序列控制启动")
                          : !dbcReady(j)                         ? QStringLiteral("DBC 草稿待复核")
@@ -2052,9 +2073,12 @@ void TxPanel::refreshSelection() {
           : QString());
 
     selectedStart_->setEnabled(
-        j && enabled && canTransmitChannel(j->channel) && !active(*j) && !j->sequence && dbcReady(*j) &&
+        j && j->key != editingKey_ && enabled && canTransmitChannel(j->channel) && !active(*j) && !j->sequence && dbcReady(*j) &&
         (!(hub_->externalCanActive() || managedBinding_) || !j->periodic) &&
         !conflicts(j->channel, j->packet, j->key));
+    selectedStart_->setToolTip(j && j->key == editingKey_
+        ? QStringLiteral("正在编辑此行；请先保存或取消，再发送列表中的报文。")
+        : QStringLiteral("发送所选列表行，不使用编辑器中未保存的数据。"));
     selectedStop_->setEnabled(j && active(*j));
     selectedEdit_->setEnabled(j && !active(*j) && draftChannelAllowed(j->channel));
     selectedCopy_->setEnabled(j && jobs_.size() < 64 && draftChannelAllowed(j->channel));
