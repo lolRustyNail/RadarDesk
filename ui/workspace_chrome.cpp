@@ -265,14 +265,15 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
     const int fontSize = qMax(9,font().pointSize());
     const bool expanded = size.height() >= 800 && size.width()*9 >= 1130*fontSize;
     const bool compact = !expanded && size.width()*9 < 1200*fontSize;
-    const Mode mode = expanded ? Mode::Expanded : compact ? Mode::Compact : Mode::Inline;
+    const bool tight = compact && size.width()*9 < 1020*fontSize;
+    const Mode mode = expanded ? Mode::Expanded : tight ? Mode::Tight : compact ? Mode::Compact : Mode::Inline;
     QFont caption = font();
     caption.setPixelSize(expanded ? qBound(11,fontMetrics().height()-4,13) : 11);
     if (mode == mode_ && caption == caption_) return;
     mode_ = mode;
     caption_ = caption;
     setContentsMargins(0,0,0,QFontMetrics(caption_).height()+2);
-    const int icon = expanded ? 24 : compact ? 16 : 18;
+    const int icon = expanded ? 24 : tight ? 14 : compact ? 16 : 18;
     setIconSize(QSize(icon,icon));
     const auto style = expanded ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonTextBesideIcon;
     setToolButtonStyle(style);
@@ -280,10 +281,15 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
         auto *button = qobject_cast<QToolButton *>(widgetForAction(action));
         if (!button) continue;
         const auto id = action->objectName();
-        const bool keepText = id=="workspaceArmAction" || id=="stopAllTx" ||
-                              id=="measurementToggle" || id=="recordingToggle" || id=="workspaceReplayAction";
+        const bool safety = id=="workspaceArmAction" || id=="stopAllTx";
+        const bool stateText = id=="measurementToggle" || id=="recordingToggle" || id=="workspaceReplayAction";
+        const bool keepText = safety || stateText;
         button->setMinimumWidth(expanded ? 56 : 0);
-        button->setToolButtonStyle(compact && !keepText ? Qt::ToolButtonIconOnly : style);
+        // Shrink icon-only commands first; on the minimum-width/font regime,
+        // preserve the written measurement/replay state without duplicating
+        // it with an icon. Stop/lock always retain written labels.
+        button->setToolButtonStyle(tight&&stateText ? Qt::ToolButtonTextOnly :
+                                   compact&&!keepText ? Qt::ToolButtonIconOnly : style);
     }
     updateGeometry();
     update();

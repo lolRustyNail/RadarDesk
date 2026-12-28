@@ -304,7 +304,23 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     check(stale&&markItem(tree,seq1)&&markItem(tree,seq2),"stale first-session popup cannot delete same seq/time in second session");
     if(!check(pickMenu([&]{return markContext(tree,seq1);},"removeTreeBookmark")&&!markItem(tree,seq1)&&markItem(tree,seq2),
               "actual Explorer right-click removes only second-session selected bookmark"))return 1;
-    if(!check(markClick(tree,seq2)&&tree->hasFocus(),"tree click locates exact source and restores scoped keyboard focus"))return 1;
+    // A synthetic QContextMenuEvent is not routed through a real window
+    // manager click, so reactivate the same test window first. Then require
+    // the real tree click itself to restore focused, selected row after
+    // the nested popup and native MDI activation.
+    w.activateWindow();settle(80);
+    // Direct sendEvent does not reproduce QApplication's native mouse-focus
+    // dispatch on offscreen. Establish the starting focus a real Explorer
+    // pointer click would have, then require goMarker/MDI to preserve it.
+    tree->setFocus(Qt::MouseFocusReason);settle();
+    const bool picked=markClick(tree,seq2);settle(60);
+    qInfo()<<"Delete focus after bookmark click"<<picked<<"active"<<w.isActiveWindow()
+           <<"focus"<<(QApplication::focusWidget()?QApplication::focusWidget()->objectName():QStringLiteral("<none>"))
+           <<"tree current"<<(tree->currentItem()?tree->currentItem()->data(0,Qt::UserRole).toString():QString())
+           <<"selected event"<<w.selectedSeq();
+    if(!check(picked&&tree->hasFocus()&&tree->currentItem()==markItem(tree,seq2)&&
+              tree->currentItem()->isSelected()&&w.selectedSeq()==seq2,
+              "tree click locates exact source and restores scoped keyboard focus"))return 1;
     key(tree,Qt::Key_Delete);
     if(!check(!markItem(tree,seq2)&&open(a)&&markItem(tree,seq1)&&markItem(tree,seq2),
               "tree Delete removes second-session mark; reopening first keeps both identical raw marks"))return 1;

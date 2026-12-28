@@ -1439,8 +1439,17 @@ void MainWindow::buildTree() {
         if (key.startsWith("mark:")) {
             goMarker(key.mid(5).toULongLong());
             if (deviceFirst_ && tree_->currentItem() &&
-                tree_->currentItem()->data(0, Qt::UserRole).toString() == key)
+                tree_->currentItem()->data(0, Qt::UserRole).toString() == key) {
                 tree_->setFocus(Qt::OtherFocusReason);
+                QTimer::singleShot(0,tree_,[tree=tree_,key]{
+                    // A native MDI focus change can be delivered after the
+                    // locating slot returns. Only restore an unchanged,
+                    // still-visible Explorer bookmark selection.
+                    if(tree->isVisible()&&tree->currentItem()&&tree->currentItem()->isSelected()&&
+                       tree->currentItem()->data(0,Qt::UserRole).toString()==key)
+                        tree->setFocus(Qt::OtherFocusReason);
+                });
+            }
         }
     });
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
@@ -1460,8 +1469,14 @@ void MainWindow::buildTree() {
                 goMarker(act.mid(5).toULongLong());
                 // Bringing the source window forward can take focus and a
                 // replay seek can rebuild the tree. Keep Delete tree-scoped.
-                if (tree_->currentItem() && tree_->currentItem()->data(0, Qt::UserRole).toString() == act)
+                if (tree_->currentItem() && tree_->currentItem()->data(0, Qt::UserRole).toString() == act) {
                     tree_->setFocus(Qt::MouseFocusReason);
+                    QTimer::singleShot(0,tree_,[tree=tree_,act]{
+                        if(tree->isVisible()&&tree->currentItem()&&tree->currentItem()->isSelected()&&
+                           tree->currentItem()->data(0,Qt::UserRole).toString()==act)
+                            tree->setFocus(Qt::OtherFocusReason);
+                    });
+                }
             }
             else if (act=="record:linked"&&!referencedRecordPath_.isEmpty()) {
                 if(hub_->replayMode()&&sameLocalFile(recordPath_,referencedRecordPath_))return;

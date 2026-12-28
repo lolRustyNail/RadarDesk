@@ -201,8 +201,8 @@ QToolButton[rdRole="ribbonTab"]:disabled,QPushButton[rdRole="ribbonTab"]:disable
 QToolBar#mainToolbar,QWidget#mainToolbar { background:@chrome@; border:0; border-bottom:1px solid @line@; padding:1px 3px; spacing:2px; }
 QToolBar#mainToolbar QToolButton { padding:4px 7px; }
 QToolBar#mainToolbar[commandGroups="true"] { background:@surface@; padding:1px 4px; spacing:1px; }
-QToolBar#mainToolbar[commandGroups="true"] QToolButton { padding:1px 4px; }
-QToolBar#mainToolbar[commandGroups="true"]::separator { margin:3px 5px; }
+QToolBar#mainToolbar[commandGroups="true"] QToolButton { padding:1px 2px; }
+QToolBar#mainToolbar[commandGroups="true"]::separator { margin:3px 3px; }
 QToolButton#workspaceTxState:disabled { color:@secondary@; background:@surface@; border:1px solid @line@; }
 /* Workspace activity rail and custom toolbar containers. */
 QWidget[rdRole="rail"] { background:@chromeStrong@; border:0; border-right:1px solid @line@; }

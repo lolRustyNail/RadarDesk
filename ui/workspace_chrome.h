@@ -21,7 +21,7 @@ class WorkspaceCommandBar final : public QToolBar {
 
   private:
     struct Group { QString title; QAction *first; QAction *last; };
-    enum class Mode { Initial, Compact, Inline, Expanded };
+    enum class Mode { Initial, Tight, Compact, Inline, Expanded };
     QList<Group> groups_;
     QFont caption_;
     Mode mode_ = Mode::Initial;
