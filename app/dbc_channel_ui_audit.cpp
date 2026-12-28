@@ -153,7 +153,7 @@ int runDbcChannelUiAudit(MainWindow &w){
     }
     if(!check(manage && manage->isEnabled() && deviceMenu && fileClean,"Database management belongs to Device, not File; available offline"))return 1;
     manage->trigger();settle();
-    auto *browser=w.findChild<DbcBrowser*>("dbcBrowser");auto *combo=browser?browser->findChild<QComboBox*>("dbcChannel"):nullptr;
+    auto *browser=w.findChild<DbcBrowser*>();auto *combo=browser?browser->findChild<QComboBox*>("dbcChannel"):nullptr;
     auto *import=browser?browser->findChild<QPushButton*>("dbcImportForChannel"):nullptr;
     auto *status=browser?browser->findChild<QLabel*>("dbcMappingStatus"):nullptr;
     if(!check(browser&&browser->isVisible()&&combo&&import&&import->isVisible()&&status,"existing dictionary is opened; channel-specific import visible"))return 1;
