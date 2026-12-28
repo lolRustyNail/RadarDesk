@@ -137,6 +137,8 @@ class MainWindow final : public QMainWindow {
     bool startRecordingAt(const QString &path, QString *error = nullptr);
     bool openReplayAt(const QString &path, QString *error = nullptr);
     bool seekReplayAt(qint64 relativeNs, QString *error = nullptr);
+    // Shared read-only installer handoff gate, including pending CSV cleanup.
+    bool updateInstallIdle() const;
     void stopRecording();
     void mark();
     void addLogWindow();

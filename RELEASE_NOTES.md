@@ -1,3 +1,9 @@
+# RadarDesk 0.10.16-preview — Offline draft exchange, cancellable complete CSV and replay observation provenance
+
+- Versioned local .rdtx.json exchange of already saved CAN TX drafts: bounded strict parsing, read-only preview/default Cancel, transactional append, duplicate rejection and no overwrite. RAW/DBC source isolation remains; exact DBC fingerprint and bytes must match the selected channel definition. No filesystem paths, device permissions, runtime owner or send actions are imported.
+- Full validated supported offline JSONL/ASC CSV export runs in the background; native and ASC clocks, direction, flags and all CSV fields remain unchanged. The private staging file commits only to a new destination after the exact archive/scene/cancellation gate succeeds; cancel, scene change, close or competing destination do not expose a partial result or overwrite existing files. Live export remains bounded history. The updater cannot hand off an installer until CSV cleanup has fully unwound.
+- Explicit replay clock and provenance labels in Trace, Inspector, Log, scope and statistics distinguish original record time, imported ASC file time, known capture/device clocks and compatibility-derived legacy fields. No invented measured times, parser/math changes or physical playback. Source project/DBC/record/template preservation and no real TX are covered by combination regressions.
+
 # RadarDesk 0.10.15-preview — Persisted bookmark provenance and clearer update / settings controls
 
 - Persist original file SHA-256 alongside bookmark path, sequence and nanosecond time. Reject same-path replacements; explicitly review matching-content moved files and unresolved older projects before associating. Native and supported ASC records remain read-only. Source protection prevents project Save from overwriting even inactive bookmark-only record paths.

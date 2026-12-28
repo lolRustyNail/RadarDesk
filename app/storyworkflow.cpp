@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "ui/replay_observation.h"
 #include "ui/theme.h"
 #include "ui/trace_terminal.h"
 #include "ui/tx_panel.h"
@@ -767,7 +768,8 @@ void MainWindow::showNearbyCanMenu(quint64 anchor) {
     }
     const quint64 scene = sceneGeneration_;
     QMenu menu(this);
-    menu.addAction(QStringLiteral("PC 到达时间 ±500 ms · 非同一帧 / 非因果"))->setEnabled(false);
+    menu.addAction(observation::timeLabel(hub_) + QStringLiteral(" ±500 ms · 非同一帧 / 非因果"))
+        ->setEnabled(false);
     menu.addAction(QStringLiteral("锚点 #%1 · %2").arg(anchor).arg(origin->channel))->setEnabled(false);
     menu.addSeparator();
     const auto candidates = nearbyCanSequences(anchor);
@@ -776,10 +778,11 @@ void MainWindow::showNearbyCanMenu(quint64 anchor) {
     for (auto seq : candidates)
         for (const auto &e : events)
             if (e.seq == seq) {
-                auto *a = menu.addAction(QStringLiteral("%1  #%2  %3  %4  %5")
-                                             .arg(deltaText(e.monoNs - origin->monoNs))
-                                             .arg(seq)
-                                             .arg(e.channel, formatId(e.can.id), e.tx ? "TX" : "RX"));
+                auto *a = menu.addAction(
+                    QStringLiteral("%1  #%2  %3  %4  %5")
+                        .arg(deltaText(e.monoNs - origin->monoNs))
+                        .arg(seq)
+                        .arg(e.channel, formatId(e.can.id), observation::direction(hub_, e.tx)));
                 a->setData(QString::number(seq));
                 break;
             }

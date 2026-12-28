@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.15 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.16 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -26,7 +26,7 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(radardesk_core STATIC core/engine.cpp core/engine.h core/asc_import.cpp core/asc_import.h dbc/dbc.cpp dbc/dbc.h
+add_library(radardesk_core STATIC core/engine.cpp core/engine.h core/asc_import.cpp core/asc_import.h core/tx_draft_exchange.cpp core/tx_draft_exchange.h dbc/dbc.cpp dbc/dbc.h
             core/fault_trigger.cpp core/fault_trigger.h core/session_catalog.cpp core/session_catalog.h core/demo_story.cpp core/demo_story.h core/workspace_registry.cpp core/workspace_registry.h)
 target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
@@ -98,10 +98,12 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
+target_sources(RadarDesk PRIVATE app/replay_csv_audit.cpp app/replay_csv_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
 target_sources(RadarDesk PRIVATE app/bookmark_source_review.cpp app/bookmark_identity_audit.cpp app/bookmark_identity_audit.h)
+target_sources(RadarDesk PRIVATE app/tx_draft_exchange_audit.cpp app/tx_draft_exchange_audit.h)
 target_sources(RadarDesk PRIVATE app/endpoint_navigation.h app/endpoint_navigation_audit.cpp app/endpoint_navigation_audit.h)
-target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h)
+target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h app/replay_provenance_ui_audit.cpp app/replay_provenance_ui_audit.h)
 target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 if(RADARDESK_ENABLE_ZLG_RX)
@@ -167,6 +169,8 @@ if(BUILD_TESTING)
     add_executable(font_coverage_tests tests/font_coverage_test.cpp)
     target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
     target_compile_definitions(font_coverage_tests PRIVATE RD_FONT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME replay_csv_transaction_gui COMMAND RadarDesk --replay-csv-audit)
+    set_tests_properties(replay_csv_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME font_coverage_offscreen COMMAND font_coverage_tests)
     set_tests_properties(font_coverage_offscreen PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 30)
     if(WIN32)
@@ -236,17 +240,25 @@ if(BUILD_TESTING)
     endforeach()
 
     set_tests_properties(replay_archive_tests capture_contract_tests PROPERTIES TIMEOUT 180)
+    add_executable(replay_csv_transaction_tests tests/replay_csv_transaction_test.cpp)
+    target_link_libraries(replay_csv_transaction_tests PRIVATE radardesk_core)
+    add_test(NAME replay_csv_transaction_tests COMMAND replay_csv_transaction_tests)
+    set_tests_properties(replay_csv_transaction_tests PROPERTIES TIMEOUT 120)
+
     add_executable(replay_archive_find_tests tests/replay_archive_find_test.cpp tests/archive_find_fixture.h)
     target_link_libraries(replay_archive_find_tests PRIVATE radardesk_core)
     add_test(NAME replay_archive_find_tests COMMAND replay_archive_find_tests)
     set_tests_properties(replay_archive_find_tests PROPERTIES TIMEOUT 120)
 
-    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts tx_receipt signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
+    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts tx_receipt tx_draft_exchange signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_ui)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+    add_test(NAME tx_draft_project_gui COMMAND RadarDesk --tx-draft-exchange-audit --window-size 900x520
+             --theme dark --font-size 11 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx-draft")
+    set_tests_properties(tx_draft_project_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
 
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx")
     set_property(TEST tx_panel_tests APPEND PROPERTY ENVIRONMENT
@@ -372,6 +384,12 @@ if(BUILD_TESTING)
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/bookmark-source-dark-150")
     set_tests_properties(bookmark_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
     set_tests_properties(bookmark_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
+    add_test(NAME replay_provenance_ui COMMAND RadarDesk --replay-provenance-ui-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-provenance-light")
+    add_test(NAME replay_provenance_ui_hidpi COMMAND RadarDesk --replay-provenance-ui-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-provenance-dark-150")
+    set_tests_properties(replay_provenance_ui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
+    set_tests_properties(replay_provenance_ui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME asc_import_gui COMMAND RadarDesk --asc-import-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/asc-import-light")
     add_test(NAME asc_import_hidpi COMMAND RadarDesk --asc-import-audit --theme dark --font-size 11 --window-size 900x520
@@ -443,6 +461,16 @@ if(BUILD_TESTING)
                      --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/native-xcb")
             set_tests_properties(workspace_native_frame_xcb PROPERTIES
                 ENVIRONMENT "QT_QPA_PLATFORM=xcb;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=1" TIMEOUT 90 RUN_SERIAL TRUE)
+            # Repeated native menu/file picker after cancellation must work
+            # through real mouse and key events, not the unit path helper.
+            # QtTest is linked only into this disposable test executable.
+            find_package(Qt6 6.4 REQUIRED COMPONENTS Test)
+            add_executable(tx_draft_native_picker_tests tests/tx_draft_native_picker_test.cpp)
+            target_link_libraries(tx_draft_native_picker_tests PRIVATE radardesk_ui Qt6::Test)
+            add_test(NAME tx_draft_native_picker_xcb COMMAND "${RD_XVFB_RUN}" -a -s "-screen 0 1280x900x24"
+                bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_native_xcb_test.sh" $<TARGET_FILE:tx_draft_native_picker_tests>)
+            set_tests_properties(tx_draft_native_picker_xcb PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=xcb;QT_FORCE_STDERR_LOGGING=1;QT_SCALE_FACTOR=1" TIMEOUT 65 RUN_SERIAL TRUE)
         endif()
     endif()
     add_test(NAME bookmark_window_gui COMMAND RadarDesk --bookmark-window-audit --window-size 1366x768)

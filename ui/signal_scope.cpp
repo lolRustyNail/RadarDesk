@@ -364,9 +364,11 @@ class ScopeCanvas final : public QWidget {
         p.drawRect(box);
         p.setPen(t.secondary);
         p.drawText(QRectF(box.left(), height() - 19, box.width(), 18), Qt::AlignCenter,
-                   scope_->property("externalAscTime").toBool()
-                       ? QStringLiteral("ASC 文件时间 / 相对秒 · 非本机或设备时钟")
-                       : QStringLiteral("PC 到达时间  /  相对秒 · 非设备同步时标"));
+                   (scope_->property("recordTimeLabel").toString().isEmpty()
+                        ? (scope_->property("externalAscTime").toBool() ? QStringLiteral("ASC 文件时间")
+                                                                        : QStringLiteral("本机单调时标"))
+                        : scope_->property("recordTimeLabel").toString()) +
+                       QStringLiteral(" / 相对秒 · 非设备或墙钟时标"));
         if (scope_->hasCursor_ && scope_->cursorNs_ >= start && scope_->cursorNs_ <= end) {
             const double x = xFor(scope_->cursorNs_);
             QColor cursor = t.accent;
@@ -971,7 +973,8 @@ void SignalScope::updateCursorSummary() {
                                                   : QStringLiteral("host_mono_ns=")) +
             QStringLiteral("%1 · exact seq=%2 · 必须时间和序号均一致；其他曲线仅为邻近观测")
                 .arg(cursorNs_)
-                .arg(cursorSeq_));
+                .arg(cursorSeq_) +
+            QStringLiteral("\n") + property("recordTimeDetail").toString());
     } else {
         cursorSummary_->setText(QStringLiteral("%1 · #%2 · %3 s · 无精确观测样本；下表仅列邻近观测及 Δt")
                                     .arg(prefix)
@@ -981,7 +984,8 @@ void SignalScope::updateCursorSummary() {
         cursorSummary_->setToolTip(
             (property("externalAscTime").toBool() ? QStringLiteral("asc_time_ns=")
                                                   : QStringLiteral("host_mono_ns=")) +
-            QStringLiteral("%1 · 未找到同序号且同时间的保留样本；不做插值").arg(cursorNs_));
+            QStringLiteral("%1 · 未找到同序号且同时间的保留样本；不做插值").arg(cursorNs_) +
+            QStringLiteral("\n") + property("recordTimeDetail").toString());
     }
 }
 void SignalScope::syncExternalEvent(quint64 seq, qint64 monoNs) {
@@ -1110,12 +1114,18 @@ void SignalScope::updateLegend() {
                                .arg(fullValue, q->unit)
                          : gapDisplay(*q));
             legend_->item(row, 4)->setToolTip(
-                QStringLiteral("PC host ns %1 / epoch %2 · %3 / source seq %4 · %5")
+                QStringLiteral("%1 %2 ns / epoch %3 · %4 / source seq %5 · %6")
+                    .arg(property("recordTimeLabel").toString().isEmpty()
+                             ? (property("externalAscTime").toBool() ? QStringLiteral("ASC 文件时间")
+                                                                     : QStringLiteral("本机单调时标"))
+                             : property("recordTimeLabel").toString())
                     .arg(q->monoNs)
                     .arg(q->epoch)
                     .arg(q->sourceKey)
                     .arg(q->sourceSeq)
-                    .arg(q->tx ? "TX" : "RX"));
+                    .arg((property("historicalDirection").toBool() ? QStringLiteral("历史 ") : QString()) +
+                         (q->tx ? QStringLiteral("TX") : QStringLiteral("RX"))) +
+                QStringLiteral("\n") + property("recordTimeDetail").toString());
         }
         if (!q) {
             legend_->item(row, 3)->setToolTip({});

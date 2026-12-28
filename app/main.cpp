@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
+#include "app/replay_csv_audit.h"
 #include <QAction>
 #include <QCheckBox>
 #include "app/mainwindow.h"
+#include "app/tx_draft_exchange_audit.h"
 #include "app/bookmark_window_regression.h"
 #include "app/workspace_navigation_audit.h"
 #include "app/workspace_font_audit.h"
@@ -23,6 +25,7 @@
 #include "app/project_dbc_recovery_audit.h"
 #include "app/trace_signal_link_audit.h"
 #include "app/asc_import_audit.h"
+#include "app/replay_provenance_ui_audit.h"
 #include "app/bookmark_identity_audit.h"
 #include "app/endpoint_navigation_audit.h"
 #include "drivers/can_device_panel.h"
@@ -165,10 +168,16 @@ int main(int argc, char **argv) {
     parser.addOption(projectDbcRecoveryAudit);
     QCommandLineOption dbcChannelUiAudit("dbc-channel-ui-audit", "Check channel-context DBC imports in the native offline workbench.");
     parser.addOption(dbcChannelUiAudit);
+    QCommandLineOption txDraftExchangeAudit("tx-draft-exchange-audit","Verify offline native CAN draft preview, project save/reopen and exact export.");
+    parser.addOption(txDraftExchangeAudit);
     QCommandLineOption rxSignalAudit("rx-signal-link-audit", "Verify exact read-only RX row to DBC/curve navigation.");
     parser.addOption(rxSignalAudit);
     QCommandLineOption ascAudit("asc-import-audit", "Verify read-only ASC import through actual native workbench controls.");
     parser.addOption(ascAudit);
+    QCommandLineOption replayProvenanceUiAudit(
+        "replay-provenance-ui-audit",
+        "Test real offline replay observation/source labels and unchanged CSV semantics.");
+    parser.addOption(replayProvenanceUiAudit);
     QCommandLineOption bookmarkIdentityAudit(
         "bookmark-identity-audit",
         "Test persistent archive bookmark identity and explicit migration; offline only.");
@@ -183,6 +192,8 @@ int main(int argc, char **argv) {
     parser.addOption(highlightAudit);
     QCommandLineOption compactAudit("compact-workspace-audit", "Run actual per-control compact title, movement, docking, persistence and lifecycle checks; no hardware.");
     parser.addOption(compactAudit);
+    QCommandLineOption replayCsvAudit("replay-csv-audit", "Exercise cancellable, transactional offline CSV export; synthetic files only.");
+    parser.addOption(replayCsvAudit);
     QCommandLineOption terminalDensityAudit("terminal-density-audit","Run compact, data-first terminal viewport and real popup tests; no hardware.");
     parser.addOption(terminalDensityAudit);
     QCommandLineOption txInspectorAudit("tx-inspector-audit", "Test native Inspector text and offline state, including independent Mock. No hardware.");
@@ -227,14 +238,14 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
+    const bool workspaceAudit = parser.isSet(replayCsvAudit) || parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
                                 parser.isSet(nativeFrameAudit) || parser.isSet(bookmarkWindow) ||
                                 parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) ||
                                 parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) ||
                                 parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) ||
-                                parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit);
+                                parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(txDraftExchangeAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -305,12 +316,16 @@ int main(int argc, char **argv) {
     if(parser.isSet(endpointAudit))return rd::runEndpointNavigationAudit(w,parser.value(captures));
     if (parser.isSet(bookmarkIdentityAudit))
         return rd::runBookmarkIdentityAudit(w, parser.value(captures));
+    if (parser.isSet(replayProvenanceUiAudit))
+        return rd::runReplayProvenanceUiAudit(w, parser.value(captures));
     if(parser.isSet(ascAudit))return rd::runAscImportAudit(w,parser.value(captures));
     if(parser.isSet(rxSignalAudit))return rd::runTraceSignalLinkAudit(w,parser.value(captures));
     if(parser.isSet(dbcChannelUiAudit))return rd::runDbcChannelUiAudit(w);
+    if(parser.isSet(txDraftExchangeAudit))return rd::runTxDraftExchangeAudit(w,parser.value(captures));
     if(parser.isSet(projectDbcRecoveryAudit))return rd::runProjectDbcRecoveryAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
+    if(parser.isSet(replayCsvAudit))return rd::runReplayCsvAudit(w);
     if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));
     if(parser.isSet(compactAudit))return rd::runCompactWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(freeWorkspaceRegression))return rd::runFreeWorkspaceRegression(w,parser.value(captures));

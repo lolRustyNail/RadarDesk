@@ -16,6 +16,10 @@
 #include <chrono>
 #include <functional>
 
+QT_BEGIN_NAMESPACE
+class QTemporaryFile;
+QT_END_NAMESPACE
+
 namespace rd {
 struct CanPacket {
     quint32 id = 0;
@@ -125,6 +129,13 @@ class EventHub : public QObject {
     QString replayCanMode() const;
     bool beginExternalSerial(const QString &channel, bool allowTx = false);
     quint64 externalSerialEpoch(const QString &channel) const;
+    // Read-only offline-workbench observation; never opens, closes or grants
+    // a serial session.
+    bool externalSerialActive() const {
+        for (const auto &source : m_external)
+            if (source.active && source.explicitLifecycle) return true;
+        return false;
+    }
     void endExternalSerial(const QString &channel);
     bool injectExternalSerial(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
     bool injectExternalSerialTx(const QString &channel, const QByteArray &bytes, QString *error = nullptr);
@@ -186,6 +197,8 @@ class EventHub : public QObject {
                                           ReplayCancel = {}, ReplayProgress = {});
     bool installPreparedReplay(const ReplayArchivePtr &, QString *error = nullptr);
     ReplayArchivePtr replayArchive() const;
+    // Verified native JSONL schema (1/2), external ASC (0), or no archive (-1).
+    int replayArchiveSchema() const;
     // Full original file bytes; cached only after validation. Not publisher authentication.
     static QString replayFilePath(const ReplayArchivePtr &archive);
     static QByteArray replayFileSha256(const ReplayArchivePtr &archive);
@@ -225,6 +238,14 @@ class EventHub : public QObject {
     void setReplaySpeed(double);
     double replaySpeed() const;
     bool exportCsv(const QString &path, QString *error = nullptr) const;
+    // Two-phase archive export: an unnamed/private staging file in the target directory.
+    // Worker takes only the fixed archive and a borrowed descriptor (no hub or GUI).
+    // The owner publishes *after* rechecking cancellation and session identity.
+    static bool beginReplayCsv(const QString &path, QTemporaryFile &stage, QString *error = nullptr);
+    static bool writeReplayCsv(const ReplayArchivePtr &, int borrowedFd, QString *error = nullptr,
+                               ReplayCancel = {}, ReplayProgress = {});
+    static bool publishReplayCsv(QTemporaryFile &stage, const QString &path, QString *error = nullptr);
+
     bool exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
                       QString *error = nullptr) const;
   signals:
