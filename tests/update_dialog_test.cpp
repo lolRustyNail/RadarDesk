@@ -28,15 +28,20 @@ struct Fixture {
 };
 class Fake final:public Transport {
 public:
-    Fixture data;bool tampered=false,cancelled=false,defer=false;int downloaded=0,metadataCalls=0;Done pending;QString saved;
+    Fixture data;bool tampered=false,cancelled=false,defer=false,restricted=false;int downloaded=0,metadataCalls=0;Checked pending;QString saved;
     bool busy()const override{return bool(pending);}
-    void metadata(Done done) override{++metadataCalls;if(defer)pending=std::move(done);else done(true,data.metadataBytes,{});}
+    void metadata(const QString &current,Checked done) override{
+        ++metadataCalls;
+        if(defer)pending=std::move(done);
+        else if(restricted)done({true,{},{},Advisory{"HTTP 403",data.v}});
+        else done(select(data.metadataBytes,current));
+    }
     void manifest(const Release &,Done done) override{done(true,tampered?data.manifestBytes+"!":data.manifestBytes,{});}
     void installer(const Release &r,const QString &path,Done done,Progress p={}) override{
         ++downloaded;saved=path;QFile f(path);if(!bytesMatch(data.payload,r.installer)||!f.open(QIODevice::WriteOnly)||f.write(data.payload)!=data.payload.size()){done(false,{},"synthetic fixture failure");return;}
         f.close();if(p)p(data.payload.size(),data.payload.size());done(true,{},{});
     }
-    void cancel(const QString &why) override{cancelled=true;if(pending){auto cb=std::move(pending);pending={};cb(false,{},why);}}
+    void cancel(const QString &why) override{cancelled=true;if(pending){auto cb=std::move(pending);pending={};cb({false,{},why});}}
 };
 }
 int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVersion("0.10.5-preview");app.setProperty("radarTestMode",true);
@@ -50,6 +55,13 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
        if(!checkButton||!downloadButton||!installButton||!notes||!status)return 1;
        check(!downloadButton->isEnabled()&&!installButton->isEnabled()&&f->metadataCalls==0,"no startup network or install in offline fixture");
        checkButton->click();check(f->metadataCalls==1&&downloadButton->isEnabled()&&!installButton->isEnabled()&&notes->toPlainText()=="<b>plain fixture</b>","explicit check uses plain release notes, no download");
+       auto *releases=d.findChild<QPushButton*>("updateReleases");
+       f->restricted=true;checkButton->click();
+       check(releases&&releases->isVisible()&&status->text().contains(f->data.v.text)&&notes->toPlainText().contains("403")&&
+             !downloadButton->isEnabled()&&!installButton->isEnabled()&&checkButton->isEnabled(),
+             "feed advisory clears any previous download and keeps retry available");
+       f->restricted=false;checkButton->click();
+       check(releases&&!releases->isVisible()&&downloadButton->isEnabled(),"API recovery restores verified update flow");
        idle=false;dismissMessageBox(QMessageBox::Ok);downloadButton->click();check(f->downloaded==0&&!installButton->isEnabled(),"active measurement blocks download before it begins");idle=true;
        f->tampered=true;downloadButton->click();check(f->downloaded==0&&!installButton->isEnabled()&&status->text().contains(QStringLiteral("不匹配")),"wrong manifest rejects installer download");
        f->tampered=false;downloadButton->click();written=f->saved;

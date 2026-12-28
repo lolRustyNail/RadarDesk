@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
+#include <QXmlStreamReader>
 #include <optional>
 #include <tuple>
 #include <cmath>
@@ -15,6 +16,8 @@
 namespace rd::updates {
 constexpr qint64 MetadataLimit=2*1024*1024, ManifestLimit=16*1024, InstallerLimit=256LL*1024*1024;
 inline const QString Repo=QStringLiteral("lolRustyNail/RadarDesk");
+inline const QString ReleasePage=QStringLiteral("https://github.com/")+Repo+QStringLiteral("/releases");
+inline const QUrl ReleaseFeed=QUrl(ReleasePage+QStringLiteral(".atom"));
 inline const QUrl Releases=QUrl(QStringLiteral("https://api.github.com/repos/lolRustyNail/RadarDesk/releases?per_page=30"));
 struct Version {
     int major=0, minor=0, patch=0; bool preview=false; QString text;
@@ -50,7 +53,50 @@ inline std::optional<Asset> readAsset(const QJsonArray &a,const Version &v,const
         found=Asset{name,url,size,digest.mid(7)};
     }return found;
 }
-struct Check{bool parsed=false;std::optional<Release> release;QString error;};
+// An Atom entry identifies a version only. It cannot supply trusted assets.
+struct Advisory { QString reason; std::optional<Version> newer; };
+struct Check{bool parsed=false;std::optional<Release> release;QString error;std::optional<Advisory> advisory={};};
+inline Check selectFeed(const QByteArray &bytes,const QString &current,const QString &reason){
+    const Check invalid{false,{},reason+QStringLiteral("，无法核对公开发布记录")};
+    const auto cv=version(current);
+    if(!cv||bytes.isEmpty()||bytes.size()>MetadataLimit)return invalid;
+    QXmlStreamReader xml(bytes);
+    const QString atom=QStringLiteral("http://www.w3.org/2005/Atom");
+    const QString prefix=ReleasePage+QStringLiteral("/tag/v");
+    while(!xml.atEnd()&&!xml.isStartElement()){
+        if(xml.readNext()==QXmlStreamReader::DTD)return invalid;
+    }
+    if(xml.namespaceUri()!=atom||xml.name()!=u"feed")return invalid;
+    bool identified=false;
+    int entries=0;
+    QSet<QString> seen;
+    std::optional<Version> newer;
+    while(xml.readNextStartElement()){
+        if(xml.namespaceUri()==atom&&xml.name()==u"id"){
+            if(identified||xml.readElementText()!=QStringLiteral("tag:github.com,2008:")+ReleasePage)return invalid;
+            identified=true;
+        }else if(xml.namespaceUri()==atom&&xml.name()==u"entry"){
+            if(++entries>30)return invalid;
+            QString href;
+            while(xml.readNextStartElement()){
+                if(xml.namespaceUri()==atom&&xml.name()==u"link"&&xml.attributes().value("rel")==u"alternate"){
+                    if(!href.isEmpty())return invalid;
+                    href=xml.attributes().value("href").toString();
+                }
+                xml.skipCurrentElement();
+            }
+            if(!href.startsWith(prefix))return invalid;
+            const auto v=version(href.mid(prefix.size()));
+            if(!v||seen.contains(v->text))return invalid;
+            seen.insert(v->text);
+            if((cv->preview||!v->preview)&&v->rank()>cv->rank()&&(!newer||newer->rank()<v->rank()))
+                newer=v;
+        }else xml.skipCurrentElement();
+    }
+    while(!xml.atEnd())xml.readNext();
+    if(xml.hasError()||!identified||seen.isEmpty())return invalid;
+    return {true,{},{},Advisory{reason,newer}};
+}
 inline Check select(const QByteArray &bytes,const QString &current){
     const auto cv=version(current);
     if(!cv||bytes.isEmpty()||bytes.size()>MetadataLimit)return {false,{},QStringLiteral("版本或发布数据无效")};

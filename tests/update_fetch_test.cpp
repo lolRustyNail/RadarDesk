@@ -40,6 +40,8 @@ public:QQueue<ReplySpec> replies;QList<QUrl> urls;bool manualOnly=true;
 
 protected:QNetworkReply *createRequest(Operation op,const QNetworkRequest &r,QIODevice *) override{
     urls.append(r.url());manualOnly&=op==GetOperation&&r.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt()==QNetworkRequest::ManualRedirectPolicy&&
+        (r.url()!=Releases||r.rawHeader("Accept")=="application/vnd.github+json")&&
+        (r.url()!=ReleaseFeed||r.rawHeader("Accept")=="application/atom+xml")&&
         r.attribute(QNetworkRequest::AuthenticationReuseAttribute).toInt()==QNetworkRequest::Manual&&
         r.attribute(QNetworkRequest::CookieLoadControlAttribute).toInt()==QNetworkRequest::Manual&&
         r.attribute(QNetworkRequest::CookieSaveControlAttribute).toInt()==QNetworkRequest::Manual&&
@@ -86,9 +88,49 @@ int main(int argc,char **argv){QCoreApplication app(argc,argv);
     }
     {
         auto manager=std::make_unique<MockManager>();auto *mock=manager.get();mock->replies.enqueue({302,{},QUrl("https://release-assets.githubusercontent.com/anything"),0,false});Fetch f(nullptr,std::move(manager));
-        const auto metadata=waitFor([&](Fetch::Done done){f.metadata(std::move(done));},&f);
-        check(metadata.done&&!metadata.ok&&mock->urls.size()==1&&mock->urls[0]==Releases,"metadata refuses even official asset redirects");
+        auto query=[&](const QString &current="0.10.6-preview"){
+            Check result;
+            const auto completed=waitFor([&](Fetch::Done done){
+                f.metadata(current,[&,done](Check reply){result=std::move(reply);done(result.parsed,{},result.error);});
+            },&f);
+            check(completed.done&&!f.busy(),"metadata completes without pending requests");
+            return result;
+        };
+        check(!query().parsed&&mock->urls==QList<QUrl>{Releases},"metadata refuses even official asset redirects");
+        const QByteArray feed=R"(<feed xmlns="http://www.w3.org/2005/Atom"><id>tag:github.com,2008:https://github.com/lolRustyNail/RadarDesk/releases</id>
+            <entry><link rel="alternate" href="https://github.com/lolRustyNail/RadarDesk/releases/tag/v0.10.7-preview"/></entry></feed>)";
+        mock->urls.clear();
+        mock->replies.enqueue({403,"denied",{}});
+        mock->replies.enqueue({200,feed,{}});
+        const auto restricted=query();
+        check(restricted.parsed&&!restricted.release&&restricted.advisory&&restricted.advisory->reason.contains("403")&&
+              restricted.advisory->newer&&restricted.advisory->newer->text=="0.10.7-preview"&&
+              mock->manualOnly&&mock->urls==QList<QUrl>{Releases,ReleaseFeed},
+              "403 retries only the public feed and never creates downloadable assets");
+        mock->replies.enqueue({429,{},{}});
+        mock->replies.enqueue({200,feed,{}});
+        const auto limited=query("0.10.6");
+        check(limited.parsed&&limited.advisory&&!limited.advisory->newer&&!limited.release&&limited.advisory->reason.contains("429"),
+              "rate-limited stable builds ignore previews");
+        mock->replies.enqueue({200,"[]",{}});
+        const auto recovered=query();
+        check(recovered.parsed&&!recovered.advisory,"fresh API results after a fallback");
+        for(const auto &invalid:{QByteArray("[]"),QByteArray(feed).replace("github.com/","evil.invalid/"),
+                                QByteArray(feed).replace("tag/v","tag/other/v"),feed+feed,QByteArray("<!DOCTYPE feed>")+feed}){
+            check(!selectFeed(invalid,"0.10.6-preview","403").parsed,"reject unrelated or malformed public records");
+        }
+        mock->urls.clear();
+        mock->replies.enqueue({403,{},{}});
+        mock->replies.enqueue({403,{},{}});
+        const auto blocked=query();
+        check(!blocked.parsed&&blocked.error.contains("403")&&mock->urls.size()==2,"second rejection stops without a loop");
+        mock->replies.enqueue({403,{},{}});
+        mock->replies.enqueue({302,{},QUrl("https://example.invalid")});
+        check(!query().parsed&&mock->urls.size()==4,"feed redirects are forbidden");
     }
+    auto [denied,deniedUrls,deniedManual]=run({{403,"denied",{}}},"denied.exe");
+    check(!denied.ok&&deniedUrls.size()==1&&deniedManual&&!QFileInfo::exists(temp.filePath("denied.exe")),
+          "installer 403 never falls back to a feed");
     {
         auto manager=std::make_unique<MockManager>();auto *mock=manager.get();mock->replies.enqueue({200,{}, {},-1,true});Fetch f(nullptr,std::move(manager));
         const auto refused=waitFor([&](Fetch::Done done){f.installer(r,temp.filePath("proxy.exe"),std::move(done));QTimer::singleShot(0,mock,[mock]{mock->fakeProxyAuth();});},&f);
