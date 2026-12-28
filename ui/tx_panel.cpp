@@ -708,7 +708,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     connect(single_, &QPushButton::clicked, this, [this] {
         CanPacket p;
         QString c, n, e;
-        if (!readDraft(p, c, n, e) || !canTransmitChannel(c))
+        if (dbcEdit_ == DbcEdit::Review || !readDraft(p, c, n, e) || !canTransmitChannel(c))
             return;
         const bool physical = hub_->externalCanTxMode();
         if (conflicts(c, p)) {
@@ -999,7 +999,11 @@ bool TxPanel::loadDbc(const QString &channel, const QString &path, QString *erro
     if (!candidate.loadFile(path, error))
         return false;
     stopAll();
-    clearEditing();
+    // Replacing an active DBC source must not leave its former preview as a fresh RAW draft.
+    if (dbcEdit_ != DbcEdit::None)
+        resetEditor();
+    else
+        clearEditing();
     databases_[idx] = std::move(candidate);
     paths_[idx] = QFileInfo(path).absoluteFilePath();
     unresolvedPaths_[idx].clear();
@@ -1050,7 +1054,10 @@ void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirector
     // Explicit configuration loading always stops timers, discards pending mock
     // sends, and disarms the hub. Runtime authorization/status is never saved.
     stopAll();
-    clearEditing();
+    if (dbcEdit_ != DbcEdit::None)
+        resetEditor();
+    else
+        clearEditing();
     QString dbcError;
     const auto mappings = cfg.value("dbcPaths").toObject();
     for (int i = 0; i < 2; ++i) {
@@ -1396,8 +1403,10 @@ void TxPanel::rebuildSignalEditors() {
         if (!s.choices.isEmpty()) {
             auto *field = new QComboBox;
             field->setObjectName(QStringLiteral("signal_") + s.name);
-            for (auto e = s.choices.cbegin(); e != s.choices.cend(); ++e)
+            for (auto e = s.choices.cbegin(); e != s.choices.cend(); ++e) {
                 field->addItem(e.value(), double(e.key()) * s.factor + s.offset);
+                field->setItemData(field->count()-1, QVariant::fromValue(e.key()), Qt::UserRole+1);
+            }
             if (demo && s.name == QStringLiteral("Mode")) {
                 const int j = field->findData(1.0);
                 if (j >= 0)
@@ -1425,6 +1434,10 @@ void TxPanel::rebuildSignalEditors() {
 }
 bool TxPanel::readDraft(CanPacket &p, QString &channel, QString &name, QString &error) const {
     channel = channel_->currentText();
+    if (dbcEdit_ == DbcEdit::Unresolved || (dbcEdit_ != DbcEdit::None && mode_->currentIndex() != 0)) {
+        error = QStringLiteral("原 DBC 快照不能被当前映射逐字节还原；仅供查看，不能保存或发送");
+        return false;
+    }
     if (!draftChannelAllowed(channel)) {
         error = QStringLiteral("未绑定 CAN 端点");
         return false;
@@ -1561,7 +1574,7 @@ void TxPanel::refreshPreview() {
                             : emptyRaw ? QStringLiteral("等待草稿") : QStringLiteral("不可发送"));
     add_->setEnabled(
         valid && (editingKey_ ? findJob(editingKey_) && !active(*findJob(editingKey_)) : jobs_.size() < 64));
-    single_->setEnabled(valid && canTransmitChannel(c));
+    single_->setEnabled(valid && dbcEdit_ != DbcEdit::Review && canTransmitChannel(c));
 }
 void TxPanel::refreshGate() {
     const bool enabled = gateEnabled();
@@ -1647,9 +1660,24 @@ TxPanel::Job *TxPanel::findJob(quint64 key) {
             return &j;
     return nullptr;
 }
+void TxPanel::updateEditorConstraints() {
+    const bool protectedSource = dbcEdit_ != DbcEdit::None;
+    const bool resolved = dbcEdit_ != DbcEdit::Unresolved;
+    mode_->setEnabled(!protectedSource);
+    channel_->setEnabled(!managedBinding_ && !protectedSource);
+    message_->setEnabled(!protectedSource);
+    page_->setEnabled(resolved);
+    name_->setEnabled(resolved);
+    id_->setEnabled(resolved);
+    frame_->setEnabled(resolved);
+    idFormat_->setEnabled(resolved && mode_->currentIndex() != 0);
+    brs_->setEnabled(resolved && frame_->currentIndex() == 0);
+}
 void TxPanel::clearEditing() {
     const bool wasEditing = editingKey_ != 0;
     editingKey_ = 0;
+    dbcEdit_ = DbcEdit::None;
+    updateEditorConstraints();
     name_->clear();
     add_->setText(QStringLiteral("加入列表"));
     cancelEdit_->hide();
@@ -1662,6 +1690,8 @@ void TxPanel::editJob(quint64 key) {
     if (!j || active(*j) || !draftChannelAllowed(j->channel))
         return;
     editingKey_ = key;
+    dbcEdit_ = DbcEdit::None;
+    updateEditorConstraints();
     name_->setText(j->name);
     mode_->setCurrentIndex(1);
     channel_->setCurrentText(j->channel);
@@ -1680,8 +1710,9 @@ void TxPanel::editJob(quint64 key) {
         const auto &db = database(j->channel);
         const auto *msg = db.find(j->packet.id, j->packet.extended);
         QMap<QString, double> values;
+        QMap<QString, qint64> raw;
         QString error;
-        if (msg && msg->sendable && db.decode(*msg, j->packet.data, &values, &error)) {
+        if (msg && msg->sendable && db.decode(*msg, j->packet.data, &values, &error, &raw)) {
             int idx = -1;
             for (int i = 0; i < db.messages().size(); ++i)
                 if (&db.messages().at(i) == msg) {
@@ -1691,32 +1722,50 @@ void TxPanel::editJob(quint64 key) {
             if (idx >= 0) {
                 mode_->setCurrentIndex(0);
                 message_->setCurrentIndex(idx);
+                bool fieldsExact = true;
                 for (auto it = values.cbegin(); it != values.cend(); ++it) {
                     QWidget *field = signalEditors_.value(it.key(), nullptr);
-                    if (auto *line = qobject_cast<QLineEdit *>(field))
-                        line->setText(QString::number(it.value(), 'g', 15));
-                    else if (auto *box = qobject_cast<QComboBox *>(field)) {
-                        for (int k = 0; k < box->count(); ++k) {
-                            if (std::abs(box->itemData(k).toDouble() - it.value()) < 1e-8) {
-                                box->setCurrentIndex(k);
-                                break;
-                            }
-                        }
+                    if (auto *line = qobject_cast<QLineEdit *>(field)) {
+                        line->setText(QString::number(it.value(), 'g', 17));
+                    } else if (auto *box = qobject_cast<QComboBox *>(field)) {
+                        const auto code = raw.constFind(it.key());
+                        const int index = code == raw.cend() ? -1
+                            : box->findData(QVariant::fromValue(code.value()), Qt::UserRole+1);
+                        box->setCurrentIndex(index);
+                        fieldsExact &= index >= 0;
+                    } else {
+                        fieldsExact = false;
                     }
                 }
                 CanPacket check;
                 QString c, n, e;
-                decoded = readDraft(check, c, n, e) && check.data == j->packet.data;
-                if (!decoded) {
-                    mode_->setCurrentIndex(1);
-                    id_->setText(formatId(j->packet.id));
-                }
+                decoded = fieldsExact && readDraft(check, c, n, e) && c == j->channel &&
+                    check.id == j->packet.id && check.extended == j->packet.extended &&
+                    check.fd == j->packet.fd && check.brs == j->packet.brs && check.data == j->packet.data;
             }
         }
     }
-    notice_->setText(decoded
-                         ? QStringLiteral("编辑原 DBC 物理值；已重新校验完整字节。未发送。")
-                         : QStringLiteral("编辑已保存的 HEX 快照；映射可用时切换 DBC 重新编码。未发送。"));
+    if (j->dbcDraft) {
+        dbcEdit_ = !decoded ? DbcEdit::Unresolved : dbcReady(*j) ? DbcEdit::Ready : DbcEdit::Review;
+        if (!decoded) {
+            // Show the actual stored frame, never a guessed re-encoding or a sendable RAW fallback.
+            mode_->setCurrentIndex(1);
+            id_->setText(formatId(j->packet.id));
+            idFormat_->setCurrentIndex(j->packet.extended ? 1 : 0);
+            frame_->setCurrentIndex(j->packet.fd ? 0 : 1);
+            brs_->setChecked(j->packet.brs);
+            rawHex_->setText(hexBytes(j->packet.data));
+        } else if (dbcEdit_ == DbcEdit::Review) {
+            add_->setText(QStringLiteral("复核并保存"));
+        }
+    }
+    updateEditorConstraints();
+    notice_->setText(dbcEdit_ == DbcEdit::Unresolved
+        ? QStringLiteral("DBC 快照无法按当前映射完整还原；保留原报文为只读，请恢复对应 DBC 后重新编辑。")
+        : dbcEdit_ == DbcEdit::Review
+        ? QStringLiteral("DBC 映射已变化；现映射可还原原字节。核对物理值后点击“复核并保存”，此前不能发送。")
+        : decoded ? QStringLiteral("编辑原 DBC 物理值；已重新校验完整字节。未发送。")
+                  : QStringLiteral("编辑已保存的 HEX 快照。未发送。"));
     refreshPreview();
     refreshJobs();
 }
@@ -1947,7 +1996,7 @@ void TxPanel::removeJob(quint64 key) {
             hub_->cancelTxOwner(key);
             jobs_.removeAt(i);
             if (editingKey_ == key)
-                clearEditing();
+                resetEditor();
             break;
         }
     }

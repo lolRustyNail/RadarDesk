@@ -1,7 +1,7 @@
 # RadarDesk 0.10.13-preview — Receive monitor, TX editor clarity and data integrity
 
 - Dedicated CAN RX entry upgrades the existing Trace view. Payload-first layout, stable ID summary, visible-column search/copy, local clear/restore and DBC name persistence preserve original captures and independent readers.
-- CAN TX saved-row and active edit states are clearer; return an unconfirmed SDK handoff to its originating workbench only after the hub has stopped pending TX and revoked authorization. Never imply physical confirmation, auto-arm or auto-retry.
+- CAN TX saved-row and active edit states are clearer; preserve exact DBC values/source, require mapping review before send, and keep non-roundtrippable snapshots read-only (no implicit RAW fallback); return an unconfirmed SDK handoff to its originating workbench only after the hub has stopped pending TX and revoked authorization. Never imply physical confirmation, auto-arm or auto-retry.
 - Actual interface-font sizes and installed CJK fallback, theme/bookmark rendering and native audit coverage. DBC virtual containers, Save As source protection, replay cancellation and fault-export scene integrity are corrected. Hardware certification is not claimed.
 
 # RadarDesk 0.10.12-preview — CAN TX workbench and compact docked terminals

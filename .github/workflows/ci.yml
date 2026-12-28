@@ -162,8 +162,7 @@ jobs:
   release:
     # Explicit owner-authorized automatic release of NEW tested main versions.
     # RC, PR, fork and manual runs never receive this job's write permission.
-    # Temporary publication hold: exact DBC draft provenance must fail closed before the next release.
-    if: ${{ false }}
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'lolRustyNail/RadarDesk'
     needs: [linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
