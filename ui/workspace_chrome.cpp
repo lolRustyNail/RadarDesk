@@ -284,7 +284,9 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
         const bool safety = id=="workspaceArmAction" || id=="stopAllTx";
         const bool stateText = id=="measurementToggle" || id=="recordingToggle" || id=="workspaceReplayAction";
         const bool keepText = safety || stateText;
-        button->setMinimumWidth(expanded ? 56 : 0);
+        // Split bookmark control needs an independently usable icon region
+        // and arrow even in the tightest layout.
+        button->setMinimumWidth(expanded ? 56 : (compact && id=="workspaceBookmarkAction" ? 36 : 0));
         // Shrink icon-only commands first; on the minimum-width/font regime,
         // preserve the written measurement/replay state without duplicating
         // it with an icon. Stop/lock always retain written labels.

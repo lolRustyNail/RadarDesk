@@ -354,7 +354,7 @@ if(BUILD_TESTING)
             set(rd_navigation "workspace_navigation_${rd_viewport}_${rd_scale}")
             add_test(NAME "${rd_navigation}" COMMAND RadarDesk --workspace-navigation-audit --window-size "${rd_viewport}"
                      --font-size 11 --theme light --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/${rd_navigation}")
-            set_tests_properties("${rd_navigation}" PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_factor}" TIMEOUT 120)
+            set_tests_properties("${rd_navigation}" PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_factor}" TIMEOUT 35)
         endforeach()
     endforeach()
     if(WIN32)

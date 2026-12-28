@@ -101,9 +101,17 @@ QPoint toolPoint(QToolButton *b,bool arrow) {
     QStyleOptionToolButton opt;opt.initFrom(b);opt.rect=b->rect();
     opt.subControls=QStyle::SC_ToolButton|QStyle::SC_ToolButtonMenu;
     opt.features=QStyleOptionToolButton::HasMenu|QStyleOptionToolButton::MenuButtonPopup;
-    const auto r=b->style()->subControlRect(QStyle::CC_ToolButton,&opt,
-                            arrow?QStyle::SC_ToolButtonMenu:QStyle::SC_ToolButton,b);
-    return r.isValid()?r.center():QPoint(arrow?b->width()-3:4,b->height()/2);
+    const auto drop=b->style()->subControlRect(QStyle::CC_ToolButton,&opt,QStyle::SC_ToolButtonMenu,b);
+    // Some styles return the whole button as SC_ToolButton. Exclude the
+    // real menu sub-control explicitly, never click its center as "add".
+    const bool rtl=b->layoutDirection()==Qt::RightToLeft;
+    if(arrow)return drop.isValid()?drop.center():QPoint(rtl?3:b->width()-4,b->height()/2);
+    QRect body=b->rect();
+    if(drop.isValid()){
+        if(rtl)body.setLeft(drop.right()+1);
+        else body.setRight(drop.left()-1);
+    }
+    return body.isValid()?body.center():QPoint(rtl?b->width()-5:4,b->height()/2);
 }
 bool pickMenu(const std::function<bool()> &open,const QString &name,QPointer<QAction> *stale=nullptr) {
     QTimer poll,guard;poll.setInterval(35);guard.setSingleShot(true);
@@ -285,7 +293,18 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     const auto seq1=w.hub()->snapshot()[0].seq,seq2=w.hub()->snapshot()[1].seq;
     const auto createMark=[&](quint64 seq){
         w.showWorkspaceView("trace");settle();
-        return clickTrace(w,seq)&&click(mark,toolPoint(mark,false))&&markItem(tree,seq);
+        if(!clickTrace(w,seq))return false;
+        QTimer guard;guard.setSingleShot(true);bool unexpected=false;
+        QObject::connect(&guard,&QTimer::timeout,&guard,[&]{
+            if(auto *popup=qobject_cast<QMenu *>(QApplication::activePopupWidget())){
+                unexpected=true;popup->hide();
+            }
+        });
+        guard.start(900);
+        const auto point=toolPoint(mark,false);
+        qInfo()<<"bookmark main hit"<<mark->size()<<point<<"arrow"<<toolPoint(mark,true);
+        const bool clicked=click(mark,point);guard.stop();
+        return clicked&&!unexpected&&markItem(tree,seq);
     };
     if(!check(mark&&mark->menu()&&createMark(seq1)&&createMark(seq2),
               "actual bookmark split button main region adds first session raw marks"))return 1;
