@@ -1913,6 +1913,9 @@ ReplaySources EventHub::replaySources() const {
 EventHub::ReplayArchivePtr EventHub::replayArchive() const {
     return m_replayArchive;
 }
+int EventHub::replayArchiveSchema() const {
+    return m_replayArchive ? m_replayArchive->schema : -1;
+}
 QString EventHub::replayFilePath(const ReplayArchivePtr &a) {
     return a ? a->path : QString{};
 }

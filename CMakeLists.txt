@@ -101,7 +101,7 @@ target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_aud
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
 target_sources(RadarDesk PRIVATE app/bookmark_source_review.cpp app/bookmark_identity_audit.cpp app/bookmark_identity_audit.h)
 target_sources(RadarDesk PRIVATE app/endpoint_navigation.h app/endpoint_navigation_audit.cpp app/endpoint_navigation_audit.h)
-target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h)
+target_sources(RadarDesk PRIVATE app/asc_import_audit.cpp app/asc_import_audit.h app/replay_provenance_ui_audit.cpp app/replay_provenance_ui_audit.h)
 target_sources(RadarDesk PRIVATE app/trace_signal_link.cpp app/trace_signal_link_audit.cpp app/trace_signal_link_audit.h)
 target_link_libraries(RadarDesk PRIVATE radardesk_ui radardesk_can_rx)
 if(RADARDESK_ENABLE_ZLG_RX)
@@ -372,6 +372,12 @@ if(BUILD_TESTING)
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/bookmark-source-dark-150")
     set_tests_properties(bookmark_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
     set_tests_properties(bookmark_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
+    add_test(NAME replay_provenance_ui COMMAND RadarDesk --replay-provenance-ui-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-provenance-light")
+    add_test(NAME replay_provenance_ui_hidpi COMMAND RadarDesk --replay-provenance-ui-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/replay-provenance-dark-150")
+    set_tests_properties(replay_provenance_ui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
+    set_tests_properties(replay_provenance_ui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME asc_import_gui COMMAND RadarDesk --asc-import-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/asc-import-light")
     add_test(NAME asc_import_hidpi COMMAND RadarDesk --asc-import-audit --theme dark --font-size 11 --window-size 900x520

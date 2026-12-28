@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/mainwindow.h"
+#include "ui/replay_observation.h"
 #include "dbc/dbc_start_provenance.h"
 #include "ui/theme.h"
 #include "ui/trace_terminal.h"
@@ -68,7 +69,7 @@ void MainWindow::inspectTraceSignals(TracePanel *origin, quint64 seq, quint64 sc
         QStringLiteral("%1   ·   %2   ·   %3 / %4   ·   %5   ·   #%6")
             .arg(e.channel, formatId(e.can.id), e.can.fd ? QStringLiteral("FD") : QStringLiteral("CAN"),
                  e.can.extended ? QStringLiteral("EXT") : QStringLiteral("STD"),
-                 e.tx ? QStringLiteral("TX") : QStringLiteral("RX"))
+                 observation::direction(hub_, e.tx))
             .arg(seq);
     auto *heading = textLabel(identity, d);
     heading->setObjectName("traceSignalIdentity");
@@ -80,9 +81,11 @@ void MainWindow::inspectTraceSignals(TracePanel *origin, quint64 seq, quint64 sc
     auto *source = textLabel(where.size() > 100 ? where.left(98) + QStringLiteral("…") : where, d);
     source->setObjectName("traceSignalSource");
     theme::setRole(source, QStringLiteral("muted"));
-    const auto timeKind = hub_->replayCanMode() == "imported-asc" ? QStringLiteral("ASC 文件时间")
-                                                                  : QStringLiteral("PC 到达时间");
-    source->setToolTip(where + QStringLiteral(" · %1 %2 ns").arg(timeKind).arg(e.monoNs));
+    const auto timeKind = observation::timeLabel(hub_);
+    source->setToolTip(where + QStringLiteral(" · %1 %2 ns\n").arg(timeKind).arg(e.monoNs) +
+                       observation::timeDetail(hub_) + QStringLiteral("\n") +
+                       observation::sourceDetail(hub_) + QStringLiteral("\n") +
+                       observation::directionDetail(hub_));
     box->addWidget(source);
     auto *bytes = textLabel(QStringLiteral("DATA HEX  %1").arg(hexBytes(e.can.data)), d);
     bytes->setObjectName("traceSignalBytes");

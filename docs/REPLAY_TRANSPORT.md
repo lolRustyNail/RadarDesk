@@ -37,3 +37,6 @@
 ## 原始档案与书签
 
 同路径但更换记录、合法更名和旧工程迁移见[书签来源核对](BOOKMARK_PROVENANCE.md)。
+
+## 时间和方向的来源
+[回放时标、来源、历史方向与 CSV 兼容字段说明](REPLAY_OBSERVATION_SEMANTICS.md)（区分当前主机、原档记录、ASC 文件时标；旧 schema1 占位字段不作为真实采集信息）。

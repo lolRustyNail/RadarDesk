@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/asc_import.h"
 #include "app/mainwindow.h"
+#include "ui/replay_observation.h"
 #if defined(Q_OS_WIN) && QT_POINTER_SIZE == 8
 #include "app/update_dialog.h"
 #endif
@@ -164,9 +165,6 @@ QString fmtSeconds(qint64 ns) {
 QString html(const QString &s) {
     return s.toHtmlEscaped();
 }
-QString direction(const RawEvent &e) {
-    return e.tx ? "TX" : "RX";
-}
 const QByteArray &payload(const RawEvent &e) {
     return e.serial ? e.data : e.can.data;
 }
@@ -255,7 +253,7 @@ class TimelineWidget final : public QWidget {
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setObjectName("timelineWidget");
         setToolTip(QStringLiteral(
-            "按记录时标定位：ASC 用外部文件时标，原生记录用 PC 到达时间；均不代表硬件同步或因果。"));
+            "按记录时标定位：ASC 用外部文件时标，原生回放用原档主机单调时标；均不代表硬件同步或因果。"));
         redraw_.setInterval(100);
         connect(&redraw_, &QTimer::timeout, this, [this] {
             if (dirty_) {
@@ -340,8 +338,9 @@ class TimelineWidget final : public QWidget {
         p.setFont(font());
         p.setPen(pal.secondary);
         p.drawText(QRect(140, 6, width() - 155, 18), Qt::AlignRight | Qt::AlignVCenter,
-                   (property("externalAscTime").toBool() ? QStringLiteral("ASC 文件时间")
-                                                         : QStringLiteral("PC 到达时间")) +
+                   (property("recordTimeLabel").toString().isEmpty()
+                        ? QStringLiteral("本机单调时标")
+                        : property("recordTimeLabel").toString()) +
                        QStringLiteral(" · Log 轨按接收订阅 · ≤ 8,000 · 点击定位"));
         const int x0 = 94, x1 = qMax(102, width() - 16), tw = x1 - x0, y0 = 32, dy = 24;
         if (ticks_.isEmpty()) {
@@ -2269,12 +2268,16 @@ void MainWindow::updateInspector() {
     QString out = body;
     out += QStringLiteral("<p style='background-color:%1;color:%2;padding:5px;font-weight:600'>%3 · %4</p>")
                .arg(e.tx ? p.warningFill.name() : p.infoFill.name(),
-                    e.tx ? p.warningText.name() : p.infoText.name(), html(e.channel), direction(e));
+                    e.tx ? p.warningText.name() : p.infoText.name(), html(e.channel),
+                    html(observation::direction(hub_, e.tx)));
     out += head(QStringLiteral("事件 #%1").arg(e.seq) +
                 (e.serial ? QString() : QStringLiteral("  /  ") + formatId(e.can.id)));
-    out += field(hub_->replayCanMode() == "imported-asc" ? QStringLiteral("ASC 文件时间 / 格式")
-                                                         : QStringLiteral("主机单调时间 / 格式"),
-                 "T+" + fmtSeconds(e.monoNs) + "s  /  " + fmt, true);
+    out +=
+        field(observation::timeLabel(hub_) + QStringLiteral(" / 格式"),
+              QStringLiteral("T+%1s（%2 ns） / %3").arg(fmtSeconds(e.monoNs)).arg(e.monoNs).arg(fmt), true);
+    if (hub_->replayMode())
+        out += note(observation::timeDetail(hub_) + QStringLiteral(" ") + observation::directionDetail(hub_),
+                    false);
     if (!e.serial)
         out += field(QStringLiteral("实际长度 / DLC / BRS / ESI"),
                      QStringLiteral("%1 B  /  %2  /  %3  /  %4")
@@ -2289,10 +2292,12 @@ void MainWindow::updateInspector() {
         for (const auto &anchor : all)
             if (anchor.seq == nearbyAnchorSeq_ && anchor.seq != e.seq) {
                 const auto delta = e.monoNs - anchor.monoNs;
-                out += note(QStringLiteral("曾选锚点 #%1 · PC Δ %2%3 ms（非同帧、非因果）")
+                out += note(QStringLiteral("曾选锚点 #%1 · %2 Δ %3%4 ms（%5 ns；非同帧、非因果）")
                                 .arg(anchor.seq)
+                                .arg(observation::timeLabel(hub_))
                                 .arg(delta >= 0 ? "+" : "")
-                                .arg(double(delta) / 1e6, 0, 'f', 3),
+                                .arg(double(delta) / 1e6, 0, 'f', 3)
+                                .arg(delta),
                             false);
                 break;
             }
@@ -2345,8 +2350,20 @@ void MainWindow::updateInspector() {
                  e.sourceKey + QStringLiteral(" / ") + QString::number(e.sourceSeq) + QStringLiteral(" / ") +
                      QString::number(e.epoch),
                  true);
-    if (e.captureMonoNs >= 0)
-        out += field(QStringLiteral("采集线程主机时间"), "T+" + fmtSeconds(e.captureMonoNs) + "s", true);
+    const auto sourceContext = observation::sourceDetail(hub_);
+    if (!sourceContext.isEmpty())
+        out += note(sourceContext, false);
+    if (observation::legacy(hub_))
+        out += field(QStringLiteral("源端采集线程时标"),
+                     QStringLiteral("原档未提供；兼容 CSV 的 capture_ns 借用记录时标 %1 ns").arg(e.monoNs),
+                     true);
+    else
+        out +=
+            field(QStringLiteral("采集线程主机时标"),
+                  e.captureMonoNs >= 0
+                      ? QStringLiteral("T+%1s（%2 ns）").arg(fmtSeconds(e.captureMonoNs)).arg(e.captureMonoNs)
+                      : QStringLiteral("未提供"),
+                  true);
     out += field(QStringLiteral("设备原始时标"),
                  e.deviceTimestampNs < 0
                      ? QStringLiteral("未提供")
@@ -3021,7 +3038,10 @@ void MainWindow::searchReplayArchive() {
         preview->setAccessibleName(QStringLiteral("经过校验的档案 CAN 原始帧预览"));
         preview->setReadOnly(true);
         preview->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-        preview->setMinimumHeight(95);
+        // A compact result now has five lines (including both recorded and
+        // relative timestamps). Keep the short-frame HEX visible at 11pt/DPI
+        // instead of requiring a scroll solely because provenance is explicit.
+        preview->setMinimumHeight(qMax(95, 5 * preview->fontMetrics().lineSpacing() + 24));
         preview->setPlaceholderText(QStringLiteral("命中后在这里预览精确原始帧；不是当前 Trace 选中行。"));
         layout->addWidget(preview, 1);
 
@@ -3147,12 +3167,30 @@ void MainWindow::searchReplayArchive() {
                 noPrevious = noNext = false;
                 hitIndex = hit.index;
                 setStatus(QStringLiteral("已在档案中命中原始 CAN 帧（检查 %1 条）；仅预览，未改变当前 Trace 或回放位置。").arg(answer->examined));
-                preview->setPlainText(QStringLiteral("档案第 %1 条 / #%2\nPC 相对时间：%3 ns（%4 s）\n%5 · %6 · %7 · %8 · %9\n长度 %10 B · HEX：%11")
-                    .arg(hit.index + 1).arg(hit.seq).arg(hit.relativeNs).arg(QString::number(double(hit.relativeNs) / 1e9, 'f', 9))
-                    .arg(hit.channel, formatId(hit.can.id), hit.can.extended ? QStringLiteral("扩展") : QStringLiteral("标准"),
-                         hit.can.fd ? QStringLiteral("CAN FD / BRS %1 / ESI %2").arg(int(hit.can.brs)).arg(int(hit.can.esi))
-                                    : QStringLiteral("Classic CAN"), hit.tx ? QStringLiteral("TX（记录）") : QStringLiteral("RX"))
-                    .arg(hit.can.data.size()).arg(hit.can.data.isEmpty() ? QStringLiteral("（零长度载荷）") : hexBytes(hit.can.data)));
+                // Search exposes a relative position, not a PC clock. Recover the original
+                // event time from the already validated first-frame timestamp and offset.
+                const auto times = QStringLiteral("相对档案首帧：%1 ns（%2 s）\n%3：%4 ns")
+                                       .arg(hit.relativeNs)
+                                       .arg(QString::number(double(hit.relativeNs) / 1e9, 'f', 9))
+                                       .arg(observation::timeLabel(hub_))
+                                       .arg(hub_->replayStartNs() + hit.relativeNs);
+                preview->setPlainText(
+                    QStringLiteral("档案第 %1 条 / #%2\n%3\n%4 · %5 · %6 · %7 · %8\n长度 %9 B · HEX：%10")
+                        .arg(hit.index + 1)
+                        .arg(hit.seq)
+                        .arg(times)
+                        .arg(hit.channel, formatId(hit.can.id),
+                             hit.can.extended ? QStringLiteral("扩展") : QStringLiteral("标准"),
+                             hit.can.fd ? QStringLiteral("CAN FD / BRS %1 / ESI %2")
+                                              .arg(int(hit.can.brs))
+                                              .arg(int(hit.can.esi))
+                                        : QStringLiteral("Classic CAN"),
+                             hit.tx ? QStringLiteral("历史 TX（记录）") : QStringLiteral("历史 RX"))
+                        .arg(hit.can.data.size())
+                        .arg(hit.can.data.isEmpty() ? QStringLiteral("（零长度载荷）")
+                                                    : hexBytes(hit.can.data)));
+                preview->setToolTip(observation::timeDetail(hub_) + QStringLiteral("\n") +
+                                    observation::directionDetail(hub_));
             } else if (answer->status == Status::NotFound) {
                 if (forward) noNext = true; else noPrevious = true;
                 setStatus(heading + QStringLiteral("无更多匹配（检查 %1 条，不循环）。").arg(answer->examined) +
@@ -4585,15 +4623,21 @@ void MainWindow::refreshWatchTable() {
         const auto identity = QStringLiteral("%1 / %2 %3 / %4")
                                   .arg(w.channel, formatId(w.id), w.extended ? QStringLiteral("EXT") : QStringLiteral("STD"),
                                        w.signalName);
-        const auto tip = w.lastSeq
-                             ? QStringLiteral("显示流最近 RX 观测（非曲线游标）\n%1\n原始事件 #%2 · 主机单调时标 %3 ns\n来源 %4 · epoch %5\n状态：%6")
-                                   .arg(identity)
-                                   .arg(w.lastSeq)
-                                   .arg(w.timeNs)
-                                   .arg(w.sourceKey)
-                                   .arg(w.epoch)
-                                   .arg(w.status)
-                             : QStringLiteral("尚无 RX 观测（非曲线游标）\n%1\n状态：%2").arg(identity, w.status);
+        const auto tip =
+            w.lastSeq ? QStringLiteral(
+                            "%1（非曲线游标）\n%2\n原始事件 #%3 · %4 %5 ns\n来源 %6 · epoch %7\n状态：%8\n%9")
+                            .arg(hub_->replayMode() ? QStringLiteral("回放显示流最近历史 RX 观测")
+                                                    : QStringLiteral("显示流最近 RX 观测"))
+                            .arg(identity)
+                            .arg(w.lastSeq)
+                            .arg(observation::timeLabel(hub_))
+                            .arg(w.timeNs)
+                            .arg(w.sourceKey)
+                            .arg(w.epoch)
+                            .arg(w.status)
+                            .arg(observation::timeDetail(hub_) + QStringLiteral(" ") +
+                                 observation::sourceDetail(hub_))
+                      : QStringLiteral("尚无 RX 观测（非曲线游标）\n%1\n状态：%2").arg(identity, w.status);
         for (int col = 0; col < cells.size(); ++col) {
             auto *item = watchTable_->item(i, col);
             if (!item) {
@@ -4683,10 +4727,17 @@ void MainWindow::updateModeBanner() {
     if (!banner)
         return;
     QString mode, description, status, state;
-    if (scope_)
-        scope_->setProperty("externalAscTime", hub_->replayCanMode() == "imported-asc");
-    if (timeline_)
-        timeline_->setProperty("externalAscTime", hub_->replayCanMode() == "imported-asc");
+    if (scope_) {
+        scope_->setProperty("externalAscTime", observation::asc(hub_));
+        scope_->setProperty("recordTimeLabel", observation::timeLabel(hub_));
+        scope_->setProperty("recordTimeDetail", observation::timeDetail(hub_) + QStringLiteral(" ") +
+                                                    observation::sourceDetail(hub_));
+        scope_->setProperty("historicalDirection", hub_->replayMode());
+    }
+    if (timeline_) {
+        timeline_->setProperty("externalAscTime", observation::asc(hub_));
+        timeline_->setProperty("recordTimeLabel", observation::timeLabel(hub_));
+    }
     if (hub_->replayMode()) {
         mode = QStringLiteral("REPLAY ONLY");
         description = hub_->replayConfig()["recovery"].isObject()

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ui/channel_stats.h"
+#include "ui/replay_observation.h"
 #include "ui/theme.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -474,8 +475,10 @@ void ChannelStatsPanel::refresh() {
     QString scopeText, scopeDetail = QStringLiteral("统计仅含本面板自最近清空/定位重建后收到的事件，"
         "不是整份记录或物理总线计数。按主机时间100ms分桶，速率分母为固定2/5/10秒；载荷速率不等于物理总线负载。"
         "完整档案来源清单独立于本面板已观测来源，缺少统计行不代表档案中没有该来源。\n");
-    if (asc)
-        scopeDetail.replace(QStringLiteral("主机时间"), QStringLiteral("ASC 文件时间"));
+    scopeDetail.replace(QStringLiteral("主机时间"), observation::timeLabel(hub_));
+    if (replay)
+        scopeDetail += observation::timeDetail(hub_) + QStringLiteral(" ") + observation::sourceDetail(hub_) +
+                       QStringLiteral(" ") + observation::directionDetail(hub_) + QStringLiteral("\n");
     bool coverageWarning = false;
     if (!replay) {
         scopeText = QStringLiteral("统计仅本面板观测 · 载荷速率 ≠ 总线负载");

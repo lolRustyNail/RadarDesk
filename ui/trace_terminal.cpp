@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ui/trace_terminal.h"
+#include "ui/replay_observation.h"
 #include "ui/theme.h"
 #include "ui/terminal_highlight_delegate.h"
 #include "ui/terminal_highlight_dialog.h"
@@ -421,14 +422,26 @@ class TraceModel : public QAbstractTableModel {
         if (role == Qt::ToolTipRole && s == 21)
             return QStringLiteral(
                 "当前通道 DBC 映射的报文名称；标准/扩展 ID 独立。仅视图元数据，不改变原始帧。");
-        if (externalTime() && role == Qt::DisplayRole) {
-            if(s==0)return QStringLiteral("ASC 时间(s)");
-            if(s==15)return QStringLiteral("ASC Δt ms");
+        if (role == Qt::DisplayRole && observation::historical(timeHub_)) {
+            if (s == 0)
+                return externalTime() ? QStringLiteral("ASC 时间(s)") : QStringLiteral("原档时间(s)");
+            if (s == 15)
+                return externalTime() ? QStringLiteral("ASC Δt ms") : QStringLiteral("原档 Δt ms");
         }
-        if (externalTime() && role == Qt::ToolTipRole && (s == 0 || s >= 15))
-            return QStringLiteral("ASC 记录时间/间隔，源自文件起点偏移；不是本机到达或设备时标。");
-        if (role == Qt::ToolTipRole && s >= 15) {
-            return QStringLiteral("PC 到达时间观测间隔，非设备时钟或总线负载。"
+        if (role == Qt::ToolTipRole && s == 2)
+            return observation::directionDetail(timeHub_);
+        if (role == Qt::ToolTipRole && (s == 11 || s == 12 || s == 14)) {
+            const auto detail = observation::sourceDetail(timeHub_);
+            if (!detail.isEmpty())
+                return detail;
+        }
+        if (role == Qt::ToolTipRole && (s == 0 || s == 13 || s >= 15)) {
+            if (s == 13)
+                return QStringLiteral("原始设备时标；未提供显示 —。不代表主机时钟或同步。");
+            if (s == 0)
+                return observation::timeDetail(timeHub_);
+            return observation::timeLabel(timeHub_) +
+                   QStringLiteral("观测间隔；非设备时钟或总线负载。"
                                   "仅同源、同 epoch、源序号连续的有效帧。"
                                   "汇总统计为保留窗口内结束的有效间隔，前一帧可能刚被滚动裁剪。"
                                   "抖动 = 最大 − 最小（峰峰值），至少两个间隔。");
@@ -495,19 +508,25 @@ class TraceModel : public QAbstractTableModel {
             return int(Qt::AlignCenter);
         if (role == Qt::ToolTipRole) {
             QString text =
-                QStringLiteral(
-                    "原始事件 #%1 / 来源 %2 / 源序号 %3 / epoch %4\nPC 到达时间：%5 ns\n设备时间：%6\n%7")
+                QStringLiteral("原始事件 #%1 / 来源 %2 / 源序号 %3 / epoch %4\n%5：%6 ns\n设备时间：%7\n%8")
                     .arg(e.seq)
                     .arg(e.sourceKey)
                     .arg(e.sourceSeq)
                     .arg(e.epoch)
+                    .arg(observation::timeLabel(timeHub_))
                     .arg(e.monoNs)
                     .arg(e.deviceTimestampNs >= 0 ? QString::number(e.deviceTimestampNs)
                                                   : QStringLiteral("未知"))
                     .arg(hexText(e.can.data));
-            if (externalTime()) {
-                text.replace(QStringLiteral("PC 到达时间"), QStringLiteral("ASC 文件时间"));
-                text += QStringLiteral("\n") + e.note;
+            if (observation::historical(timeHub_)) {
+                text += QStringLiteral("\n%1 · %2\n%3")
+                            .arg(observation::direction(timeHub_, e.tx),
+                                 observation::directionDetail(timeHub_), observation::timeDetail(timeHub_));
+                const auto detail = observation::sourceDetail(timeHub_);
+                if (!detail.isEmpty())
+                    text += QStringLiteral("\n") + detail;
+                if (externalTime())
+                    text += QStringLiteral("\n") + e.note;
             }
             if (e.can.fd)
                 text +=
@@ -525,11 +544,10 @@ class TraceModel : public QAbstractTableModel {
                 text += QStringLiteral("\n不比较：%1")
                             .arg(r.gap.isEmpty() ? QStringLiteral("无已知连续前序帧") : r.gap);
             if (r.period >= 0)
-                text += (externalTime() ? QStringLiteral("\nASC 文件时间间隔 %1 ms")
-                                        : QStringLiteral("\nPC 到达间隔 %1 ms"))
+                text += (QStringLiteral("\n%1 间隔 %2 ms").arg(observation::timeLabel(timeHub_)))
                             .arg(QString::number(double(r.period) / 1e6, 'f', 3));
             if (c >= 15 && c <= 20)
-                text += QStringLiteral("\n到达间隔并非设备定时或总线负载；汇总抖动为峰峰值。");
+                text += QStringLiteral("\n事件时标间隔并非设备定时或总线负载；汇总抖动为峰峰值。");
             if (!messageName(e).isEmpty())
                 text += QStringLiteral("\n当前 DBC 名称：%1").arg(messageName(e));
             return text;
@@ -898,7 +916,7 @@ class TraceModel : public QAbstractTableModel {
         auto &p = progress_[e.sourceKey];
         if (!e.sourceSeq || e.monoNs < 0) {
             p.known = false;
-            gap = QStringLiteral("源序号/PC 时标未知");
+            gap = QStringLiteral("源序号/事件时标未知");
             return 0;
         }
         if (!p.known) {
@@ -911,7 +929,7 @@ class TraceModel : public QAbstractTableModel {
             gap = QStringLiteral("来源事件序号断点（不等于该 ID 丢帧）");
             p.segment = ++nextSegment_;
         } else if (e.monoNs < p.time) {
-            gap = QStringLiteral("PC 时标回退");
+            gap = QStringLiteral("事件时标回退");
             p.segment = ++nextSegment_;
         }
         p.known = true;
@@ -944,7 +962,7 @@ class TraceModel : public QAbstractTableModel {
             if (previous.segment != segment)
                 r.gap = gap.isEmpty() ? QStringLiteral("来源连续性已断开（其他 ID 亦可见断点）") : gap;
             else if (!previous.frameValid || e.monoNs < previous.event.monoNs)
-                r.gap = QStringLiteral("前序帧无效或 PC 时标回退");
+                r.gap = QStringLiteral("前序帧无效或事件时标回退");
             else {
                 r.compared = true;
                 r.period = e.monoNs - previous.event.monoNs;
@@ -1656,7 +1674,10 @@ void TracePanel::refreshStatus() {
                                   : QString())
             .arg((frozen_ ? QStringLiteral(" · 显示已冻结") : QString()) +
                  (changedOnly_->isChecked() ? QStringLiteral(" · 仅已知变化") : QString()));
-    const auto tally = QStringLiteral(" · RX %1 / TX %2").arg(model_->rawCount() - model_->txCount()).arg(model_->txCount());
+    const auto tally =
+        (hub_->replayMode() ? QStringLiteral(" · 历史 RX %1 / TX %2") : QStringLiteral(" · RX %1 / TX %2"))
+            .arg(model_->rawCount() - model_->txCount())
+            .arg(model_->txCount());
     const auto local = displayCutoff_ ? QStringLiteral(" · 已清屏") : QString();
     setElidingStatus(status_, summary + tally + local);
     restoreDisplay_->setEnabled(displayCutoff_ != 0);
@@ -1676,9 +1697,9 @@ void TracePanel::refreshStatus() {
     }
     status_->setToolTip(
         status_->text() +
-        (model_->externalTime()
-             ? QStringLiteral("\n橙底为已知字节变化；周期按 ASC 文件时间计算，不是设备时钟或总线负载。")
-             : QStringLiteral("\n橙底标出与已知前帧不同的字节。周期按 PC 到达时间计算，不代表总线负载。")));
+        QStringLiteral("\n橙底为已知字节变化；周期按%1计算，不是设备时钟或总线负载。\n%2")
+            .arg(observation::timeLabel(hub_), observation::timeDetail(hub_)) +
+        (hub_->replayMode() ? QStringLiteral("\n") + observation::directionDetail(hub_) : QString{}));
     refreshCompactSummary(cursor);
 }
 void TracePanel::refreshTheme() {
@@ -3562,22 +3583,28 @@ void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByt
     const QString boundary = line.rawFragment ? QStringLiteral("原始分片（非组装行）")
                              : line.complete  ? QStringLiteral("已见行终止符")
                                               : QStringLiteral("未终结");
+    const auto fragmentTime = QStringLiteral("%1 %2–%3 ns")
+                                  .arg(observation::timeLabel(hub_))
+                                  .arg(line.firstMonoNs)
+                                  .arg(line.lastMonoNs);
     item->setToolTip(
-        QStringLiteral("%1 / %2 · %3 %4 · epoch %5\n%6%7 · PC %8–%9 ns\n原始分片首 #%10 / 末 #%11 · 引用 "
-                       "%12%13\n%14\n显示行内容 HEX（不等于含终止符/相邻字节的原始帧）：%15%16")
+        QStringLiteral("%1 / %2 · %3 %4 · epoch %5\n%6%7 · %8\n原始分片首 #%9 / 末 #%10 · 引用 "
+                       "%11%12\n%13\n显示行内容 HEX（不等于含终止符/相邻字节的原始帧）：%14%15")
             .arg(line.channel, line.sourceKey.isEmpty() ? QStringLiteral("未知来源") : line.sourceKey,
                  line.serial ? QStringLiteral("UART") : formatId(line.canId),
-                 line.tx ? QStringLiteral("TX") : QStringLiteral("RX"))
+                 observation::direction(hub_, line.tx))
             .arg(line.epoch)
-            .arg(boundary, line.uncertain ? QStringLiteral(" / 完整性不确定") : QString())
-            .arg(line.firstMonoNs)
-            .arg(line.lastMonoNs)
+            .arg(boundary, line.uncertain ? QStringLiteral(" / 完整性不确定") : QString(), fragmentTime)
             .arg(line.firstSeq)
             .arg(line.lastSeq)
             .arg(refs.size())
             .arg(line.fragmentRefsComplete ? QString() : QStringLiteral("（列表截断）"))
             .arg(ids.join(", ") + (refs.size() > 16 ? QStringLiteral(" …") : QString()))
-            .arg(hexText(b.left(1024)), b.size() > 1024 ? QStringLiteral(" …") : QString()));
+            .arg(hexText(b.left(1024)), b.size() > 1024 ? QStringLiteral(" …") : QString()) +
+        (line.replay
+             ? QStringLiteral("\n") + observation::timeDetail(hub_) + QStringLiteral("\n") +
+                   observation::sourceDetail(hub_) + QStringLiteral("\n") + observation::directionDetail(hub_)
+             : QString{}));
     qint64 cost = full.size() * 2 + line.text.size() * 2 + qint64(refs.size()) * 56 +
                   qint64(b.size() < 1024 ? b.size() : 1024) * 6 + line.channel.size() * 2 +
                   line.sourceKey.size() * 2 + 768;
