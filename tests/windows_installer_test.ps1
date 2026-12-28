@@ -76,10 +76,14 @@ function Start-Probe([string]$Exe,[string]$Arguments,[string]$Label,[bool]$Redir
 function Run-Setup([string]$Exe,[string]$Label,[int]$ExpectedExit,[string]$Arguments = '/S') {
     # Explicit silent switch ONLY for hosted automation; interactive default
     # installer continues to require the user to initiate installation.
+    Write-Host "Setup probe: label=$Label; arguments=[$Arguments]; expectedExit=$ExpectedExit"
     $proc = Start-Probe $Exe $Arguments $Label $false
     try {
         if (!$proc.WaitForExit(120000)) { throw "Installer probe timed out: $Label" }
-        if ($proc.ExitCode -ne $ExpectedExit) { throw "Installer probe $Label exit $($proc.ExitCode), expected $ExpectedExit" }
+        if ($proc.ExitCode -ne $ExpectedExit) {
+            if (Test-Path -LiteralPath $reg) { Write-Host ("Observed registered install location: " + (Get-ItemProperty -LiteralPath $reg).InstallLocation) }
+            throw "Installer probe $Label exit $($proc.ExitCode), expected $ExpectedExit"
+        }
     } finally {
         if (!$proc.HasExited) { $proc.Kill(); $null = $proc.WaitForExit(5000) }
         $proc.Dispose()
@@ -196,6 +200,59 @@ if ($smokeText -notmatch 'DEVICE WORKSPACE checks 63 ALL PASS' -or $smokeText -n
 }
 Write-Host 'PASS: direct installed qwindows version and native offline workspace, no development kit.'
 
+
+# Investigate the exact shortcut bytes separately from target resolution,
+# including Windows Installer's native hash in the same signed-DWORD format
+# as the NSIS System plug-in. These probes never write or resolve a link.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RDInstallerHashProbe {
+    sealed class HeldLink : IDisposable {
+        readonly System.IO.FileStream held;
+        readonly System.Threading.Timer timer;
+        public HeldLink(string path,int ms) {
+            held=System.IO.File.Open(path,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.Read);
+            timer=new System.Threading.Timer(_=>held.Dispose(),null,ms,System.Threading.Timeout.Infinite);
+        }
+        public void Dispose() { timer.Dispose(); held.Dispose(); }
+    }
+    public static IDisposable HoldDeleteFor(string path,int milliseconds) { return new HeldLink(path,milliseconds); }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HashInfo { public uint Size; public int W1,W2,W3,W4; }
+    [DllImport("msi.dll", CharSet=CharSet.Unicode)]
+    static extern uint MsiGetFileHashW(string path, uint flags, ref HashInfo h);
+    public static string Get(string path) {
+        HashInfo h=new HashInfo(); h.Size=(uint)Marshal.SizeOf(typeof(HashInfo));
+        uint result=MsiGetFileHashW(path,0,ref h);
+        return result!=0 ? "ERROR:"+result : h.W1+":"+h.W2+":"+h.W3+":"+h.W4;
+    }
+}
+'@
+function Show-ShortcutState([string]$Label, $Entry) {
+    foreach ($item in @(@{Path=$shortcut; Field='StartShortcut'}, @{Path=$desktop; Field='DesktopShortcut'})) {
+        $p=$item.Path
+        $exists=Test-Path -LiteralPath $p -PathType Leaf
+        $expectedPath=$Entry.($item.Field+'Path')
+        $expectedHash=$Entry.($item.Field+'Hash')
+        $hash=if ($exists) {[RDInstallerHashProbe]::Get($p)} else {'missing'}
+        $sha=if ($exists) {(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash} else {'missing'}
+        Write-Host "Shortcut $Label $($item.Field): exists=$exists registeredPathMatches=$($expectedPath -ieq $p) expectedHash=$expectedHash measuredHash=$hash sha256=$sha"
+        $dir=[IO.Path]::GetDirectoryName($p)
+        while (![string]::IsNullOrEmpty($dir)) {
+            try {
+                $ancestor=Get-Item -LiteralPath $dir -Force
+                Write-Host "  Ancestor [$dir]: name=[$($ancestor.Name)] attrs=$($ancestor.Attributes)"
+                if (($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { break }
+            } catch { Write-Host "  Ancestor lookup [$dir] failed: $($_.Exception.Message)" }
+            $dir=[IO.Path]::GetDirectoryName($dir)
+        }
+    }
+}
+$shortcutEvidence=Get-ItemProperty -LiteralPath $reg
+Show-ShortcutState 'before-default-uninstall' $shortcutEvidence
+
 # Prove uninstall only removes owned files. Create synthetic unknown files
 # and previous-version sibling, plus a uniquely named preference marker.
 $unknownFile = Join-Path $installed 'user-project-must-remain.txt'
@@ -215,18 +272,41 @@ $null = New-ItemProperty -LiteralPath $settings -Name $settingName -Value 'must 
 try {
     # Normal NSIS uninstaller copies itself to temp; wait for observed state,
     # not merely the original process's early exit.
-    Run-Setup (Join-Path $installed 'Uninstall.exe') 'uninstall' 0
+    # Exercise the actual bounded retry: an ordinary reader can momentarily
+    # hold our desktop link without sharing deletion. Release it independently
+    # so we never terminate Explorer or force removal of locked files.
+    $heldDesktop = [RDInstallerHashProbe]::HoldDeleteFor($desktop,1800)
+    try {
+        Run-Setup (Join-Path $installed 'Uninstall.exe') 'uninstall' 0
+        Start-Sleep -Milliseconds 1900
+    } finally { $heldDesktop.Dispose() }
     $deadline=[DateTime]::UtcNow.AddSeconds(60)
     while ([DateTime]::UtcNow -lt $deadline -and ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $installed 'Uninstall.exe')))) {
         Start-Sleep -Milliseconds 500
     }
     foreach ($name in $owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker')) {
-        if (Test-Path -LiteralPath (Join-Path $installed $name)) { throw "Owned file was not removed: $name" }
+        if (Test-Path -LiteralPath (Join-Path $installed $name)) {
+            if (Test-Path -LiteralPath $reg) {
+                $failure=(Get-ItemProperty -LiteralPath $reg).ShortcutCleanupFailure
+                Write-Host "Retained uninstall registration; shortcut diagnostic: $failure"
+            }
+            throw "Owned file was not removed: $name"
+        }
     }
-    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop) -or
-        [IO.File]::ReadAllText($unknownFile) -cne 'synthetic user project' -or
-        [IO.File]::ReadAllText($previousFile) -cne 'synthetic old version' -or
-        (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName) -cne 'must remain') {
+    $state = [ordered]@{
+        RegistryAbsent = !(Test-Path -LiteralPath $reg)
+        StartShortcutAbsent = !(Test-Path -LiteralPath $shortcut)
+        DesktopShortcutAbsent = !(Test-Path -LiteralPath $desktop)
+        UnknownPreserved = (Test-Path -LiteralPath $unknownFile -PathType Leaf) -and [IO.File]::ReadAllText($unknownFile) -ceq 'synthetic user project'
+        PreviousPreserved = (Test-Path -LiteralPath $previousFile -PathType Leaf) -and [IO.File]::ReadAllText($previousFile) -ceq 'synthetic old version'
+        SettingsPreserved = (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName -ErrorAction SilentlyContinue) -ceq 'must remain'
+    }
+    Write-Host ("Default uninstall checks: " + ($state | ConvertTo-Json -Compress))
+    if (Test-Path -LiteralPath $reg) {
+        Write-Host ("Shortcut cleanup diagnostic: " + (Get-ItemProperty -LiteralPath $reg).ShortcutCleanupFailure)
+    }
+    Show-ShortcutState 'after-default-uninstall' $shortcutEvidence
+    if ($state.Values -contains $false) {
         throw 'Uninstall did not preserve unknown files, previous version and settings or left registration.'
     }
     Write-Host 'PASS: uninstalled only owned files and own registration; unknown files, previous version and preferences preserved.'
@@ -251,9 +331,16 @@ $sibling = Join-Path $customRoot 'notes from owner.txt'
 
 foreach ($pair in @(
     @{ Label='reject-root'; Base=[IO.Path]::GetPathRoot($customRoot) },
-    @{ Label='reject-system'; Base=(Join-Path $env:windir 'RadarDesk installer test') }
+    @{ Label='reject-system'; Base=(Join-Path $env:windir 'RadarDesk installer test') },
+    @{ Label='reject-empty-base'; Base='' },
+    @{ Label='reject-drive-relative'; Base=([IO.Path]::GetPathRoot($customRoot).TrimEnd('\') + 'relative') },
+    @{ Label='reject-noncanonical'; Base=($customRoot + '\..\another') },
+    @{ Label='reject-unc'; Base='\\localhost\RadarDeskProbeShare\apps' }
 )) {
     Run-Setup $setup $pair.Label 3 ('/S /D=' + $pair.Base)
+    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop)) {
+        throw "Illegal destination $($pair.Label) wrote to the default or registered locations."
+    }
 }
 $occupiedRoot = Join-Path $Scratch 'occupied'
 $occupied = Join-Path (Join-Path $occupiedRoot 'RadarDesk') $version
@@ -277,10 +364,21 @@ if ([IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or (Test-Path -Li
 # Explicit opt-out never touches an existing link. Both registration and
 # the independent Start menu shortcut use the exact custom version folder.
 Run-Setup $setup 'custom-install-no-desktop' 0 ('/S /NODESKTOP /D=' + $customRoot)
-if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $custom -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $customExe -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).WorkingDirectory -ine $custom -or
-    !(Test-Path -LiteralPath $customMarker) -or [IO.File]::ReadAllText($desktop) -cne 'unrelated fixture') {
+$customEntry=Get-ItemProperty -LiteralPath $reg
+$customLink=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$customState=[ordered]@{
+    InstallLocationMatches = $customEntry.InstallLocation -ieq $custom
+    TargetMatches = $customLink.TargetPath -ieq $customExe
+    WorkingDirectoryMatches = $customLink.WorkingDirectory -ieq $custom
+    MarkerExists = Test-Path -LiteralPath $customMarker -PathType Leaf
+    DesktopFixturePreserved = (Test-Path -LiteralPath $desktop -PathType Leaf) -and [IO.File]::ReadAllText($desktop) -ceq 'unrelated fixture'
+    DesktopUnregistered = [string]::IsNullOrEmpty($customEntry.DesktopShortcutHash) -and [string]::IsNullOrEmpty($customEntry.DesktopShortcutPath)
+}
+Write-Host ("Custom install checks: " + ($customState | ConvertTo-Json -Compress))
+Write-Host "Custom install expected=[$custom] registry=[$($customEntry.InstallLocation)]"
+Write-Host "Custom shortcut expected=[$customExe] target=[$($customLink.TargetPath)] workingDirectory=[$($customLink.WorkingDirectory)]"
+Write-Host "Custom marker=[$customMarker] desktop fixture exists=$(Test-Path -LiteralPath $desktop -PathType Leaf)"
+if ($customState.Values -contains $false) {
     throw 'Custom install registration, shortcut, marker or desktop opt-out mismatch.'
 }
 Run-Setup $setup 'custom-repeat' 3 ('/S /D=' + (Join-Path $Scratch 'alt root'))

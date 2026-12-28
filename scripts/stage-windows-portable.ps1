@@ -122,6 +122,11 @@ foreach ($name in $crtFiles) {
 foreach ($name in @('LICENSE','README.md','README_zh.md','THIRD_PARTY_NOTICES.md','WINDOWS-PORTABLE.md','PORTABLE-THIRD-PARTY-NOTICES.md')) {
     [IO.File]::Copy((Join-Path $repo $name), (Join-Path $destination $name), $false)
 }
+# Supply exact corresponding source with the binary, not just a URL.
+# Python is a trusted hosted build tool, never shipped in the archive.
+& python (Join-Path $repo 'scripts/prepare-qt-portable-source.py') (Join-Path $destination 'licenses')
+if ($LASTEXITCODE -ne 0) { throw 'Qt corresponding source/notice preparation failed.' }
+# The Qt helper owns the fresh licenses tree; append reviewed vendor files only after it succeeds.
 $vendor = Join-Path $repo 'third_party/zlg/200u-x64'
 foreach ($name in $PortableZlgHashes.Keys) {
     $source = if ($name -ceq 'licenses/zlg/zlgcan License.txt') { Join-Path $vendor 'zlgcan License.txt' }
@@ -133,10 +138,6 @@ foreach ($name in $PortableZlgHashes.Keys) {
     if ($name.EndsWith('.dll',[StringComparison]::OrdinalIgnoreCase)) { Assert-X64Pe $file }
 }
 [IO.File]::Copy((Join-Path $vendor 'README.md'), (Join-Path $destination 'licenses/zlg/README.md'), $false)
-# Supply exact corresponding source with the binary, not just a URL.
-# Python is a trusted hosted build tool, never shipped in the archive.
-& python (Join-Path $repo 'scripts/prepare-qt-portable-source.py') (Join-Path $destination 'licenses')
-if ($LASTEXITCODE -ne 0) { throw 'Qt corresponding source/notice preparation failed.' }
 $commit = & git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify source commit.' }
 $details = @(

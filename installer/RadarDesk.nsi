@@ -35,6 +35,15 @@ Var DesktopBox
 Var WantDesktop
 Var WalkPath
 Var PathError
+Var WalkFailure
+Var WalkProgramData
+Var ShortcutFolder
+Var ShortcutPath
+Var ShortcutRegisteredPath
+Var ShortcutHash
+Var ShortcutRetries
+Var ShortcutReason
+Var ShortcutMismatchCount
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "RadarDesk ${PRODUCT_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Install this version for the current Windows user only. Previous versions, project files and settings are retained. No administrator permission is required."
@@ -170,7 +179,7 @@ Function ReadDirectoryOptions
   ${NSD_GetState} $DesktopBox $WantDesktop
   Call ValidateSelection
   StrCmp $PathError "" done
-  MessageBox MB_OK|MB_ICONEXCLAMATION "$PathError"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$PathError$\r$\n$WalkFailure"
   Abort ; stay on the options page so the user can fix it
   done:
 FunctionEnd
@@ -181,18 +190,21 @@ FunctionEnd
 !macro DefineWalk PREFIX
 Function ${PREFIX}ValidateWalk
   StrCpy $PathError "$(OptionsInvalid)"
+  StrCpy $WalkFailure "not an absolute non-root path [$WalkPath]"
   StrLen $0 $WalkPath
   IntCmp $0 3 bad bad +1
   StrCpy $1 $WalkPath 2 1
   StrCmp $1 ":\" 0 bad
   StrCpy $1 $WalkPath 3
-  System::Call 'kernel32::GetDriveTypeW(w r1) i .r2'
-  StrCmp $2 3 0 bad ; DRIVE_FIXED
+  System::Call 'kernel32::GetDriveTypeW(w r1)i .r2'
+  StrCpy $WalkFailure "drive [$1] is not fixed: type $2"
+  StrCmp $2 3 0 bad
   StrCpy $1 $WalkPath "" 3
   StrCpy $2 0
   check_chars:
     StrCpy $3 $1 1 $2
     StrCmp $3 "" chars_done
+    StrCpy $WalkFailure "invalid path character at index $2 in [$WalkPath]"
     StrCmp $3 "/" bad
     StrCmp $3 ":" bad
     StrCmp $3 "*" bad
@@ -201,60 +213,96 @@ Function ${PREFIX}ValidateWalk
     StrCmp $3 "<" bad
     StrCmp $3 ">" bad
     StrCmp $3 "|" bad
-    System::Call 'kernel32::GetStringTypeW(i 1,w r3,i 1,*i 0 .r4)i .r5'
-    StrCmp $5 0 bad
-    IntOp $4 $4 & 0x20 ; C1_CNTRL
-    StrCmp $4 0 0 bad
+    ; Test the UTF-16 code unit directly. Win32 GetStringTypeW writes a
+    ; WORD and proved unreliable in repeated NSIS System calls; avoid locale
+    ; classification and pointer-sized output-adapter ambiguity entirely.
+    System::Call '*(&w2 r3)p .r6'
+    StrCpy $WalkFailure "could not encode path code unit at index $2"
+    StrCmp $6 0 bad
+    System::Call '*$6(&i2 .r4)'
+    System::Free $6
+    IntOp $4 $4 & 0xffff
+    StrCpy $WalkFailure "control code unit $4 at index $2"
+    IntCmp $4 32 printable bad printable
+  printable:
+    IntCmp $4 127 bad char_ok +1
+    IntCmp $4 159 bad bad char_ok
+  char_ok:
     IntOp $2 $2 + 1
     Goto check_chars
   chars_done:
-  System::Call 'kernel32::GetFullPathNameW(w "$WalkPath",i ${NSIS_MAX_STRLEN},w .r2,p 0)i .r3'
+  System::Call 'kernel32::GetFullPathNameW(w "$WalkPath",i ${NSIS_MAX_STRLEN},w .r2,p 0)i .r3 ?e'
+  Pop $4
+  StrCpy $WalkFailure "GetFullPathNameW result $3 error $4: [$WalkPath] -> [$2]"
   StrCmp $3 0 bad
+  IntCmp $3 ${NSIS_MAX_STRLEN} bad +1 bad
   StrCmp $2 $WalkPath 0 bad
+  ; Resolve the protected ProgramData path once per process, never re-read
+  ; shell context between separate shortcut cleanup checks.
+  StrCmp $WalkProgramData "" 0 walk_start
   System::Call 'shell32::SHGetFolderPathW(p 0,i 0x23,p 0,i 0,w .r8)i .r3'
-  StrCmp $3 0 0 bad ; common application data
+  StrCpy $WalkFailure "common application data lookup failed: HR $3, [$8]"
+  StrCmp $3 0 0 bad
+  StrCmp $8 "" bad
+  StrCpy $WalkProgramData $8
+  walk_start:
   StrCpy $1 $WalkPath
   loop:
     StrLen $0 $1
+    StrCpy $WalkFailure "unexpected ancestor length [$1]"
     IntCmp $0 3 good bad +1
+    StrCpy $WalkFailure "protected system directory [$1]"
     StrCmp $1 $WINDIR bad
     StrCmp $1 $PROGRAMFILES32 bad
     StrCmp $1 $PROGRAMFILES64 bad
-    StrCmp $1 $8 bad
+    StrCmp $1 $WalkProgramData bad
     ${GetFileName} "$1" $3
+    StrCpy $WalkFailure "invalid ancestor component [$1] basename [$3]"
     StrCmp $3 "" bad
     StrCpy $4 $3 1 -1
     StrCmp $4 " " bad
     StrCmp $4 "." bad
     StrCmp $3 "System Volume Information" bad
     StrCmp $3 "$$Recycle.Bin" bad
-    ; Reject DOS device names (including variants with an extension) and
-    ; trailing dot/space components before Windows can normalize them.
-    System::Call 'ntdll::RtlIsDosDeviceName_U(w r3) i .r4'
+    System::Call 'ntdll::RtlIsDosDeviceName_U(w r3)i .r4'
+    StrCpy $WalkFailure "DOS device alias [$1] result $4"
     StrCmp $4 0 0 bad
-    ClearErrors
-    System::Call 'kernel32::GetFileAttributesW(w r1)i .r4 ?e'
+    ; FindFirstFileW returns attributes and the actual long filename in one
+    ; lookup. Compare this component to its on-disk name rather than asking
+    ; GetLongPathNameW to traverse the entire ancestor chain each time.
+    System::Alloc 592
+    Pop $7
+    StrCpy $WalkFailure "could not allocate WIN32_FIND_DATAW for [$1]"
+    StrCmp $7 0 bad
+    System::Call 'kernel32::FindFirstFileW(w r1,p r7)p .r4 ?e'
     Pop $5
     StrCmp $4 -1 absent
-    IntOp $5 $4 & 0x410
+    StrCmp $4 4294967295 absent
+    System::Call '*$7(i .r5,i,i,i,i,i,i,i,i,i,i,&w260 .r6,&w14)'
+    System::Call 'kernel32::FindClose(p r4)i .r4'
+    System::Free $7
+    StrCpy $WalkFailure "ancestor not an ordinary directory [$1], attributes $5"
+    IntOp $5 $5 & 0x410
     IntCmp $5 0x10 0 bad bad
-    System::Call 'kernel32::GetLongPathNameW(w r1,w .r5,i ${NSIS_MAX_STRLEN})i .r6'
-    StrCmp $6 0 bad
-    StrCmp $5 $1 0 bad
+    StrCpy $WalkFailure "ancestor alias [$1] on-disk name [$6], requested [$3]"
+    StrCmp $6 $3 0 bad
     Goto ascend
   absent:
+    System::Free $7
+    StrCpy $WalkFailure "FindFirstFileW failed for [$1]: Win32 $5"
     StrCmp $5 2 ascend
     StrCmp $5 3 0 bad
   ascend:
     ${GetParent} "$1" $4
-    ; FileFunc returns "C:" for the parent of C:\folder.
     StrLen $5 $4
     StrCmp $5 2 good
+    StrCpy $WalkFailure "failed to ascend [$1] to [$4]"
     StrCmp $4 $1 bad
     StrCpy $1 $4
     Goto loop
   good:
     StrCpy $PathError ""
+    StrCpy $WalkFailure ""
   bad:
 FunctionEnd
 !macroend
@@ -322,6 +370,59 @@ FunctionEnd
 !insertmacro DefineFingerprint ""
 !insertmacro DefineFingerprint "un."
 
+
+; NSIS 3.10 validates /D= before .onInit, discards it from $CMDLINE,
+; and silently substitutes InstallDir for an invalid destination. This
+; installer must instead reject the actual path supplied. Read the original
+; process command line and preserve the documented last, unquoted /D= value.
+Function ReadRequestedBase
+  StrCpy $BaseDir "$LOCALAPPDATA\Programs"
+  StrCpy $WantDesktop ${BST_CHECKED}
+  System::Call 'kernel32::GetCommandLineW()p .r1'
+  StrCmp $1 0 invalid
+  System::Call 'kernel32::lstrlenW(p r1)i .r2'
+  IntCmp $2 ${NSIS_MAX_STRLEN} invalid +1 invalid
+  System::Call 'kernel32::lstrcpynW(w .r0,p r1,i ${NSIS_MAX_STRLEN})p'
+  StrCpy $2 0
+  StrCpy $3 0
+  scan:
+    StrCpy $4 $0 1 $2
+    StrCmp $4 "" done
+    StrCmp $4 '"' quoted
+    StrCmp $3 0 0 next
+    StrCpy $4 $0 4 $2
+    StrCmp $4 " /D=" selected
+    ; Parse the exact complete switch before the last /D= value. Never let
+    ; text inside the requested directory accidentally toggle this option.
+    StrCpy $4 $0 11 $2
+    StrCmp $4 " /NODESKTOP" 0 next
+    IntOp $5 $2 + 11
+    StrCpy $4 $0 1 $5
+    StrCmp $4 "" disable_desktop
+    StrCmp $4 " " disable_desktop next
+  disable_desktop:
+    StrCpy $WantDesktop ${BST_UNCHECKED}
+    Goto next
+  quoted:
+    IntOp $3 $3 ^ 1
+  next:
+    IntOp $2 $2 + 1
+    Goto scan
+  selected:
+    IntOp $2 $2 + 4
+    StrCpy $BaseDir $0 "" $2
+    ; A CLI request must be checked as supplied, not fixed via an
+    ; interactive page nor silently redirected into a default folder.
+    Call ValidateSelection
+    StrCmp $PathError "" done
+  invalid:
+    IfSilent +2
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(OptionsInvalid)"
+    SetErrorLevel 3
+    Abort
+  done:
+FunctionEnd
+
 Function .onInit
   SetShellVarContext current
   SetRegView 64
@@ -342,13 +443,7 @@ Function .onInit
   Pop $0
   StrCmp $1 0 already_installed
   StrCmp $0 183 already_installed
-  StrCpy $BaseDir $INSTDIR
-  StrCpy $WantDesktop ${BST_CHECKED}
-  ${GetParameters} $0
-  ClearErrors
-  ${GetOptions} $0 "/NODESKTOP" $1
-  IfErrors +2
-  StrCpy $WantDesktop ${BST_UNCHECKED}
+  Call ReadRequestedBase
   ; Reject even a partial pre-existing registration, not only a nonempty
   ; InstallLocation value. A different base cannot replace this version.
   System::Call 'advapi32::RegOpenKeyExW(p 0x80000001,w "${RD_KEY}",i 0,i 0x101,*p .r1)i .r0'
@@ -406,12 +501,13 @@ Section "RadarDesk" SEC_MAIN
   CreateShortcut "$PLUGINSDIR\RadarDesk.lnk" "$INSTDIR\RadarDesk.exe" "" "$INSTDIR\RadarDesk.exe" 0
   IfErrors payload_failed
   ; CopyFile's fail-if-exists flag protects even a concurrent shortcut creator.
-  Push "$PLUGINSDIR\RadarDesk.lnk"
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_SHORTCUT}",i 1)i .r0'
+  StrCmp $0 0 payload_failed
+  ; Fingerprint the destination file, rather than the temporary source.
+  Push "${RD_SHORTCUT}"
   Call ShortcutFingerprint
   Pop $7
   StrCmp $7 "" payload_failed
-  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_SHORTCUT}",i 1)i .r0'
-  StrCmp $0 0 payload_failed
   WriteRegStr HKCU "${RD_KEY}" "StartShortcutPath" "${RD_SHORTCUT}"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "StartShortcutHash" "$7"
@@ -421,6 +517,10 @@ Section "RadarDesk" SEC_MAIN
   IfErrors payload_failed
   System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_DESKTOP}",i 1)i .r0'
   StrCmp $0 0 payload_failed
+  Push "${RD_DESKTOP}"
+  Call ShortcutFingerprint
+  Pop $7
+  StrCmp $7 "" payload_failed
   WriteRegStr HKCU "${RD_KEY}" "DesktopShortcutPath" "${RD_DESKTOP}"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "DesktopShortcutHash" "$7"
@@ -454,7 +554,7 @@ Section "RadarDesk" SEC_MAIN
   Goto completed
   invalid_path:
     IfSilent +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(OptionsInvalid)"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(OptionsInvalid)$\r$\n$WalkFailure"
     SetErrorLevel 3
     Abort
   existing_target:
@@ -520,24 +620,84 @@ Function un.ValidateRegisteredTarget
 FunctionEnd
 
 
-; Shortcut shell folders can be redirected independently after installation.
-; Revalidate their current ancestry and bytes; otherwise leave them alone.
+; A shell/indexer can temporarily lock a .lnk or make its metadata
+; unavailable. Inspect only our own registered location and unchanged bytes,
+; retry transient failures for a bounded period, and keep the uninstall
+; registration/payload if an unchanged owned link cannot be removed.
+Function un.RemoveOwnedShortcut
+  StrCmp $ShortcutRegisteredPath $ShortcutPath 0 done
+  StrCmp $ShortcutHash "" done
+  StrCpy $ShortcutRetries 0
+  StrCpy $ShortcutMismatchCount 0
+  retry:
+    IntOp $ShortcutRetries $ShortcutRetries + 1
+    StrCpy $WalkPath $ShortcutFolder
+    Call un.ValidateWalk
+    StrCpy $ShortcutReason "shortcut parent could not be verified: $WalkFailure"
+    StrCmp $PathError "" 0 wait_retry
+    System::Call 'kernel32::GetFileAttributesW(w "$ShortcutPath") i .r0 ?e'
+    Pop $1
+    StrCmp $0 -1 missing_or_blocked
+    IntOp $1 $0 & 0x410
+    StrCmp $1 0 0 changed
+    Push "$ShortcutPath"
+    Call un.ShortcutFingerprint
+    Pop $0
+    StrCpy $ShortcutReason "shortcut bytes could not be read"
+    StrCmp $0 "" wait_retry
+    StrCmp $0 $ShortcutHash 0 mismatch
+    StrCpy $ShortcutMismatchCount 0
+    System::Call 'kernel32::DeleteFileW(w "$ShortcutPath") i .r0 ?e'
+    Pop $1
+    StrCpy $ShortcutReason "DeleteFileW error $1"
+    StrCmp $0 0 wait_retry
+    ; Check observed absence instead of assuming DeleteFileW has completed
+    ; while Windows still holds a handle. Every retry checks the hash again.
+    StrCpy $ShortcutReason "shortcut deletion still pending"
+    System::Call 'kernel32::GetFileAttributesW(w "$ShortcutPath") i .r0 ?e'
+    Pop $1
+    StrCmp $0 -1 missing_or_blocked
+    Goto wait_retry
+  missing_or_blocked:
+    StrCmp $1 2 removed
+    StrCmp $1 3 removed
+    StrCpy $ShortcutReason "shortcut attributes unavailable: Win32 $1"
+  wait_retry:
+    DetailPrint "$ShortcutPath: $ShortcutReason (attempt $ShortcutRetries)"
+    IntCmp $ShortcutRetries 30 blocked +1 blocked
+    Sleep 200
+    Goto retry
+  mismatch:
+    ; Do not treat a momentary shell rewrite as a permanent user edit.
+    ; Persistent differing bytes always remain untouched.
+    IntOp $ShortcutMismatchCount $ShortcutMismatchCount + 1
+    IntCmp $ShortcutMismatchCount 3 changed +1 changed
+    StrCpy $ShortcutReason "shortcut fingerprint differs; checking again"
+    Goto wait_retry
+  changed:
+    DetailPrint "Preserving modified or replaced shortcut: $ShortcutPath"
+    Goto done
+  removed:
+    DetailPrint "Owned shortcut removed: $ShortcutPath"
+    Goto done
+  blocked:
+    ; Fixed per-version registry diagnostic, not a caller-controlled log
+    ; path. Hosted tests can retrieve this even for a silent uninstaller.
+    WriteRegStr HKCU "${RD_KEY}" "ShortcutCleanupFailure" "$ShortcutPath: $ShortcutReason after $ShortcutRetries attempts"
+    IfSilent +2
+    MessageBox MB_OK|MB_ICONSTOP "Could not safely remove the registered RadarDesk shortcut. Close Explorer windows and retry. The installed version and its registration were retained."
+    SetErrorLevel 7
+    Abort
+  done:
+FunctionEnd
+
 !macro DeleteOwnedShortcut FOLDER PATH FIELD
-  StrCpy $WalkPath "${FOLDER}"
-  Call un.ValidateWalk
-  ${If} $PathError == ""
-    ReadRegStr $6 HKCU "${RD_KEY}" "${FIELD}Path"
-    ReadRegStr $7 HKCU "${RD_KEY}" "${FIELD}Hash"
-    ${If} $6 == "${PATH}"
-    ${AndIf} $7 != ""
-      Push "${PATH}"
-      Call un.ShortcutFingerprint
-      Pop $0
-      ${If} $0 == $7
-        Delete "${PATH}"
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
+  StrCpy $ShortcutPath "${PATH}"
+  ; Derive the parent from the exact full path checked against registration.
+  ${GetParent} "$ShortcutPath" $ShortcutFolder
+  ReadRegStr $ShortcutRegisteredPath HKCU "${RD_KEY}" "${FIELD}Path"
+  ReadRegStr $ShortcutHash HKCU "${RD_KEY}" "${FIELD}Hash"
+  Call un.RemoveOwnedShortcut
 !macroend
 
 Section "Uninstall"
@@ -545,14 +705,16 @@ Section "Uninstall"
   ; again immediately before touching any payload, not only during startup.
   Call un.ValidateRegisteredTarget
   Call un.CheckRadarDeskStopped
+  ; Inspect the exact registered links while their target executable still
+  ; exists, before the shell can update tracking for a missing target.
+  !insertmacro DeleteOwnedShortcut "$SMPROGRAMS\RadarDesk" "${RD_SHORTCUT}" StartShortcut
+  !insertmacro DeleteOwnedShortcut "$DESKTOP" "${RD_DESKTOP}" DesktopShortcut
   ; Exactly the generated owned files, no recursive delete of any directory.
   !include "${UNINSTALL_INCLUDE}"
   ClearErrors
   Delete "$INSTDIR\installed.marker"
   IfErrors uninstall_failed
   Delete "$INSTDIR\Uninstall.exe"
-  !insertmacro DeleteOwnedShortcut "$SMPROGRAMS\RadarDesk" "${RD_SHORTCUT}" StartShortcut
-  !insertmacro DeleteOwnedShortcut "$DESKTOP" "${RD_DESKTOP}" DesktopShortcut
   DeleteRegKey HKCU "${RD_KEY}"
   ; Leave the shared Start menu group intact for older versions.
   RMDir "$INSTDIR"

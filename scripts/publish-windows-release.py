@@ -90,6 +90,7 @@ def verify_installer(folder, version):
 REQUIRED_PORTABLE = {
     "RadarDesk.exe", "BUILD-INFO.txt", "PORTABLE-THIRD-PARTY-NOTICES.md", "qt.conf",
     "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6SerialPort.dll", "Qt6Network.dll",
+    "licenses/zlg/README.md",  # project-authored provenance; covered by the full ZIP manifest
     "platforms/qwindows.dll", "tls/qschannelbackend.dll",
     "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
     *(f"licenses/qt-notices/{module}/LICENSES/{license_name}"
@@ -145,7 +146,7 @@ def verify_portable(folder, version, commit, source_hashes=QT_SOURCES, zlg_hashe
         # The reviewed subset is the entire allowed vendor runtime tree; a
         # manifest that was rewritten to include another vendor DLL is not enough.
         vendor_entries = {name for name in seen if name == "zlgcan.dll" or name.startswith("kerneldlls/") or name.startswith("licenses/zlg/")}
-        require(vendor_entries == set(zlg_hashes), "Unexpected vendor runtime contents")
+        require(vendor_entries == (set(zlg_hashes) | {"licenses/zlg/README.md"}), "Unexpected vendor runtime contents")
         require(files["BUILD-INFO.txt"].file_size < 65536, "Oversized build information")
         info = archive.read(files["BUILD-INFO.txt"]).decode("utf-8-sig")
         require([line for line in info.splitlines() if line.startswith("Source commit:")] == [f"Source commit: {commit}"],
