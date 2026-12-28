@@ -160,6 +160,21 @@ bool inspectZlgDeployment(const QString &path, QString *details, QString *error)
 QString bundledZlgLibraryPath() {
     return QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("zlgcan.dll"));
 }
+bool prepareZlgWorkingDirectory() {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString canonical = QDir(appDir).canonicalPath();
+    return explicitLocalPath(appDir) && !canonical.isEmpty() && samePath(appDir, canonical) &&
+           QDir::setCurrent(canonical) && inspectZlgWorkingDirectory();
+}
+bool inspectZlgWorkingDirectory(QString *error) {
+    if (error) error->clear();
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString canonical = QDir(appDir).canonicalPath();
+    if (!explicitLocalPath(appDir) || canonical.isEmpty() || !samePath(appDir,canonical) ||
+        !samePath(QDir::current().canonicalPath(),canonical))
+        return fail(error,QStringLiteral("工作目录不等于已核验的程序目录。请从完整安装或便携目录重新启动 RadarDesk；不会搜索其他目录。"));
+    return true;
+}
 
 bool inspectZlgSystemRuntime(QString *error) {
     if (error) error->clear();

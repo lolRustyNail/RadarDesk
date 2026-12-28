@@ -32,13 +32,14 @@ void check(bool ok, const char *what) {
     if(!ok){++failures;std::fprintf(stderr,"FAIL %s\n",what);std::fflush(stderr);}
 }
 void settle(){for(int i=0;i<5;++i)QCoreApplication::processEvents();}
-void event(QWidget *w,QEvent::Type type,const QPoint &global,Qt::MouseButton button,Qt::MouseButtons buttons){
+void event(QWidget *w,QEvent::Type type,const QPoint &global,Qt::MouseButton button,Qt::MouseButtons buttons,
+           Qt::KeyboardModifiers modifiers=Qt::NoModifier){
     const QPoint local=w->mapFromGlobal(global);
     QMouseEvent mouse(type,QPointF(local),QPointF(w->mapTo(w->window(),local)),QPointF(global),
-                      button,buttons,Qt::NoModifier);
+                      button,buttons,modifiers);
     QApplication::sendEvent(w,&mouse);
 }
-void mouseDrag(QWidget *w,QPoint start,QPoint delta){
+void mouseDrag(QWidget *w,QPoint start,QPoint delta,Qt::KeyboardModifiers modifiers=Qt::NoModifier){
     // Qt's QMdiSubWindow recomputes native resize hit regions on its 200ms
     // resize timer. Process the real event loop after the prior resize; then
     // move the pointer from the interior onto its title/frame as a user does.
@@ -46,9 +47,9 @@ void mouseDrag(QWidget *w,QPoint start,QPoint delta){
     const QPoint global=w->mapToGlobal(start);
     event(w,QEvent::MouseMove,w->mapToGlobal(w->rect().center()),Qt::NoButton,Qt::NoButton);
     event(w,QEvent::MouseMove,global,Qt::NoButton,Qt::NoButton);
-    event(w,QEvent::MouseButtonPress,global,Qt::LeftButton,Qt::LeftButton);
-    for(int i=1;i<=4;++i)event(w,QEvent::MouseMove,global+delta*i/4,Qt::NoButton,Qt::LeftButton);
-    event(w,QEvent::MouseButtonRelease,global+delta,Qt::LeftButton,Qt::NoButton);
+    event(w,QEvent::MouseButtonPress,global,Qt::LeftButton,Qt::LeftButton,modifiers);
+    for(int i=1;i<=4;++i)event(w,QEvent::MouseMove,global+delta*i/4,Qt::NoButton,Qt::LeftButton,modifiers);
+    event(w,QEvent::MouseButtonRelease,global+delta,Qt::LeftButton,Qt::NoButton,modifiers);
     settle();
 }
 bool clickNativeTitleButton(QMdiSubWindow *w,QStyle::SubControl control){
@@ -224,6 +225,23 @@ int main(int argc,char **argv){
     check(wa->findChild<QScrollArea*>("freeWorkspaceScroll_trace")!=nullptr,"per-control scroll host");
     // Programmatic fixture positions only; user move/resize below are delivered
     // through native title/edge QMouseEvent handlers, no geometry fallback.
+    const QRect initial(40,40,300,200),neighbor(500,40,300,200);
+    wa->setGeometry(initial);wb->setGeometry(neighbor);canvas.activateControl("trace");settle();
+    const QPoint title(100,wa->style()->pixelMetric(QStyle::PM_TitleBarHeight,nullptr,wa)/2);
+    mouseDrag(wa,title,{155,3});
+    check(wa->geometry()==initial.translated(160,0)&&wb->geometry()==neighbor,"snap adjacent frames and align tops");
+    wa->setGeometry(initial);
+    mouseDrag(wa,wa->rect().bottomRight()-QPoint(1,1),{155,0});
+    check(wa->geometry()==initial.adjusted(0,0,160,0),"resize snaps only moving edge");
+    wa->setGeometry(initial);
+    mouseDrag(wa,title,{155,3},Qt::AltModifier);
+    check(wa->geometry()==initial.translated(155,3),"Alt bypasses snapping");
+    canvas.setSnappingEnabled(false);wa->setGeometry(initial);
+    mouseDrag(wa,title,{-35,-35});
+    check(wa->geometry()==initial.translated(-35,-35),"snapping switch off");
+    canvas.setSnappingEnabled(true);wa->setGeometry(initial);
+    mouseDrag(wa,title,{-35,-35});
+    check(wa->geometry()==QRect(0,0,300,200),"snap to viewport");
     wa->setGeometry(35,40,380,250);wb->setGeometry(560,320,340,230);
     canvas.activateControl("trace");settle();
     check(sameBodyPalette(a->palette(),lightA)&&sameBodyPalette(b->palette(),lightB),
@@ -343,6 +361,10 @@ int main(int argc,char **argv){
           "real thin grip drag moves only compact pane and activates it");
     check(crispCompactEdges(wa,true,theme::tokens().canvas),
           "actual active compact accent remains exactly one logical pixel with unchanged fills");
+    mouseDrag(compactBR,compactBR->rect().center(),QPoint(originalNeighbor.left()-cMoved.right()-6,0));
+    check(wa->geometry().right()+1==originalNeighbor.left()&&wa->geometry().topLeft()==cMoved.topLeft(),
+          "compact resize joins neighbor without overlap");
+    wa->setGeometry(cMoved);
     mouseDrag(compactBR,compactBR->rect().center(),QPoint(60,40));
     auto cGrown=rect(canvas.presentation(),"trace");
     printRect("compact BR resize",cGrown);

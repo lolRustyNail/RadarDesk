@@ -1,3 +1,11 @@
+# RadarDesk 0.10.9-preview — Workbench interaction, 200U connection and update advisories
+
+- Fix terminal selection when multiple display lines share one raw UART read, including delayed filter editor focus notifications. Standard hover is no longer mistaken for selection; explicit rules and multiple selection remain. Integrated bookmark restoration preserves originating terminal identity and raw-event semantics.
+- Free-layout move and resize snap to nearby peer or viewport edges; Alt temporarily bypasses snapping and the current workbench toggle disables it.
+- The 200U panel uses only the fixed app-local runtime. Explicit Connect runs fresh file-only deployment/working-directory/System32 prerequisite checks before the default-No confirmation; detailed diagnostics and official links remain, including actionable driver hints on open failure. No new DLL search, auto-connect, auto-retry or TX authority is introduced.
+- A 403/429 Releases API response can trigger one bounded, fixed-repository Atom query for version advisories only. A raw feed never supplies downloadable assets; normal API, manifest and SHA-256 requirements remain unchanged. The public browser link is an explicit separate action.
+- Existing 0.10.8 fixes and Windows version-isolated packaging are retained. The software-only native tests do not verify physical 200U hardware, a real-network cross-version installation or publisher signature. [Testing](TESTING.md).
+
 # RadarDesk 0.10.8-preview — Bookmark restoration, channel DBC management and Explorer frame
 
 - Bookmarks now retain the exact originating analysis-window instance and native tree activation reopens hidden windows without duplicating them. Exact event identity, view filters and physical/replay bindings are respected; missing events and deleted source windows are not replaced by other data. Backward-compatible project metadata keeps existing bookmarks usable.

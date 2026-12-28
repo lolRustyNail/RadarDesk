@@ -1,3 +1,11 @@
+# RadarDesk 0.10.9-preview · Precise terminal selection, window snapping and connection recovery
+
+- Terminal clicks retain the exact displayed line, including separate lines from the same UART read; ordinary hover no longer resembles a second selection. Real rule highlighting and Ctrl/Shift multi-selection remain. Bookmarks still identify exact raw events and the originating window, not synthetic line IDs.
+- In free layout, moving/resizing near neighboring or viewport edges snaps within 8 logical pixels. Hold Alt to bypass, or disable per workbench via View/layout menu.
+- The 200U panel opens directly on interface settings. Connect rechecks the exact bundled files, canonical application working directory and required system VC++ 2013 x64 runtime on each attempt, including after project restore. Copyable failure details and official prerequisite links remain; connection requires manual consent and does not authorize physical TX.
+- For GitHub Releases API HTTP 403/429, one read-only public Atom query may show a newer-version advisory. It cannot enable in-app downloading/installing without verified API asset metadata, manifest and SHA-256.
+- Preserves 0.10.8 bookmark navigation, DBC channel mapping, Explorer frame, version-isolated installer and data retention. [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases) · [200U](docs/ZLG_200U_INTEGRATION.md) · [Updater](docs/UPDATE_WORKFLOW.md) · [Testing](TESTING.md).
+
 # RadarDesk 0.10.8-preview · Bookmark navigation, DBC mappings and Explorer polish
 
 - Double-click a bookmark to reveal the original analysis-window instance and locate its exact raw event. Existing filters/bindings remain intact; missing/deleted source windows or evicted events are not substituted. Window identity persists with recording-associated bookmarks; old projects retain event-only navigation.

@@ -30,6 +30,27 @@ namespace {
 constexpr int minWidth = 252, minHeight = 164;
 constexpr int maxDimension = 8192, maxPosition = 32768, maxControls = 32;
 constexpr int margin = 6, gap = 6;
+constexpr int snapDistance = 8; // logical pixels at every display scale
+
+// Work with half-open edges so adjacent frames meet without overlapping.
+// During resize only the moving edge is eligible, never its opposite.
+struct SnapAxis {
+    int first, last, minimum;
+    bool moveFirst, moveLast;
+    int offset = snapDistance + 1;
+    void consider(int target) {
+        const auto offer = [&](int delta) {
+            if (qAbs(delta) >= qAbs(offset)) return;
+            const int low = first + (moveFirst ? delta : 0);
+            const int high = last + (moveLast ? delta : 0);
+            if (qAbs(low) <= maxPosition && high-low >= minimum && high-low <= maxDimension)
+                offset = delta;
+        };
+        if (moveFirst) offer(target-first);
+        if (moveLast) offer(target-last);
+    }
+    int shift() const { return qAbs(offset) <= snapDistance ? offset : 0; }
+};
 
 // Qt Fusion paints native MDI active title glyphs white and inactive glyphs
 // black; the backgrounds depend on the Highlight and Window palette roles.
@@ -89,7 +110,50 @@ public:
             rememberedNormal = currentLogical();
     }
 
+    QRect snapped(const QRect &start, const QRect &raw, Qt::KeyboardModifiers modifiers) const {
+        const auto *area = qobject_cast<FreeWorkspaceCanvas *>(mdiArea());
+        if (!area || !area->snappingEnabled() || modifiers.testFlag(Qt::AltModifier) ||
+            isMaximized() || isMinimized() || start == raw) return raw;
+        const bool moving = raw.size() == start.size();
+        SnapAxis x{raw.x(), raw.x()+raw.width(), minWidth,
+                   moving || raw.left()!=start.left(), moving || raw.right()!=start.right()};
+        SnapAxis y{raw.y(), raw.y()+raw.height(), minHeight,
+                   moving || raw.top()!=start.top(), moving || raw.bottom()!=start.bottom()};
+        const QPoint scroll(area->horizontalScrollBar()->value(),area->verticalScrollBar()->value());
+        const auto viewport = area->viewport()->rect().translated(scroll);
+        x.consider(viewport.left()); x.consider(viewport.right()+1);
+        y.consider(viewport.top()); y.consider(viewport.bottom()+1);
+        for (const auto *peer : area->subWindowList()) {
+            if (peer == this || !peer->isVisible() || peer->isMinimized() || peer->isMaximized()) continue;
+            const QRect r = peer->geometry().translated(scroll);
+            if (!r.intersects(viewport)) continue;
+            if (y.last >= r.top()-snapDistance && y.first <= r.bottom()+1+snapDistance) {
+                x.consider(r.left()); x.consider(r.right()+1);
+            }
+            if (x.last >= r.left()-snapDistance && x.first <= r.right()+1+snapDistance) {
+                y.consider(r.top()); y.consider(r.bottom()+1);
+            }
+        }
+        return raw.adjusted(x.moveFirst ? x.shift() : 0, y.moveFirst ? y.shift() : 0,
+                            x.moveLast ? x.shift() : 0, y.moveLast ? y.shift() : 0);
+    }
+
 protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button()==Qt::LeftButton) dragStart_ = currentLogical();
+        QMdiSubWindow::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        QMdiSubWindow::mouseMoveEvent(event);
+        if (!dragStart_.isValid() || !(event->buttons() & Qt::LeftButton)) return;
+        const auto raw = currentLogical();
+        const auto target = snapped(dragStart_, raw, event->modifiers());
+        if (raw != target) setGeometry(target.translated(geometry().topLeft()-raw.topLeft()));
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button()==Qt::LeftButton) dragStart_ = {};
+        QMdiSubWindow::mouseReleaseEvent(event);
+    }
     void closeEvent(QCloseEvent *event) override {
         // Closing a display window is not deleting its registered control.
         event->ignore();
@@ -103,6 +167,8 @@ protected:
         QMdiSubWindow::resizeEvent(event);
         rememberNormal();
     }
+private:
+    QRect dragStart_;
 };
 
 // Qt's frameless MDI windows deliberately have no native title or resize
@@ -352,6 +418,7 @@ protected:
             }
             // The scrolling canvas moves viewport coordinates as extents
             // grow. Keep the gesture in logical canvas coordinates.
+            next = window_->snapped(start_, next, mouse->modifiers());
             if (const auto *area = window_->mdiArea())
                 window_->setGeometry(next.translated(-area->horizontalScrollBar()->value(),
                                                     -area->verticalScrollBar()->value()));

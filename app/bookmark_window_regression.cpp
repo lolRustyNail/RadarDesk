@@ -112,7 +112,7 @@ int runBookmarkWindowRegression(MainWindow &w) {
     if (!fixture.startRecording(archive,&why)) return 1;
     for (int i=0;i<4;++i) {
         RawEvent e;
-        if (i==2) { e.serial=true; e.channel="COM7"; e.data="UART test only\n"; }
+        if (i==2) { e.serial=true; e.channel="COM7"; e.data="UART test only\nSECOND UART test\n"; }
         else { e.channel="CAN0";e.can.id=0x321;e.can.data=QByteArray(1,char(i)); }
         fixture.injectMock(e);
         settle(8);
@@ -161,8 +161,11 @@ int runBookmarkWindowRegression(MainWindow &w) {
         const auto evidence=lines->item(i)->data(Qt::UserRole+3).value<TerminalLine>();
         if(evidence.fragmentSeqs.contains(serial)||evidence.lastSeq==serial){line=lines->item(i);break;}
     }
-    if (!check(line && click(lines->viewport(),lines->visualItemRect(line).center()) &&
-               w.selectedSeq()==serial && markFromUi(w),"select and bookmark actual UART line")) return 1;
+    if (!check(lines && lines->count()==2 && line==lines->item(0) &&
+               click(lines->viewport(),lines->visualItemRect(line).center()) &&
+               lines->currentItem()==line && lines->selectedItems()==QList<QListWidgetItem*>{line} &&
+               w.selectedSeq()==serial && markFromUi(w),
+               "select first of two UART lines sharing a raw sequence; retain exact local row and bookmark the original window")) return 1;
     canvas->window(uart)->close(); settle(30);
     w.showWorkspaceView(first); settle(30);
     TerminalLine exact;
@@ -172,6 +175,13 @@ int runBookmarkWindowRegression(MainWindow &w) {
 
     w.setWorkspaceFreeLayout(false); w.showWorkspaceView(second); settle(100);
     if (!check(closeTab(w,second) && w.saveProject(project,&why),"native tab close; save project with hidden origin")) return 1;
+    bool savedUartOrigin=false;
+    for(const auto &entry:QJsonDocument::fromJson(bytes(project)).object().value("bookmarksV3").toArray()){
+        const auto m=entry.toObject();
+        if(m.value("seq").toString().toULongLong()==serial && m.value("sourceView").toString()==uart)
+            savedUartOrigin=true;
+    }
+    if(!check(savedUartOrigin,"UART selection-source integration retains the stable terminal origin in project metadata"))return 1;
     w.hub()->leaveReplay(); settle(50);
     if (!check(w.openProject(project,&why) && !w.workspaceViewVisible(second) && !w.hub()->replayMode() &&
                w.openReplayAt(archive,&why) && w.bindWorkspaceView(first,"replay:CAN0",&why) &&

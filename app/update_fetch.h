@@ -32,10 +32,11 @@ inline bool nativeTlsReady(){
 class Transport {
 public:
     using Done=std::function<void(bool,QByteArray,QString)>;
+    using Checked=std::function<void(Check)>;
     using Progress=std::function<void(qint64,qint64)>;
     virtual ~Transport()=default;
     virtual bool busy()const=0;
-    virtual void metadata(Done done)=0;
+    virtual void metadata(const QString &current,Checked done)=0;
     virtual void manifest(const Release &r,Done done)=0;
     virtual void installer(const Release &r,const QString &trustedOutput,Done done,Progress progress={})=0;
     virtual void cancel(const QString &why=QStringLiteral("已取消更新请求"))=0;
@@ -56,9 +57,12 @@ public:
     }
     ~Fetch() override {done_={};stopReply();if(file_)file_->cancelWriting();}
     bool busy()const override{return bool(done_);}
-    void metadata(Done done) override{
-        if(!tlsReady()){done(false,{},QStringLiteral("Windows Schannel TLS 后端不可用"));return;}
-        startRaw(Releases,MetadataLimit,false,std::move(done));
+    void metadata(const QString &current,Checked done) override{
+        if(!tlsReady()){done({false,{},QStringLiteral("Windows Schannel TLS 后端不可用")});return;}
+        startRaw(Releases,MetadataLimit,false,[this,current,done=std::move(done)](bool ok,QByteArray bytes,QString error){
+            if(!ok){done({false,{},error});return;}
+            done(feedReason_.isEmpty()?select(bytes,current):selectFeed(bytes,current,feedReason_));
+        });
     }
     void manifest(const Release &r,Done done) override{
         if(!validAsset(r,r.manifest,false)||!tlsReady()){done(false,{},QStringLiteral("非法更新清单资产"));return;}
@@ -71,6 +75,7 @@ public:
     void cancel(const QString &why=QStringLiteral("已取消更新请求")) override{if(busy())finish(false,why);}
 private:
     const bool fixtureTransport_;
+    QString feedReason_;
     bool tlsReady()const{return fixtureTransport_||nativeTlsReady();}
     std::unique_ptr<QNetworkAccessManager> nam_;QTimer timer_;QNetworkReply *reply_=nullptr;std::unique_ptr<QSaveFile> file_;
     QCryptographicHash hash_;QByteArray data_;QString output_,expectedHash_;Done done_;Progress progress_;
@@ -81,6 +86,7 @@ private:
            (!output.isEmpty()&&(expected<=0||QFileInfo::exists(output)||!QFileInfo(output).isAbsolute()))){
             done(false,{},QStringLiteral("更新下载参数无效"));return;
         }
+        feedReason_.clear();
         redirect_=redirect;limit_=limit;expected_=expected;expectedHash_=expectedHash;hops_=0;received_=0;redirectBytes_=0;
         data_.clear();hash_.reset();output_=output;done_=std::move(done);progress_=std::move(progress);
         if(!output.isEmpty()){
@@ -101,7 +107,10 @@ private:
         q.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual);
         q.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
         q.setRawHeader("User-Agent","RadarDesk-update");q.setRawHeader("Accept-Encoding","identity");q.setTransferTimeout(20000);
-        if(!redirect_)q.setRawHeader("Accept","application/vnd.github+json");
+        if(u==Releases){
+            q.setRawHeader("Accept","application/vnd.github+json");
+            q.setRawHeader("X-GitHub-Api-Version","2022-11-28");
+        }else if(u==ReleaseFeed)q.setRawHeader("Accept","application/atom+xml");
         reply_=nam_->get(q);reply_->setReadBufferSize(64*1024);auto *r=reply_;
         connect(r,&QNetworkReply::metaDataChanged,this,[this,r]{
             if(r!=reply_)return;
@@ -115,12 +124,27 @@ private:
             drain(r);
             if(r!=reply_)return;
             const int code=r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            // One repository-specific, read-only fallback within the same deadline.
+            // A failed installer or manifest must never take this route.
+            if(!redirect_&&r->url()==Releases&&(code==403||code==429)){
+                const bool limited=code==429||r->rawHeader("X-RateLimit-Remaining")=="0"||r->hasRawHeader("Retry-After");
+                feedReason_=(limited?QStringLiteral("GitHub API 请求次数受限（HTTP %1）"):
+                                     QStringLiteral("GitHub API 拒绝访问（HTTP %1）")).arg(code);
+                // No failed API body may become part of the advisory feed.
+                // Deliberately do not restart timer_: both requests share the deadline.
+                stopReply();data_.clear();hash_.reset();received_=0;redirectBytes_=0;
+                request(ReleaseFeed);return;
+            }
             if(code>=300&&code<400){
                 const auto target=r->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();const QUrl next=r->url().resolved(target);
                 if(!redirect_||target.isEmpty()||!allowedRedirect(next)||++hops_>4||received_!=0){finish(false,QStringLiteral("拒绝非授权重定向"));return;}
                 stopReply();redirectBytes_=0;request(next);return;
             }
-            if(code!=200||r->error()!=QNetworkReply::NoError){finish(false,QStringLiteral("更新服务器请求失败（HTTP %1）").arg(code));return;}
+            if(code!=200||r->error()!=QNetworkReply::NoError){
+                const QString issue=code>0&&code!=200?QStringLiteral("请求失败（HTTP %1）").arg(code):QStringLiteral("网络连接失败");
+                finish(false,feedReason_.isEmpty()?QStringLiteral("更新服务器")+issue:feedReason_+QStringLiteral("，公开发布记录")+issue);
+                return;
+            }
             if(received_<1||(expected_>0&&(received_!=expected_||QString::fromLatin1(hash_.result().toHex())!=expectedHash_))){finish(false,QStringLiteral("下载长度或 SHA-256 不匹配"));return;}
             if(file_&&!file_->commit()){finish(false,QStringLiteral("无法保存已校验的安装包"));return;}
             finish(true,{});

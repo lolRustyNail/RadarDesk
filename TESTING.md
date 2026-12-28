@@ -1,3 +1,13 @@
+# Software verification — RadarDesk v0.10.9-preview candidate
+
+Reviewed integration of exact published v0.10.8 main `ec55d5bf3d52e69ec3582a47e76e660e9b0959df` with Codex's `codex/workbench-fixes` `20989b46cabc246efda4eac0cb93f18e811d6672`, common base `668728b1973bc8e9c15e76a20807113a58171a35`. Shared-file line edits relative to the common base were disjoint; the integration retains all prior CTest registrations and previous 0.10.8 features, and strengthens tests in existing entries. Expected suites are Linux 93 and Windows 92. Independent published 0.10.8 candidate [52231651122](https://github.com/lolRustyNail/RadarDesk/actions/runs/52231651122) passed 93/92, not proof of this candidate.
+
+- Terminal tests cover exact displayed-row selection when more than one line shares a UART event, explicit highlight rules, delayed editor notifications, and stable terminal-origin bookmark identity through project save.
+- Native free-canvas tests cover peer edges, resizing, viewport edges, Alt bypass and the workbench toggle; existing placement/persistence regressions remain.
+- The Connect UI no longer exposes a DLL path picker. The exact vendor bundle, strict Windows DLL search and System32 runtime loader in `drivers/zlg_win.cpp` are unchanged. File-only preflight adds canonical working-directory verification; tests attempt Connect from a foreign working directory containing a synthetic invalid DLL and reject any consent before device open. A valid bundle can reach explicit default-No consent, which tests decline, or diagnostics indicate the actual missing prerequisite. No vendor DLL/device is executed by UI tests.
+- The fixed public GitHub Atom endpoint was independently read via HTTPS on 2026-12-28: 7,637 bytes, exact repo feed ID, three same-repo alternate links for v0.10.8, v0.10.7 and v0.10.6 previews. This verifies live feed structure, not a live desktop update or installation. Mock HTTP tests include bounded/denied/canceled feeds, malformed/off-repo/duplicate records, credentials/refused redirects, and return to normal API. Advisory-only results cannot enable download/installation; manifest and installer errors do not fall back. Asset, manifest, byte, ordinary Windows security-policy and user-consent constraints remain.
+- Publication requires this exact integrated native Linux/Windows candidate, portable startup, installer and uninstall gates; no new release is asserted here. Real hardware and field live-update behavior remain to validate.
+
 # Software verification — RadarDesk v0.10.8-preview candidate
 
 Integrated against exact previously published main `668728b1973bc8e9c15e76a20807113a58171a35` (v0.10.7-preview). Three independent candidate heads were verified before this integration:

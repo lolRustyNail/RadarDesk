@@ -20,6 +20,8 @@ class FreeWorkspaceCanvas final : public QMdiArea {
 public:
     explicit FreeWorkspaceCanvas(QWidget *parent = nullptr);
     ~FreeWorkspaceCanvas() override;
+    bool snappingEnabled() const { return snapping_; }
+    void setSnappingEnabled(bool enabled) { snapping_ = enabled; }
 
     bool addControl(const QString &id, const QString &title, QWidget *content, bool visible = true,
                     const QString &glyph = QStringLiteral("layout"));
@@ -60,6 +62,7 @@ signals:
     void controlCompactRequested(const QString &id, bool compact);
 
 private:
+    bool snapping_ = true;
     struct Entry {
         QMdiSubWindow *window = nullptr;
         QScrollArea *scroll = nullptr;

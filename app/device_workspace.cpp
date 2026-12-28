@@ -314,6 +314,12 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     canvasCascadeAction_=windowMenu->addAction(QStringLiteral("自由画布 · 层叠排列"),this,[this]{if(freeCanvas_&&freeWorkspaceMode_)freeCanvas_->arrangeCascaded();});
     canvasCascadeAction_->setObjectName("workspaceCascadeAction");
     canvasCascadeAction_->setShortcut(QKeySequence("Ctrl+Shift+J"));
+    auto *snap = windowMenu->addAction(QStringLiteral("窗口边缘自动吸附"));
+    snap->setObjectName("workspaceSnapEdges");
+    snap->setCheckable(true);
+    snap->setChecked(freeCanvas_->snappingEnabled());
+    snap->setStatusTip(QStringLiteral("自由布局中拖动或缩放时对齐相邻窗口或画布边缘，按住 Alt 暂停吸附"));
+    connect(snap,&QAction::toggled,freeCanvas_,&FreeWorkspaceCanvas::setSnappingEnabled);
     workspaceFocusAction_=windowMenu->addAction(theme::icon("focusframe"),QStringLiteral("最大化 / 恢复当前控件"),this,&MainWindow::toggleWorkspaceFocus);
     workspaceFocusAction_->setObjectName("workspaceFocusAction");workspaceFocusAction_->setShortcut(QKeySequence("Ctrl+Shift+M"));
     theme::decorate(workspaceFocusAction_,"focusframe",QStringLiteral("最大化 / 恢复或聚焦当前控件 · Ctrl+Shift+M"));
@@ -500,6 +506,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         }
     });
     menu->addAction(freeLayoutAction_);menu->addAction(canvasTileAction_);menu->addAction(canvasCascadeAction_);
+    menu->addAction(snap);
     menu->addSeparator();menu->addAction(QStringLiteral("显示全部已添加控件"),this,&MainWindow::resetWorkspaceLayout);
     menu->addAction(QStringLiteral("删除命名布局…"),this,[this]{
         auto names=namedWorkspaces();if(names.isEmpty())return;

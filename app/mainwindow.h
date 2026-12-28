@@ -281,6 +281,7 @@ class MainWindow final : public QMainWindow {
     bool navigateExactCan(quint64 seq, bool adjust);
     void showNearbyCanMenu(quint64 anchor);
     void rememberTerminalLine(const rd::TerminalLine &line);
+    void syncEventSelection(quint64 seq, TerminalPanel *origin);
     TracePanel *trace_ = nullptr;
     TxPanel *tx_ = nullptr;
     QTabWidget *tabs_ = nullptr;

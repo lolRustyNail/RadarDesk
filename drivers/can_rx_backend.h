@@ -67,6 +67,8 @@ bool validateCanRxConfig(const CanRxConfig &, QString *error = nullptr);
 bool inspectZlgSdk(const QString &path, QString *detail, QString *error);
 bool inspectZlgDeployment(const QString &path, QString *detail, QString *error); // app-local exact tree
 QString bundledZlgLibraryPath(); // fixed application directory; never PATH or current directory
+bool prepareZlgWorkingDirectory(); // process startup only, before opening any devices
+bool inspectZlgWorkingDirectory(QString *error = nullptr); // no side effect; repeat before consent
 bool inspectZlgSystemRuntime(QString *error = nullptr); // read-only VC120 System32 file check
 bool zlgBackendBuilt();
 QString zlgBackendBuildStatus();

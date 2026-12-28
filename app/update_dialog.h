@@ -4,6 +4,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -43,6 +44,10 @@ public:
         auto *layout=new QVBoxLayout(this);
         state_=new QLabel(QStringLiteral("当前版本：%1").arg(qApp->applicationVersion()),this);
         state_->setObjectName("updateStatus");state_->setWordWrap(true);state_->setTextFormat(Qt::PlainText);layout->addWidget(state_);
+        releases_=new QPushButton(QStringLiteral("在浏览器查看 GitHub 发布页"),this);
+        releases_->setObjectName("updateReleases");releases_->setAutoDefault(false);releases_->hide();
+        layout->addWidget(releases_,0,Qt::AlignLeft);
+        connect(releases_,&QPushButton::clicked,this,[]{QDesktopServices::openUrl(QUrl(ReleasePage));});
         notes_=new QPlainTextEdit(this);notes_->setObjectName("updateNotes");notes_->setReadOnly(true);notes_->setPlaceholderText(QStringLiteral("发布说明（纯文本）"));layout->addWidget(notes_);
         auto *row=new QHBoxLayout;check_=new QPushButton(QStringLiteral("检查更新"),this);download_=new QPushButton(QStringLiteral("下载并校验"),this);
         install_=new QPushButton(QStringLiteral("关闭并安装"),this);auto *close=new QPushButton(QStringLiteral("取消 / 关闭"),this);
@@ -64,15 +69,25 @@ public:
 protected:
     void reject() override { closing_=true;fetch_->cancel();QDialog::reject(); }
 private:
-    std::function<bool()> idle_;std::unique_ptr<Transport> fetch_;QLabel *state_;QPlainTextEdit *notes_;QPushButton *check_,*download_,*install_;
+    std::function<bool()> idle_;std::unique_ptr<Transport> fetch_;QLabel *state_;QPlainTextEdit *notes_;QPushButton *check_,*download_,*install_,*releases_;
     std::optional<Release> release_;std::unique_ptr<QTemporaryDir> folder_;bool ready_=false,accepted_=false,closing_=false;
     void busy(bool b){check_->setEnabled(!b);download_->setEnabled(!b&&release_.has_value()&&!ready_);install_->setEnabled(!b&&ready_);}
     void failed(const QString &e){ready_=false;folder_.reset();if(closing_)return;state_->setText(QStringLiteral("更新未完成：%1。当前安装未修改。").arg(e));busy(false);}
     void checkNow(){
         if(fetch_->busy())return;
         release_.reset();ready_=false;folder_.reset();notes_->clear();state_->setText(QStringLiteral("正在检查 GitHub RadarDesk 发布…"));busy(true);
-        fetch_->metadata([this](bool ok,QByteArray b,QString e){
-            if(!ok){failed(e);return;}const auto result=select(b,qApp->applicationVersion());if(!result.parsed){failed(result.error);return;}
+        releases_->hide();
+        fetch_->metadata(qApp->applicationVersion(),[this](Check result){
+            if(closing_)return;
+            if(!result.parsed){releases_->show();failed(result.error);return;}
+            if(result.advisory){
+                const auto &notice=*result.advisory;
+                const QString status=notice.newer?QStringLiteral("公开发布记录中列出较新版本 %1（仅提示，待核验）").arg(notice.newer->text)
+                                                  :QStringLiteral("近期公开发布记录中未发现更高版本（尚未完成安装包核验）");
+                state_->setText(QStringLiteral("当前版本 %1。%2。").arg(qApp->applicationVersion(),status));
+                notes_->setPlainText(notice.reason+QStringLiteral("。暂时无法核对安装包，请稍后重新检查。"));
+                releases_->show();busy(false);return;
+            }
             release_=result.release;
             if(!release_){state_->setText(QStringLiteral("当前没有更高的可用版本。当前版本：%1").arg(qApp->applicationVersion()));busy(false);return;}
             state_->setText(QStringLiteral("当前 %1，可更新到 %2，安装包 %3 MiB。下载不会关闭程序或安装。").arg(qApp->applicationVersion(),release_->ver.text,QString::number(double(release_->installer.size)/(1024*1024),'f',1)));
@@ -185,8 +200,11 @@ inline void addStartupCheck(QAction *entry){
     qApp->setProperty("radardeskUpdateScheduled",true);
     QTimer::singleShot(2000,entry,[entry]{
         QSettings(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("RadarDesk"),QStringLiteral("RadarDeskUpdates")).setValue(QStringLiteral("lastAutomaticCheck"),QDateTime::currentSecsSinceEpoch());
-        auto *f=new Fetch(entry);f->metadata([f,entry](bool ok,QByteArray b,QString){
-            if(ok){const auto result=select(b,qApp->applicationVersion());if(result.parsed&&result.release)entry->setText(QStringLiteral("检查更新（发现 %1）…").arg(result.release->ver.text));}
+        auto *f=new Fetch(entry);f->metadata(qApp->applicationVersion(),[f,entry](Check result){
+            if(result.parsed&&result.advisory&&result.advisory->newer)
+                entry->setText(QStringLiteral("检查更新（公开记录 %1，待核验）…").arg(result.advisory->newer->text));
+            else if(result.parsed&&!result.advisory&&result.release)
+                entry->setText(QStringLiteral("检查更新（发现 %1）…").arg(result.release->ver.text));
             f->deleteLater();
         });
     });

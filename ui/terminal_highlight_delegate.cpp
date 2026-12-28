@@ -225,11 +225,14 @@ HighlightMatch TerminalHighlightDelegate::matchPayload(const QStyleOptionViewIte
 void TerminalHighlightDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
                                       const QModelIndex &index) const {
     QStyleOptionViewItem opt(option);
+    // The global list hover wash can look like a second selection. Apply
+    // the same policy to plain rows and rows with custom text formatting.
+    opt.state &= ~QStyle::State_MouseOver;
     initStyleOption(&opt, index);
     int offset = 0;
     const auto found = matchPayload(opt, index, &offset);
     if (found.spans.isEmpty() && found.wholeLineRule < 0) {
-        QStyledItemDelegate::paint(painter, option, index);
+        QStyledItemDelegate::paint(painter, opt, index);
         return;
     }
 
