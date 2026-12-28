@@ -64,23 +64,59 @@ bool parseBranch(const QString &mux, qint64 &branch) {
     branch = mux.mid(1).toLongLong(&ok);
     return ok && branch >= 0;
 }
+// Use the same forward conversion for RX, mux/enum validation and the
+// exact fallback below. IEEE doubles cannot distinguish all scaled codes.
+double physicalValue(const DbcSignal &f, qint64 raw) {
+    return double(raw) * f.factor + f.offset;
+}
 bool physicalToRaw(const DbcSignal &f, double physical, qint64 &raw, QString *e) {
-    if (f.bitLength < 1 || f.bitLength > 53 || !std::isfinite(f.factor) || f.factor == 0)
+    if (f.bitLength < 1 || f.bitLength > 53 || !std::isfinite(f.factor) || f.factor == 0 ||
+        !std::isfinite(f.offset))
         return fail(e, "invalid signal definition: " + f.name);
-    const double q = (physical - f.offset) / f.factor;
-    if (!std::isfinite(physical) || physical < f.minimum || physical > f.maximum || !std::isfinite(q))
+    if (!std::isfinite(physical) || physical < f.minimum || physical > f.maximum)
         return fail(e, "physical range: " + f.name);
-    const double r = std::round(q);
-    if (std::abs(q - r) > 1e-7)
-        return fail(e, "not representable without explicit quantization: " + f.name);
-    const double mn = f.isSigned ? -std::ldexp(1.0, f.bitLength - 1) : 0.0,
-                 mx = std::ldexp(1.0, f.isSigned ? f.bitLength - 1 : f.bitLength) - 1;
-    if (r < mn || r > mx)
-        return fail(e, "raw bit range: " + f.name);
-    raw = qint64(r);
-    if (!f.choices.isEmpty() && !f.choices.contains(raw))
-        return fail(e, "unknown enum: " + f.name);
-    return true;
+    const auto lo = f.isSigned ? -(qint64(1) << (f.bitLength - 1)) : qint64(0);
+    const auto hi = (qint64(1) << (f.isSigned ? f.bitLength - 1 : f.bitLength)) - 1;
+    const auto accept = [&](qint64 candidate) {
+        const auto y = physicalValue(f, candidate);
+        // Forward conversion is monotone for one finite nonzero factor.
+        // Hence equal neighbours are necessary and sufficient for ambiguity.
+        if ((candidate > lo && physicalValue(f, candidate - 1) == y) ||
+            (candidate < hi && physicalValue(f, candidate + 1) == y))
+            return fail(e, "ambiguous engineering value: " + f.name);
+        if (!f.choices.isEmpty() && !f.choices.contains(candidate))
+            return fail(e, "unknown enum: " + f.name);
+        raw = candidate;
+        return true;
+    };
+    const double q = (physical - f.offset) / f.factor, r = std::round(q);
+    const bool inRange = std::isfinite(r) && r >= double(lo) && r <= double(hi);
+    if (inRange && physicalValue(f, qint64(r)) == physical)
+        return accept(qint64(r));
+
+    // The inverse estimate may lose low bits, especially for 32–53 bit
+    // fields or large offsets. Never enlarge the raw tolerance or simply
+    // clamp/round: find an exact forward value in a bounded (<=53 steps)
+    // integer lower-bound search. Negative factors reverse the ordering.
+    qint64 left = lo, right = hi;
+    while (left < right) {
+        const qint64 mid = left + (right - left) / 2;
+        const double value = physicalValue(f, mid);
+        if (f.factor > 0 ? value < physical : value > physical)
+            left = mid + 1;
+        else
+            right = mid;
+    }
+    if (physicalValue(f, left) == physical)
+        return accept(left);
+    // Keep the documented narrow legacy decimal tolerance (e.g. literal
+    // 0.3 vs 3 * 0.1). Also test the forward difference: a rounded inverse
+    // that lost its low bits is not evidence of proximity to a grid point.
+    if (inRange && std::abs(q - r) <= 1e-7 &&
+        std::abs(physicalValue(f, qint64(r)) - physical) <= std::abs(f.factor) * 1e-7)
+        return accept(qint64(r));
+    return fail(e, inRange ? "not representable without explicit quantization: " + f.name
+                           : "raw bit range: " + f.name);
 }
 const DbcSignal *selector(const DbcMessage &m) {
     for (const auto &f : m.fields)
@@ -162,7 +198,7 @@ void validate(DbcMessage &m) {
                 block(m, "branch outside selector bit range: " + f.name);
             else {
                 qint64 verify = 0;
-                const double physical = double(branch) * sel->factor + sel->offset;
+                const double physical = physicalValue(*sel, branch);
                 if (!physicalToRaw(*sel, physical, verify, nullptr) || verify != branch)
                     block(m, "branch not representable by selector: " + f.name);
             }
@@ -204,7 +240,7 @@ void validate(DbcMessage &m) {
                 continue;
             }
             qint64 verify = 0;
-            const double physical = double(i.key()) * f.factor + f.offset;
+            const double physical = physicalValue(f, i.key());
             if (!physicalToRaw(f, physical, verify, nullptr) || verify != i.key())
                 block(m, "enum not uniquely representable as a physical value: " + f.name, false);
         }
@@ -542,7 +578,7 @@ bool DbcDatabase::decode(const DbcMessage &input, const QByteArray &data, QMap<Q
         if (!names.contains(f.name))
             continue;
         const qint64 v = readRaw(m, f, data);
-        const double physical = double(v) * f.factor + f.offset;
+        const double physical = physicalValue(f, v);
         if (!std::isfinite(physical))
             return fail(e, "non-finite decoded value: " + f.name);
         result.insert(f.name, physical);

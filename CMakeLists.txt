@@ -191,7 +191,7 @@ if(BUILD_TESTING)
     set_tests_properties(dbc_start_provenance_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
     set_tests_properties(dbc_start_provenance_gui_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
 
-    foreach(test IN ITEMS core pipeline dbc demo_story replay_seek replay_archive replay_sources external_can capture_contract workspace_registry)
+    foreach(test IN ITEMS core pipeline dbc dbc_numeric demo_story replay_seek replay_archive replay_sources external_can capture_contract workspace_registry)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_core)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
