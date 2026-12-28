@@ -16,6 +16,10 @@
 #include <chrono>
 #include <functional>
 
+QT_BEGIN_NAMESPACE
+class QTemporaryFile;
+QT_END_NAMESPACE
+
 namespace rd {
 struct CanPacket {
     quint32 id = 0;
@@ -225,6 +229,14 @@ class EventHub : public QObject {
     void setReplaySpeed(double);
     double replaySpeed() const;
     bool exportCsv(const QString &path, QString *error = nullptr) const;
+    // Two-phase archive export: an unnamed/private staging file in the target directory.
+    // Worker takes only the fixed archive and a borrowed descriptor (no hub or GUI).
+    // The owner publishes *after* rechecking cancellation and session identity.
+    static bool beginReplayCsv(const QString &path, QTemporaryFile &stage, QString *error = nullptr);
+    static bool writeReplayCsv(const ReplayArchivePtr &, int borrowedFd, QString *error = nullptr,
+                               ReplayCancel = {}, ReplayProgress = {});
+    static bool publishReplayCsv(QTemporaryFile &stage, const QString &path, QString *error = nullptr);
+
     bool exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
                       QString *error = nullptr) const;
   signals:

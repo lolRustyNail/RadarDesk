@@ -3,6 +3,17 @@
 #include "core/asc_import.h"
 #include <QDateTime>
 #include <QFileInfo>
+#include <QTemporaryFile>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
+#endif
+#ifdef Q_OS_LINUX
+#include <sys/syscall.h>
+#include <fcntl.h>
+#endif
+
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2328,14 +2339,17 @@ void EventHub::setReplaySpeed(double v) {
 double EventHub::replaySpeed() const {
     return m_speed;
 }
-bool EventHub::exportCsv(const QString &path, QString *error) const {
-    if (error)
-        error->clear();
-    if (!localTracePath(path) || (m_replay && !m_replayArchive))
-        return fail(error, "Invalid export destination or invalidated replay");
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return fail(error, f.errorString());
+namespace {
+bool putCsv(QFile &f, const QByteArray &bytes, QString *error) {
+    return f.write(bytes) == bytes.size() || fail(error, f.errorString());
+}
+bool csvHeader(QFile &f, bool externalAsc, QString *error) {
+    const auto timeColumn = externalAsc ? QByteArray("asc_time_ns") : QByteArray("mono_ns");
+    return putCsv(f, QByteArray("seq,") + timeColumn +
+        ",capture_ns,device_ns,source,source_seq,epoch,channel,direction,id,fd,extended,"
+        "brs,len,hex,note,tx_owner,esi\r\n", error);
+}
+bool csvRow(QFile &f, const RawEvent &e, QString *error) {
     const auto csv = [](QString s) {
         // A spreadsheet may evaluate quoted cells as formulas; quote formula-like
         // metadata with an apostrophe. JSONL still preserves exact original text.
@@ -2346,56 +2360,137 @@ bool EventHub::exportCsv(const QString &path, QString *error) const {
         s.replace('"', "\"\"");
         return (QStringLiteral("\"") + s + QStringLiteral("\"")).toUtf8();
     };
-    const auto cleanup = [&] {
-        f.close();
-        f.remove();
+    QList<QByteArray> v = {QByteArray::number(e.seq),
+                           QByteArray::number(e.monoNs),
+                           QByteArray::number(e.captureMonoNs),
+                           QByteArray::number(e.deviceTimestampNs),
+                           csv(e.sourceKey),
+                           QByteArray::number(e.sourceSeq),
+                           QByteArray::number(e.epoch),
+                           csv(e.channel),
+                           csv(e.tx ? "TX" : "RX"),
+                           csv(e.serial ? QString() : formatId(e.can.id)),
+                           e.serial ? QByteArray() : QByteArray::number(e.can.fd),
+                           e.serial ? QByteArray() : QByteArray::number(e.can.extended),
+                           e.serial ? QByteArray() : QByteArray::number(e.can.brs),
+                           QByteArray::number(e.data.size()),
+                           csv(hexBytes(e.data)),
+                           csv(e.note),
+                           QByteArray::number(e.txOwner),
+                           e.serial ? QByteArray() : QByteArray::number(e.can.esi)};
+    return putCsv(f, v.join(',') + "\r\n", error);
+}
+} // namespace
+bool EventHub::beginReplayCsv(const QString &path, QTemporaryFile &stage, QString *error) {
+    if (error)
+        error->clear();
+    const QFileInfo target(path);
+    if (!localTracePath(path) || target.fileName().isEmpty() || target.exists() || target.isSymLink())
+        return fail(error, QStringLiteral("请选择一个尚不存在的本地 CSV 文件；原文件不会被覆盖。"));
+    if (stage.isOpen())
+        return fail(error, QStringLiteral("导出临时文件已在使用。"));
+    stage.setFileTemplate(target.absoluteDir().filePath(QStringLiteral(".radardesk-csv-XXXXXX.part")));
+    if (!stage.open() || stage.handle() < 0)
+        return fail(error, QStringLiteral("无法在目标目录创建临时文件：%1").arg(stage.errorString()));
+    return true;
+}
+bool EventHub::writeReplayCsv(const ReplayArchivePtr &archive, int borrowedFd, QString *error,
+                              ReplayCancel cancelled, ReplayProgress progress) {
+    if (error)
+        error->clear();
+    if (!archive || borrowedFd < 0)
+        return fail(error, QStringLiteral("无有效的离线记录或导出临时文件。"));
+    const auto check = [&] {
+        return !(cancelled && cancelled()) || fail(error, QStringLiteral("已取消导出。"));
     };
-    auto write = [&](const QByteArray &a) { return f.write(a) == a.size(); };
-    const auto timeColumn =
-        m_replayCanMode == "imported-asc" ? QByteArray("asc_time_ns") : QByteArray("mono_ns");
-    if (!write(QByteArray("seq,") + timeColumn +
-               ",capture_ns,device_ns,source,source_seq,epoch,channel,direction,id,fd,extended,"
-               "brs,len,hex,note,tx_owner,esi\r\n")) {
-        const auto why = f.errorString();
-        cleanup();
-        return fail(error, why);
+    QFile input, output; // worker-local objects; never access the GUI-owned QTemporaryFile here
+    if (!check() || !archive->open(input, error))
+        return false;
+    if (!output.open(borrowedFd, QIODevice::WriteOnly, QFileDevice::DontCloseHandle))
+        return fail(error, output.errorString());
+    if (!csvHeader(output, !archive->ascRows.isEmpty(), error))
+        return false;
+    const qint64 total = qint64(archive->count);
+    qint64 done = 0;
+    if (progress)
+        progress(0, total);
+    if (!archive->visit(
+            input, 0, archive->count,
+            [&](const RawEvent &e) {
+                if (!check() || !csvRow(output, e, error))
+                    return false;
+                if (++done % 512 == 0 && progress)
+                    progress(done, total);
+                return true;
+            },
+            error) ||
+        !check())
+        return false;
+    QFile finalCheck; // source metadata/header/footer must still match after the complete walk
+    if (!archive->open(finalCheck, error))
+        return false;
+    if (!output.flush())
+        return fail(error, output.errorString());
+    if (progress && (done % 512 || done == 0))
+        progress(done, total);
+    return check();
+}
+bool EventHub::publishReplayCsv(QTemporaryFile &stage, const QString &path, QString *error) {
+    const QFileInfo target(path);
+    if (!stage.isOpen() || !localTracePath(path) || target.exists() || target.isSymLink() ||
+        target.absoluteDir() != QFileInfo(stage.fileName()).absoluteDir())
+        return fail(error, QStringLiteral("导出未发布：目标已存在、无效或不在临时文件所在目录。"));
+    if (!stage.flush())
+        return fail(error, stage.errorString());
+#ifdef Q_OS_UNIX
+    // Neither publication primitive can overwrite a destination created after the preflight.
+    // Never fall back to plain rename(), overwrite, cross-volume copy or an exposed partial file.
+    const auto from = QFile::encodeName(stage.fileName()), to = QFile::encodeName(target.absoluteFilePath());
+    if (::link(from.constData(), to.constData()) == 0)
+        return true; // stage's automatic cleanup removes only its private name
+#if defined(Q_OS_LINUX) && defined(SYS_renameat2)
+    if (errno != EEXIST && ::syscall(SYS_renameat2, AT_FDCWD, from.constData(), AT_FDCWD, to.constData(),
+                                     1 /* RENAME_NOREPLACE */) == 0) {
+        stage.setAutoRemove(false); // old name no longer exists
+        return true;
     }
-    const auto emitRow = [&](const RawEvent &e) {
-        QList<QByteArray> v = {QByteArray::number(e.seq),
-                               QByteArray::number(e.monoNs),
-                               QByteArray::number(e.captureMonoNs),
-                               QByteArray::number(e.deviceTimestampNs),
-                               csv(e.sourceKey),
-                               QByteArray::number(e.sourceSeq),
-                               QByteArray::number(e.epoch),
-                               csv(e.channel),
-                               csv(e.tx ? "TX" : "RX"),
-                               csv(e.serial ? QString() : formatId(e.can.id)),
-                               e.serial ? QByteArray() : QByteArray::number(e.can.fd),
-                               e.serial ? QByteArray() : QByteArray::number(e.can.extended),
-                               e.serial ? QByteArray() : QByteArray::number(e.can.brs),
-                               QByteArray::number(e.data.size()),
-                               csv(hexBytes(e.data)),
-                               csv(e.note),
-                               QByteArray::number(e.txOwner),
-                               e.serial ? QByteArray() : QByteArray::number(e.can.esi)};
-        return write(v.join(',') + "\r\n") || fail(error, f.errorString());
-    };
-    bool ok = true;
+#endif
+    return fail(error, QStringLiteral("无法安全发布新文件（未覆盖已有目标）：%1")
+                           .arg(QString::fromLocal8Bit(std::strerror(errno))));
+#else
+    // On Windows QTemporaryFile uses a same-volume, non-replacing MoveFile.
+    if (!stage.rename(target.absoluteFilePath()))
+        return fail(error, stage.errorString());
+    stage.setAutoRemove(false);
+    return true;
+#endif
+}
+bool EventHub::exportCsv(const QString &path, QString *error) const {
+    if (error)
+        error->clear();
     if (m_replay) {
-        QFile in;
-        ok = m_replayArchive->open(in, error) &&
-             m_replayArchive->visit(in, 0, m_replayArchive->count, emitRow, error);
-    } else {
-        for (const auto &e : snapshot())
-            if (!emitRow(e)) {
+        if (!m_replayArchive) return fail(error, QStringLiteral("原始记录已失效，请重新打开并校验。"));
+        QTemporaryFile stage;
+        return beginReplayCsv(path, stage, error) && writeReplayCsv(m_replayArchive, stage.handle(), error) &&
+               publishReplayCsv(stage, path, error);
+    }
+    if (!localTracePath(path))
+        return fail(error, "Invalid export destination");
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return fail(error, f.errorString());
+    bool ok = csvHeader(f, false, error);
+    if (ok)
+        for (const auto &e : snapshot()) {
+            if (!csvRow(f, e, error)) {
                 ok = false;
                 break;
             }
-    }
+        }
     if (!ok || !f.flush()) {
         const auto why = error && !error->isEmpty() ? *error : f.errorString();
-        cleanup();
+        f.close();
+        f.remove();
         return fail(error, why);
     }
     return true;

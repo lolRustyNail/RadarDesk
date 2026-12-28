@@ -61,6 +61,9 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
+#include <QTemporaryFile>
+#include <QPointer>
+#include <QWindow>
 #include <QFileInfo>
 #include <QFont>
 #include <QHBoxLayout>
@@ -170,6 +173,33 @@ QString direction(const RawEvent &e) {
 const QByteArray &payload(const RawEvent &e) {
     return e.serial ? e.data : e.can.data;
 }
+// CSV may remain open while the user browses. Track lifetimes before even opening the file picker.
+class CsvExportWatch final : public QObject {
+  public:
+    std::atomic<bool> invalid{false};
+    QPointer<QObject> owner;
+    QPointer<QFileDialog> picker;
+    void invalidate() {
+        invalid.store(true);
+        if (picker)
+            picker->reject();
+    }
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if ((object == owner && event->type() == QEvent::Close) ||
+            (object == qApp && event->type() == QEvent::Quit))
+            invalidate();
+        return false;
+    }
+};
+void makeTransient(QDialog &dialog, QWidget *parent) {
+    // A transient window is positioned with its owner without QObject ownership.
+    dialog.setAttribute(Qt::WA_QuitOnClose, false);
+    if (!parent)
+        return;
+    dialog.winId();
+    if (dialog.windowHandle())
+        dialog.windowHandle()->setTransientParent(parent->windowHandle());
+}
 class ReplayProgressDialog final : public QDialog {
   public:
     using QDialog::QDialog;
@@ -185,16 +215,20 @@ class ReplayProgressDialog final : public QDialog {
 // final immutable result is applied on the UI thread. The modal progress
 // dialog prevents source/authorization transitions and allows cancellation.
 template <typename Result, typename Work>
-Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *error, bool *cancelled = nullptr) {
+Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *error,
+                     bool *cancelled = nullptr, const std::atomic<bool> *csvInvalid = nullptr) {
     if (cancelled) *cancelled = false;
-    std::atomic<bool> cancel{false};
+    std::atomic<bool> cancel{false}, calculationDone{false};
     std::atomic<qint64> done{0}, total{0};
-    Result result;
+    Result result{};
+    const auto stopped = [&] { return cancel.load() || (csvInvalid && csvInvalid->load()); };
     QString problem;
-    ReplayProgressDialog progress(parent);
-    progress.setObjectName("indexedReplayProgress");
-    progress.setWindowTitle(QStringLiteral("原始记录索引"));
-    progress.setWindowModality(Qt::ApplicationModal);
+    ReplayProgressDialog progress(csvInvalid ? nullptr : parent);
+    if (csvInvalid)
+        makeTransient(progress, parent);
+    progress.setObjectName(csvInvalid ? "replayCsvProgress" : "indexedReplayProgress");
+    progress.setWindowTitle(csvInvalid ? QStringLiteral("导出离线记录 CSV") : QStringLiteral("原始记录索引"));
+    progress.setWindowModality(csvInvalid ? Qt::NonModal : Qt::ApplicationModal);
     progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
     progress.resize(460, 140);
     auto *layout = new QVBoxLayout(&progress);
@@ -204,7 +238,7 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
     bar->setRange(0, 1000);
     bar->setValue(0);
     auto *cancelButton = new QPushButton(QStringLiteral("取消"), &progress);
-    cancelButton->setObjectName("cancelIndexedReplay");
+    cancelButton->setObjectName(csvInvalid ? "cancelReplayCsv" : "cancelIndexedReplay");
     layout->addWidget(label);
     layout->addWidget(bar);
     layout->addWidget(cancelButton, 0, Qt::AlignRight);
@@ -215,31 +249,37 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
     };
     QObject::connect(cancelButton, &QPushButton::clicked, &progress, progress.onCancel);
     std::unique_ptr<QThread> worker(QThread::create([&] {
-        result = work(&problem, [&] { return cancel.load(); },
-                      [&](qint64 bytes, qint64 all) {
-                          done.store(bytes);
-                          total.store(all);
-                      });
+        result = work(&problem, stopped, [&](qint64 bytes, qint64 all) {
+            done.store(bytes);
+            total.store(all);
+        });
+        calculationDone.store(true);
     }));
     QEventLoop wait;
     QObject::connect(worker.get(), &QThread::finished, &wait, &QEventLoop::quit);
     QTimer refresh;
     QObject::connect(&refresh, &QTimer::timeout, &progress, [&] {
         const qint64 all = total.load();
-        bar->setValue(all > 0 ? qBound(0, int(1000.0L * done.load() / all), 1000) : 0);
+        const qint64 rows = done.load();
+        bar->setValue(all > 0 ? qBound(0, int(1000.0L * rows / all), 1000) : 0);
+        if (csvInvalid && all > 0)
+            bar->setFormat(QStringLiteral("%p% · %L1 / %L2 行").arg(rows).arg(all));
     });
     refresh.start(50);
     progress.show();
     worker->start();
     if (!worker->isFinished())
         wait.exec();
+    if (csvInvalid && !calculationDone.load())
+        cancel.store(true); // application exited the nested loop
     worker->wait();
     refresh.stop();
     progress.hide();
-    if (cancel.load()) {
+    if (stopped()) {
         if (cancelled) *cancelled = true;
         if (error)
-            *error = QStringLiteral("已取消，未应用新的回放数据。");
+            *error = csvInvalid ? QStringLiteral("已取消 CSV 导出，未创建目标文件。")
+                                : QStringLiteral("已取消，未应用新的回放数据。");
         return Result{};
     }
     if (!result && error)
@@ -3893,21 +3933,87 @@ void MainWindow::updateReplayControls() {
     }
 }
 void MainWindow::exportSession() {
+    if (property("csvExportInProgress").toBool()) {
+        statusBar()->showMessage(QStringLiteral("已有 CSV 导出正在进行，请在进度窗口查看或取消。"), 4000);
+        return;
+    }
+    const QPointer<MainWindow> owner(this);
     const bool replay = hub_->replayMode();
-    const auto path = QFileDialog::getSaveFileName(
-        this,
-        replay ? QStringLiteral("导出完整离线会话 CSV（不改变原始记录）")
-               : QStringLiteral("导出当前有界内存历史 CSV（完整原始流请使用记录）"),
-        "RadarDesk_trace.csv", QStringLiteral("CSV (*.csv)"), nullptr,
-        qApp->property("radarTestMode").toBool() ? QFileDialog::Options(QFileDialog::DontUseNativeDialog)
-                                               : QFileDialog::Options());
-    if (path.isEmpty())
+    const auto archive = hub_->replayArchive();
+    const auto scene = sceneGeneration_;
+    CsvExportWatch guard;
+    guard.owner = this;
+    qApp->installEventFilter(&guard);
+    connect(this, &QObject::destroyed, &guard, [&] { guard.invalidate(); });
+    connect(qApp, &QCoreApplication::aboutToQuit, &guard, [&] { guard.invalidate(); });
+    connect(hub_, &EventHub::reset, &guard, [&] { guard.invalidate(); });
+    setProperty("csvExportInProgress", true);
+    connect(&guard, &QObject::destroyed, this, [owner] {
+        if (owner)
+            owner->setProperty("csvExportInProgress", false);
+    });
+    const auto current = [&] {
+        return owner && !guard.invalid.load() && scene == owner->sceneGeneration_ &&
+               replay == owner->hub_->replayMode() && archive == owner->hub_->replayArchive();
+    };
+    QString path;
+    {
+        QFileDialog picker(nullptr, replay
+                                        ? QStringLiteral("导出完整离线会话 CSV（不改变原始记录）")
+                                        : QStringLiteral("导出当前有界内存历史 CSV（完整原始流请使用记录）"));
+        if (qApp->property("radarTestMode").toBool())
+            picker.setOption(QFileDialog::DontUseNativeDialog);
+        picker.setOption(QFileDialog::DontConfirmOverwrite); // no overwrite operation exists
+        picker.setAcceptMode(QFileDialog::AcceptSave);
+        picker.setNameFilter(QStringLiteral("CSV (*.csv)"));
+        picker.selectFile(QStringLiteral("RadarDesk_trace.csv"));
+        makeTransient(picker, this);
+        guard.picker = &picker;
+        if (picker.exec() == QDialog::Accepted && !picker.selectedFiles().isEmpty())
+            path = picker.selectedFiles().first();
+    }
+    if (path.isEmpty() || !current())
         return;
     QString error;
-    if (!hub_->exportCsv(path, &error))
-        QMessageBox::warning(this, QStringLiteral("CSV 导出失败"), error);
-    else
-        statusBar()->showMessage(QStringLiteral("CSV 导出完成，未改变原始会话"), 5000);
+    bool ok = false, cancelled = false;
+    if (replay) {
+        QTemporaryFile stage;
+        if (archive && EventHub::beginReplayCsv(path, stage, &error)) {
+            const int fd = stage.handle();
+            ok = runReplayWork<bool>(
+                this,
+                QStringLiteral(
+                    "正在导出打开时的完整已校验记录。可继续查看工作台；取消或切换会话不会发布文件。"),
+                [archive, fd](QString *why, EventHub::ReplayCancel cancel,
+                              EventHub::ReplayProgress progress) {
+                    return EventHub::writeReplayCsv(archive, fd, why, std::move(cancel), std::move(progress));
+                },
+                &error, &cancelled, &guard.invalid);
+            if (!owner)
+                return;
+            // GUI thread is the sole publisher. No event loop or callback runs between this gate and commit.
+            if (ok && current())
+                ok = EventHub::publishReplayCsv(stage, path, &error);
+            else if (!current()) {
+                ok = false;
+                cancelled = true;
+            }
+        } else if (error.isEmpty()) {
+            error = QStringLiteral("原始记录已失效，请重新打开并校验。");
+        }
+    } else {
+        ok = hub_->exportCsv(path, &error); // bounded live history; never export a later scene
+    }
+    if (!owner)
+        return;
+    if (cancelled) {
+        if (owner->isVisible())
+            owner->statusBar()->showMessage(QStringLiteral("CSV 导出已取消，未发布目标文件。"), 5000);
+    } else if (!ok) {
+        QMessageBox::warning(owner, QStringLiteral("CSV 导出失败"), error);
+    } else {
+        owner->statusBar()->showMessage(QStringLiteral("CSV 导出完成，未改变原始会话"), 5000);
+    }
 }
 QJsonObject MainWindow::recordingMetadata() const {
     QJsonObject terms;
