@@ -207,7 +207,8 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
        net->queue.enqueue({200,wire.manifestBytes});
        net->queue.enqueue({200,wire.payload,90000});download->click();
        check(until([&]{return progress->isVisible()&&progress->value()==50&&fetch->busy();})&&cancel->isVisible()&&!install->isEnabled()&&
-             status->text().contains("50%")&&updateFolders()!=originalFolders,"actual partial streamed download shows accurate byte progress");
+             status->text().contains("50%")&&updateFolders()!=originalFolders&&!progress->isTextVisible()&&!progress->accessibleName().isEmpty(),
+             "actual partial streamed download shows accurate byte progress without low-contrast duplicate text");
        cancel->click();
        check(d.isVisible()&&!fetch->busy()&&download->isEnabled()&&!install->isEnabled()&&updateFolders()==originalFolders&&!d.take()&&!pendingInstall,
              "cancel partial QSaveFile removes its isolated output, without closing the updater");

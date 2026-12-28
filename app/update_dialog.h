@@ -53,6 +53,10 @@ public:
         notes_=new QPlainTextEdit(this);notes_->setObjectName("updateNotes");notes_->setReadOnly(true);notes_->setPlaceholderText(QStringLiteral("发布说明（纯文本）"));layout->addWidget(notes_);
         auto *transfer=new QHBoxLayout;
         progress_=new QProgressBar(this);progress_->setObjectName("updateProgress");
+        // The byte/percentage label above already provides the exact value.
+        // Keep the themed fill visually clean instead of painting a second
+        // potentially low-contrast number across two progress colors.
+        progress_->setTextVisible(false);progress_->setAccessibleName(QStringLiteral("更新下载进度"));
         cancelRequest_=new QPushButton(QStringLiteral("取消本次请求"),this);cancelRequest_->setObjectName("updateCancelRequest");cancelRequest_->setAutoDefault(false);
         transfer->addWidget(progress_,1);transfer->addWidget(cancelRequest_);layout->addLayout(transfer);
         progress_->hide();cancelRequest_->hide();
