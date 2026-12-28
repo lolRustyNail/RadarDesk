@@ -24,6 +24,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QSettings>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -386,27 +388,38 @@ void MainWindow::showPreferences() {
     QDialog d(this);
     d.setObjectName("workbenchSettingsDialog");
     d.setWindowTitle(QStringLiteral("RadarDesk · 工作台设置"));
-    d.setMinimumWidth(470);
-    auto *body = new QVBoxLayout(&d);
-    body->setContentsMargins(22, 18, 22, 18);
+    auto *outer = new QVBoxLayout(&d);
+    outer->setContentsMargins(22, 18, 22, 18);
+    outer->setSpacing(10);
+    // A workbench may be used on a small monitor at 150% DPI. Scroll only
+    // settings content so the user can still apply or cancel, and retain
+    // QLabel's native height-for-width when the safety notice wraps.
+    auto *scroll = new QScrollArea(&d);
+    scroll->setObjectName("workbenchSettingsScroll");
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    auto *content = new QWidget(scroll);
+    auto *body = new QVBoxLayout(content);
+    body->setContentsMargins(0, 0, 0, 0);
     body->setSpacing(10);
-    body->addWidget(settingLabel(QStringLiteral("工作台设置"), &d, "title"));
+    body->addWidget(settingLabel(QStringLiteral("工作台设置"), content, "title"));
     body->addWidget(
-        settingLabel(QStringLiteral("界面偏好独立于工程文件，不保存任何设备连接或 TX 授权。"), &d, "muted"));
-    auto *separator = new QFrame(&d);
+        settingLabel(QStringLiteral("界面偏好独立于工程文件，不保存任何设备连接或 TX 授权。"), content, "muted"));
+    auto *separator = new QFrame(content);
     separator->setFrameShape(QFrame::HLine);
     body->addWidget(separator);
-    body->addWidget(settingLabel(QStringLiteral("外观 · Appearance"), &d, "section"));
+    body->addWidget(settingLabel(QStringLiteral("外观 · Appearance"), content, "section"));
     auto *form = new QFormLayout;
     form->setContentsMargins(0, 0, 0, 0);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    auto *mode = new QComboBox(&d);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    auto *mode = new QComboBox(content);
     mode->setObjectName("appearanceChoice");
     mode->addItem(QStringLiteral("深色 · Slate"), "dark");
     mode->addItem(QStringLiteral("浅色 · Studio"), "light");
     mode->setCurrentIndex(theme::currentAppearance() == theme::Appearance::Dark ? 0 : 1);
     form->addRow(QStringLiteral("色彩模式"), mode);
-    auto *density = new QComboBox(&d);
+    auto *density = new QComboBox(content);
     density->setObjectName("fontDensityChoice");
     density->addItem(QStringLiteral("紧凑 · 9pt"), 9);
     density->addItem(QStringLiteral("标准 · 10pt"), 10);
@@ -414,30 +427,49 @@ void MainWindow::showPreferences() {
     density->setCurrentIndex(qMax(0, density->findData(qApp->font().pointSize())));
     form->addRow(QStringLiteral("界面字体"), density);
     body->addLayout(form);
-    body->addWidget(settingLabel(QStringLiteral("当前布局 · Workspace"), &d, "section"));
-    auto *project = new QCheckBox(QStringLiteral("显示项目导航"), &d);
+    body->addWidget(settingLabel(QStringLiteral("当前布局 · Workspace"), content, "section"));
+    auto *project = new QCheckBox(QStringLiteral("显示项目导航"), content);
     project->setObjectName("settingsExplorer");
     project->setChecked(projectDock_->isVisible());
-    auto *inspect = new QCheckBox(QStringLiteral("显示检查器侧栏"), &d);
+    auto *inspect = new QCheckBox(QStringLiteral("显示检查器侧栏"), content);
     inspect->setObjectName("settingsInspector");
     inspect->setChecked(activityInspector_->isChecked());
     body->addWidget(project);
     body->addWidget(inspect);
     body->addWidget(
-        settingLabel(QStringLiteral("Alt+1…6 切换工具 · Ctrl+B 项目 · Ctrl+Shift+I 检查器"), &d, "muted"));
+        settingLabel(QStringLiteral("Alt+1…6 切换工具 · Ctrl+B 项目 · Ctrl+Shift+I 检查器"), content, "muted"));
     auto *boundary = settingLabel(
         QStringLiteral(
             "安全边界：真实 CAN 默认只听，隔离主动台架及 TX 须独立确认（条件构建）；主题、布局和显示密度不会开启设备或授权 TX。"),
-        &d, "pill");
+        content, "pill");
+    boundary->setObjectName("workbenchSafetyNotice");
     theme::setState(boundary, "warning");
     body->addWidget(boundary);
+    scroll->setWidget(content);
+    outer->addWidget(scroll, 1);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("应用"));
     buttons->button(QDialogButtonBox::Ok)->setObjectName("applyWorkbenchSettings");
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    buttons->button(QDialogButtonBox::Cancel)->setObjectName("cancelWorkbenchSettings");
     connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-    body->addWidget(buttons);
+    outer->addWidget(buttons);
+    // Fit the first display to its screen, allowing scrolling at smaller
+    // heights instead of letting Qt squeeze a wrapped multi-line label.
+    d.ensurePolished();
+    content->ensurePolished();
+    const auto available = screen()->availableGeometry().size();
+    const int availableWidth = qMax(1, available.width() - 32);
+    const int availableHeight = qMax(1, available.height() - 48);
+    const int preferredWidth = qMin(availableWidth, 590);
+    const int preferredBodyWidth = qMax(1, preferredWidth - outer->contentsMargins().left() -
+                                            outer->contentsMargins().right());
+    const int naturalHeight = qMax(body->heightForWidth(preferredBodyWidth), body->minimumSize().height());
+    const int preferredHeight = naturalHeight + outer->contentsMargins().top() + outer->contentsMargins().bottom() +
+                                outer->spacing() + buttons->sizeHint().height();
+    d.setMinimumWidth(qMin(470, preferredWidth));
+    d.resize(preferredWidth, qMin(availableHeight, preferredHeight));
     // Testing drives this actual dialog, never a separate simulated settings UI.
     if (d.exec() != QDialog::Accepted)
         return;

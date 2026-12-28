@@ -8,6 +8,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDialog>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QPushButton>
 #include <QDir>
 #include <QFile>
 #include <QEventLoop>
@@ -94,6 +98,80 @@ bool present(QWidget *outer, QWidget *child) {
     auto *hit = outer->childAt(rect.center());
     return !rect.isEmpty() && outer->rect().contains(rect) && hit && (hit == child || child->isAncestorOf(hit));
 }
+bool readableSettings(MainWindow &workbench, const QString &output, const QString &appearance) {
+    auto *settings = workbench.findChild<QAction *>("activitySettings");
+    if (!settings) return false;
+    bool seen = false, good = true;
+    auto require = [&](bool condition, const char *name) {
+        if (!condition) qWarning().noquote() << "FAIL settings:" << name;
+        good &= condition;
+    };
+    const int points = qApp->font().pointSize();
+    const auto mode = theme::currentAppearance();
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &workbench, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "workbenchSettingsDialog") {
+            require(false, "actual settings dialog");
+            if (dialog) dialog->reject();
+            return;
+        }
+        seen = true;
+        auto *scroll = dialog->findChild<QScrollArea *>("workbenchSettingsScroll");
+        auto *warning = dialog->findChild<QLabel *>("workbenchSafetyNotice");
+        auto *apply = dialog->findChild<QPushButton *>("applyWorkbenchSettings");
+        auto *cancel = dialog->findChild<QPushButton *>("cancelWorkbenchSettings");
+        require(scroll && warning && apply && cancel, "real content, notice and fixed controls");
+        if (!(scroll && warning && apply && cancel)) {
+            dialog->reject();
+            return;
+        }
+        settle();
+        require(warning->heightForWidth(warning->width()) <= warning->height(),
+                "initial multiline safety notice is not vertically cropped");
+        require(present(dialog, apply) && present(dialog, cancel), "initial apply and cancel reachable");
+        if (!output.isEmpty())
+            require(dialog->grab().save(QDir(output).filePath("settings-" + appearance + ".png")),
+                    "capture actual settings dialog");
+
+        // Explicitly constrain the real dialog; scroll the content without
+        // moving either action button off-screen, even at 11pt and 150% DPI.
+        dialog->resize(qMin(470, dialog->width()), qMin(330, dialog->height()));
+        settle();
+        require(scroll->verticalScrollBar()->maximum() > 0, "narrow and short settings can scroll");
+        require(scroll->horizontalScrollBar()->maximum() == 0, "normal compact settings need no horizontal scroll");
+        require(present(dialog, apply) && present(dialog, cancel), "resized apply and cancel reachable");
+        for (const char *name : {"appearanceChoice", "fontDensityChoice", "settingsExplorer", "settingsInspector",
+                                "workbenchSafetyNotice"}) {
+            auto *control = dialog->findChild<QWidget *>(name);
+            require(control != nullptr, "contents remain present");
+            if (!control) continue;
+            scroll->ensureWidgetVisible(control, 0, 0);
+            settle();
+            require(present(scroll->viewport(), control), name);
+        }
+        require(warning->heightForWidth(warning->width()) <= warning->height(),
+                "narrow multiline safety notice retains height for every line");
+        QStringList faces, weights;
+        int samples = 0;
+        require(glyphs(warning, warning->text(), faces, weights, samples) && samples > 0,
+                "safety notice uses actual readable CJK glyphs");
+        if (!output.isEmpty())
+            require(dialog->grab().save(QDir(output).filePath("settings-scroll-" + appearance + ".png")),
+                    "capture scrolled notice with both actions");
+        cancel->click();
+    });
+    timer.start(40);
+    settings->trigger();
+    timer.stop();
+    settle();
+    require(seen, "opened actual preference dialog");
+    require(qApp->font().pointSize() == points && theme::currentAppearance() == mode,
+            "Cancel preserves chosen appearance and point size");
+    return seen && good;
+}
+
 }
 int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
     auto idle = [&] { return !w.hub()->externalCanActive() && !w.hub()->txArmed() &&
@@ -139,6 +217,9 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
         w.setWorkbenchFontSize(pt); // same application path as Preferences > Apply
         for (auto mode : {theme::Appearance::Light, theme::Appearance::Dark}) {
             w.setWorkbenchAppearance(mode); settle();
+            if (pt == 11)
+                check(readableSettings(w, output, mode == theme::Appearance::Dark ? "dark" : "light") && idle(),
+                      "actual settings are readable and scrollable without changing hardware state");
             qInfo() << "font/toolbar/inspector/document/footer" << pt << bar->font().pointSizeF()
                     << inspector->font().pointSizeF() << inspector->document()->defaultFont().pointSizeF()
                     << bar->contentsMargins().bottom();
