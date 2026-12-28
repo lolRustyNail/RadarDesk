@@ -1,0 +1,52 @@
+name: Focused ZLG portable package regression
+on:
+  push:
+    branches: ["diagnostic/zlg-portable-package"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: package-fix
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: cd365711c45f3a5f674310eacc7831ea493b1d39
+          path: tested
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtserialport
+          cache: 'false'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: RadarDesk-windows-x64-exe-only
+          path: ${{ runner.temp }}/previously-tested-exe
+          run-id: 52206125556
+          repository: lolRustyNail/RadarDesk
+          github-token: ${{ github.token }}
+      - name: Verify exact previously passing native EXE, apply only packaging fix, test package without release
+        shell: pwsh
+        working-directory: tested
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inputDir = Join-Path $env:RUNNER_TEMP 'previously-tested-exe'
+          $exe = Join-Path $inputDir 'RadarDesk.exe'
+          $info = Get-Content -LiteralPath (Join-Path $inputDir 'BUILD-INFO.txt') -Raw
+          if ($info -notmatch '(?m)^Source commit: cd365711c45f3a5f674310eacc7831ea493b1d39\r?$') { throw 'Invalid prior tested source provenance.' }
+          $match = [regex]::Match($info,'(?m)^RadarDesk\.exe SHA-256: ([0-9a-fA-F]{64})\r?$')
+          if (!$match.Success -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $match.Groups[1].Value) { throw 'Prior tested EXE digest mismatch.' }
+          $null = New-Item -ItemType Directory -Path 'build-msvc/bin/Release' -Force
+          Copy-Item -LiteralPath $exe -Destination 'build-msvc/bin/Release/RadarDesk.exe'
+          Copy-Item -LiteralPath '../package-fix/scripts/stage-windows-portable.ps1' -Destination 'scripts/stage-windows-portable.ps1'
+          ./scripts/stage-windows-portable.ps1 -Output "$env:RUNNER_TEMP/radardesk-portable" -QtPrefix "$env:QT_ROOT_DIR"
+          ./tests/windows_portable_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Scratch "$env:RUNNER_TEMP/radardesk-portable-probe"
