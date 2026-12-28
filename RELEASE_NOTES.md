@@ -1,3 +1,9 @@
+# RadarDesk 0.10.10-preview — ZLG 200U runtime-state reconnect fix
+
+- Permit only the optional regular local `kerneldlls/devices_property/candtu.ini` as bounded INI text; accept ordinary local-code-page bytes, empty data and BOM UTF-16, without modifying the file during inspection. Reject binary/control data, PE disguise, oversized files, directory/reparse points and alternate paths.
+- Maintain all pinned SDK/selector hashes, plugin allowlist, app-local working-directory and System32 runtime checks, explicit connection consent, default listen-only and separate TX permission. The device status displays current preflight failure details rather than stale previous-session details.
+- The package and installer-owned file sets are unchanged and exclude local runtime data. Candidate tests use the actual portable and installed executable with synthetic runtime file fixtures across separate process launches. Physical connect/receive/reconnect/restart and live updater installation are not claimed. [200U guide](docs/ZLG_200U_INTEGRATION.md) · [Testing](TESTING.md).
+
 # RadarDesk 0.10.9-preview — Workbench interaction, 200U connection and update advisories
 
 - Fix terminal selection when multiple display lines share one raw UART read, including delayed filter editor focus notifications. Standard hover is no longer mistaken for selection; explicit rules and multiple selection remain. Integrated bookmark restoration preserves originating terminal identity and raw-event semantics.

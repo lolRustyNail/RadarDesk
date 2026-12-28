@@ -201,6 +201,7 @@ int main(int argc, char **argv) {
               "factory capability matches build, absent backend never substitutes fake");
     }
     QTemporaryDir temp;
+    if (!temp.isValid()) return 1;
     const QString bogus = temp.filePath("zlgcan.dll");
     check(writeFakePe(bogus, 0x14c) && !inspectZlgSdk(bogus, &detail, &error) && error.contains("x64"),
           "file-only PE machine check rejects x86");
@@ -233,11 +234,73 @@ int main(int argc, char **argv) {
         }
         check(copiedAll && inspectZlgDeployment(deployed,&detail,&error),
               "exact 200U app-local tree passes inspection without loading");
+        if (!copiedAll) return 1;
+        const QString statePath = dest.filePath("kerneldlls/devices_property/candtu.ini");
+        const auto writeState = [](const QString &path, const QByteArray &data) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                   file.write(data) == data.size() && file.flush();
+        };
+        const QByteArray ini("[CAN0]\r\nFltCNT=0\r\n[CAN1]\r\nFltCNT=0\r\n");
+        check(writeState(statePath, {}) && inspectZlgDeployment(deployed,&detail,&error),
+              "empty optional candtu.ini allows a second connection attempt");
+        if (!error.isEmpty()) std::fprintf(stderr, "reconnect: %s\n", error.toUtf8().constData());
+        check(writeState(statePath, ini) && inspectZlgDeployment(deployed,&detail,&error) &&
+              inspectZlgDeployment(deployed,&detail,&error) && error.isEmpty(),
+              "the shared deployment check accepts the exact runtime INI on repeated attempts");
+        {
+            QFile state(statePath);
+            check(state.open(QIODevice::ReadOnly) && state.readAll() == ini,
+                  "runtime INI is preserved byte for byte");
+        }
+        for (const auto &relative : {QStringLiteral("kerneldlls/candtu.ini"),
+                                     QStringLiteral("kerneldlls/devices_property/default/candtu.ini"),
+                                     QStringLiteral("kerneldlls/devices_property/other.ini"),
+                                     QStringLiteral("kerneldlls/devices_property/candtu.ini.dll")}) {
+            const auto name = dest.filePath(relative);
+            const bool refused = writeState(name, ini) && !inspectZlgDeployment(deployed,&detail,&error) &&
+                                 error.contains(relative);
+            check(QFile::remove(name) && refused,
+                  "other paths and extensions are still rejected alongside candtu.ini");
+        }
+        check(writeState(statePath, QByteArray::fromHex("fffe5b00430041004e0030005d000d000a00")) &&
+              inspectZlgDeployment(deployed,&detail,&error), "Windows UTF-16LE runtime INI is recognized");
+        check(writeState(statePath, QByteArray::fromHex("feff005b00430041004e0030005d000d000a")) &&
+              inspectZlgDeployment(deployed,&detail,&error), "UTF-16BE BOM remains supported");
+        check(writeState(statePath, QByteArray::fromHex("fffe5b")) &&
+              !inspectZlgDeployment(deployed,&detail,&error), "truncated UTF-16 state fails closed");
+        check(writeState(statePath, QByteArray(65537, 'x')) && !inspectZlgDeployment(deployed,&detail,&error),
+              "oversized runtime data fails closed");
+        check(writeState(statePath, QByteArray("a\0b",3)) && !inspectZlgDeployment(deployed,&detail,&error),
+              "binary runtime data fails closed");
+        check(writeState(statePath, QByteArray::fromHex("01027f")) && !inspectZlgDeployment(deployed,&detail,&error),
+              "NUL-free binary control bytes also fail closed");
+        check(writeState(statePath, QByteArray::fromHex("fffe0100")) && !inspectZlgDeployment(deployed,&detail,&error),
+              "UTF-16 binary control data fails closed");
+        const auto ansi = QByteArray("[CAN0]\r\nNote=") + QByteArray::fromHex("d6d0cec4") + "\r\n";
+        check(writeState(statePath, ansi) && inspectZlgDeployment(deployed,&detail,&error),
+              "local ANSI/GBK text remains eligible without enforcing UTF-8 or known section names");
+        check(writeFakePe(statePath, 0x8664) && !inspectZlgDeployment(deployed,&detail,&error) &&
+              error.contains("candtu.ini"), "a DLL renamed candtu.ini cannot use the runtime exception");
+        check(QFile::remove(statePath) && QDir().mkdir(statePath) &&
+              !inspectZlgDeployment(deployed,&detail,&error) && QDir().rmdir(statePath),
+              "a directory named candtu.ini fails closed");
+#ifndef Q_OS_WIN
+        const QString externalIni = temp.filePath("external.ini");
+        check(writeState(externalIni, ini) && QFile::link(externalIni, statePath) &&
+              !inspectZlgDeployment(deployed,&detail,&error) && QFile::remove(statePath),
+              "a symlink to otherwise valid runtime data fails closed");
+#endif
+        check(writeState(statePath, ini) && inspectZlgDeployment(deployed,&detail,&error),
+              "restoring the ordinary runtime INI restores eligibility");
         QFile extra(dest.filePath("kerneldlls/unreviewed.dll"));
         const bool planted=extra.open(QIODevice::WriteOnly)&&extra.write("synthetic")==9;
         extra.close();
         check(planted && !inspectZlgDeployment(deployed,&detail,&error) && error.contains("Unexpected"),
               "unexpected plugin in a separately copied temp tree fails closed");
+        check(extra.remove() && writeState(dest.filePath("kerneldlls/dll_cfg.ini"), ini) &&
+              !inspectZlgDeployment(deployed,&detail,&error) && error.contains("fingerprint"),
+              "runtime INI never exempts a modified plugin selector from fingerprint verification");
         const QString copied = temp.filePath("official-copy/zlgcan.dll");
         QDir().mkpath(QFileInfo(copied).absolutePath());
         check(QFile::copy(privateSdk, copied) && !inspectZlgSdk(copied, &detail, &error),

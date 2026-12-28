@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QSet>
+#include <QStringDecoder>
 #include <QFile>
 #include <QFileInfo>
 #include <QtEndian>
@@ -35,6 +36,40 @@ bool explicitLocalPath(const QString &path) {
 bool regularPath(const QFileInfo &i) {
     return i.isFile() && !i.isSymLink() && !i.canonicalFilePath().isEmpty() &&
            samePath(i.absoluteFilePath(), i.canonicalFilePath());
+}
+// The pinned zlgcan.dll references devices_property/candtu.ini. This is
+// optional runtime data, distinct from the immutable dll_cfg.ini selector.
+bool isRuntimeIni(const QFileInfo &info) {
+    if (!regularPath(info)) return false;
+#ifdef Q_OS_WIN
+    const auto path = QDir::toNativeSeparators(info.absoluteFilePath()).toStdWString();
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+#endif
+    // Accept an empty file or bounded text (including Windows UTF-16 INI
+    // files). Never follow a path from this file, rewrite it or load it.
+    constexpr qint64 maxBytes = 64 * 1024;
+    QFile file(info.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxBytes) return false;
+    const QByteArray bytes = file.read(maxBytes + 1);
+    if (file.error() != QFile::NoError || bytes.size() > maxBytes || bytes.startsWith("MZ")) return false;
+    if (bytes.startsWith("\xff\xfe") || bytes.startsWith("\xfe\xff")) {
+        if (bytes.size() % 2 != 0) return false;
+        QStringDecoder decode(QStringConverter::Utf16, QStringConverter::Flag::Stateless);
+        const QString text = decode(bytes);
+        if (decode.hasError()) return false;
+        for (QChar ch : text) {
+            const auto c = ch.unicode();
+            if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7f) return false;
+        }
+        return true;
+    }
+    // The vendor uses the Windows A/ANSI profile APIs as well. Preserve
+    // high bytes in local code pages (e.g. GBK), without pretending that
+    // every NUL-free control-byte stream is an ordinary INI text file.
+    for (unsigned char c : bytes)
+        if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7f) return false;
+    return true;
 }
 bool pe64(QFile &file, QString *error) {
     if (file.size() < 256 || file.size() > 128LL * 1024 * 1024)
@@ -132,8 +167,7 @@ bool inspectZlgSdk(const QString &path, QString *detail, QString *error) {
 }
 bool inspectZlgDeployment(const QString &path, QString *details, QString *error) {
     if (!inspectZlgSdk(path, details, error)) return false;
-    // The reviewed binary bundle supports model 200U only. Do not let the
-    // vendor selector discover another DLL, reparse point or unreviewed config.
+    // Keep the immutable 200U file list separate from optional local state.
     const QDir base(QFileInfo(path).absolutePath());
     const QSet<QString> allowed{
         QStringLiteral("kerneldlls/USBCANFD.dll"), QStringLiteral("kerneldlls/dll_cfg.ini"),
@@ -151,9 +185,15 @@ bool inspectZlgDeployment(const QString &path, QString *details, QString *error)
     while (entries.hasNext()) {
         const QString entry=entries.next();
         const QFileInfo &info=entries.fileInfo();
+        const QString relative = base.relativeFilePath(entry);
+        if (relative == QStringLiteral("kerneldlls/devices_property/candtu.ini")) {
+            if (!isRuntimeIni(info))
+                return fail(error, QStringLiteral("Invalid 200U runtime file: ") + relative);
+            continue;
+        }
         if (info.isSymLink() || !samePath(info.absoluteFilePath(), info.canonicalFilePath()) ||
-            !allowed.contains(base.relativeFilePath(entry)))
-            return fail(error, QStringLiteral("Unexpected file or directory in 200U deployment: ") + base.relativeFilePath(entry));
+            !allowed.contains(relative))
+            return fail(error, QStringLiteral("Unexpected file or directory in 200U deployment: ") + relative);
     }
     return true;
 }

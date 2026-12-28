@@ -1,3 +1,9 @@
+# RadarDesk 0.10.10-preview — 保留 ZLG 200U 本地运行状态文件
+
+- 允许精确路径 `kerneldlls/devices_property/candtu.ini` 作为可选本地状态。正常有界文本（含本地 ANSI/GBK 或带 BOM 的 UTF-16）能通过重复只读检查，不需要删除或改写。固定 SDK、选择器、插件白名单和硬件/TX 授权门禁保持不变。
+- 仍拒绝同名目录、链接/重解析点、二进制控制字节、超大文件、其他路径和未核验插件。完整安装包和绿色包不打入此运行数据。
+- 原生 Windows 实际包回归覆盖已有状态文件与重启后字节保持；真实 200U 连接、CAN0/CAN1 只听收帧、断开重连及重启后的实物行为，仍需授权隔离台架验收。[ZLG 接入](docs/ZLG_200U_INTEGRATION.md) · [测试](TESTING.md) · [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases)。
+
 # RadarDesk 0.10.9-preview — 终端选行、窗口吸附、200U 连接与更新提示
 
 - 串口等终端精确选中点击的显示行；同一批原始数据拆成多行时不再跳到最后一行。取消干扰选中的普通悬停底色，保留规则高亮和 Ctrl / Shift 多选。书签仍定位原始事件及来源窗口，不伪造原始行标识。

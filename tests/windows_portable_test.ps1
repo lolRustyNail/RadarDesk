@@ -62,7 +62,7 @@ function New-PortableProbe([string]$Arguments, [string]$Profile) {
         $info.EnvironmentVariables.ContainsKey('QT_QPA_PLATFORM_PLUGIN_PATH')) { throw 'Inherited Qt plugin paths were not cleared.' }
     return $info
 }
-function Invoke-PortableProbe([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout) {
+function Invoke-PortableProbe([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout, [int]$ExpectedExit = 0) {
     $process = [Diagnostics.Process]::Start($Info)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -70,7 +70,7 @@ function Invoke-PortableProbe([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout
         if (!$process.WaitForExit($Timeout)) { throw "Direct portable process timed out: $($Info.Arguments)" }
         $out = $stdout.GetAwaiter().GetResult().Trim()
         $err = $stderr.GetAwaiter().GetResult().Trim()
-        if ($process.ExitCode -ne 0) { throw "Portable process exited $($process.ExitCode): $out `n$err" }
+        if ($process.ExitCode -ne $ExpectedExit) { throw "Portable process exited $($process.ExitCode) (expected $ExpectedExit): $out `n$err" }
         return @{ Out=$out; Err=$err }
     } finally {
         if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
@@ -88,6 +88,82 @@ Write-Host "PASS: direct portable version via native qwindows: $($versionResult.
 $zlg = Invoke-PortableProbe (New-PortableProbe '--zlg-package-check' (Join-Path $Scratch 'zlg-profile')) 30000
 if (($zlg.Out + ' ' + $zlg.Err) -notmatch 'RADARDESK ZLG PACKAGE PASS') { throw 'App-local 200U probe failed.' }
 Write-Host ('PASS: exact 200U files from the extracted portable package, no hardware; ' + $zlg.Err)
+# Regression through the actual extracted, native executable. Every invocation
+# is a separate process from an unrelated cwd. Only the disposable extraction
+# is changed; no vendor library or physical device is opened.
+$runtimeIni = Join-Path $extracted 'kerneldlls/devices_property/candtu.ini'
+if (Test-Path -LiteralPath $runtimeIni) { throw 'Runtime state must not ship in the portable artifact.' }
+$iniBytes = [Text.Encoding]::ASCII.GetBytes("[CAN0]`r`nFltCNT=0`r`n[CAN1]`r`nFltCNT=0`r`n")
+function Test-PortableZlgRuntime([string]$Label, [string]$ExpectedError = '') {
+    $expected = if ($ExpectedError) { 1 } else { 0 }
+    $result = Invoke-PortableProbe (New-PortableProbe '--zlg-package-check' (Join-Path $Scratch ($Label + '-profile'))) 30000 $expected
+    $combined = $result.Out + "`n" + $result.Err
+    if ($ExpectedError) {
+        if ($combined -notmatch 'RADARDESK ZLG PACKAGE FAIL' -or !$combined.Contains($ExpectedError)) {
+            throw "Expected runtime rejection at $Label ($ExpectedError): $combined"
+        }
+    } elseif ($combined -notmatch 'RADARDESK ZLG PACKAGE PASS') {
+        throw "Expected runtime preflight success at $Label : $combined"
+    }
+    Write-Host "PASS: actual portable file-only runtime fixture $Label (exit $expected)"
+}
+[IO.File]::WriteAllBytes($runtimeIni,[byte[]]@())
+Test-PortableZlgRuntime 'candtu-empty'
+[IO.File]::WriteAllBytes($runtimeIni,$iniBytes)
+$iniHash = Get-PortableHash $runtimeIni
+Test-PortableZlgRuntime 'candtu-existing'
+Test-PortableZlgRuntime 'candtu-existing-relaunch'
+if ((Get-PortableHash $runtimeIni) -cne $iniHash) { throw 'Repeated portable probes changed the existing runtime INI.' }
+$utf16 = [byte[]]([Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes("[CAN0]`r`nFltCNT=0`r`n"))
+[IO.File]::WriteAllBytes($runtimeIni,$utf16)
+$unicodeHash = Get-PortableHash $runtimeIni
+Test-PortableZlgRuntime 'candtu-utf16'
+if ((Get-PortableHash $runtimeIni) -cne $unicodeHash) { throw 'UTF-16 runtime state modified during inspection.' }
+[IO.File]::WriteAllBytes($runtimeIni,[byte[]]@(1,2,127))
+Test-PortableZlgRuntime 'candtu-control-bytes' 'Invalid 200U runtime file: kerneldlls/devices_property/candtu.ini'
+[IO.File]::WriteAllBytes($runtimeIni,[byte[]]@(77,90,65,66))
+Test-PortableZlgRuntime 'candtu-mz' 'Invalid 200U runtime file: kerneldlls/devices_property/candtu.ini'
+[IO.File]::WriteAllBytes($runtimeIni,[byte[]]::new(65537))
+Test-PortableZlgRuntime 'candtu-oversize' 'Invalid 200U runtime file: kerneldlls/devices_property/candtu.ini'
+[IO.File]::Delete($runtimeIni)
+$null = New-Item -Path $runtimeIni -ItemType Directory
+try {
+    Test-PortableZlgRuntime 'candtu-directory' 'Invalid 200U runtime file: kerneldlls/devices_property/candtu.ini'
+} finally { [IO.Directory]::Delete($runtimeIni,$false) }
+
+# Exercise actual Windows file reparse-point rejection with a valid target.
+$externalIni = Join-Path $Scratch 'outside-valid-candtu.ini'
+[IO.File]::WriteAllBytes($externalIni,$iniBytes)
+$externalHash = Get-PortableHash $externalIni
+$null = New-Item -Path $runtimeIni -ItemType SymbolicLink -Target $externalIni
+try {
+    if (!((Get-Item -LiteralPath $runtimeIni -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Expected a real runtime-file reparse point, not an ordinary file.'
+    }
+    Test-PortableZlgRuntime 'candtu-reparse' 'Invalid 200U runtime file: kerneldlls/devices_property/candtu.ini'
+    if ((Get-PortableHash $externalIni) -cne $externalHash) { throw 'Inspection modified the external link target.' }
+} finally { [IO.File]::Delete($runtimeIni) }
+
+[IO.File]::WriteAllBytes($runtimeIni,$iniBytes)
+foreach ($relative in @('kerneldlls/candtu.ini','kerneldlls/devices_property/default/candtu.ini',
+                         'kerneldlls/devices_property/candtu.ini.dll','kerneldlls/unreviewed.dll')) {
+    $wrong = Join-Path $extracted $relative
+    if (Test-Path -LiteralPath $wrong) { throw "Unexpected existing fixture $relative" }
+    [IO.File]::WriteAllBytes($wrong,$iniBytes)
+    try {
+        Test-PortableZlgRuntime ('reject-' + $relative.Replace('/','-')) ("Unexpected file or directory in 200U deployment: " + $relative)
+    } finally { [IO.File]::Delete($wrong) }
+}
+$selector = Join-Path $extracted 'kerneldlls/dll_cfg.ini'
+$originalSelector = [IO.File]::ReadAllBytes($selector)
+try {
+    [IO.File]::WriteAllBytes($selector,$iniBytes)
+    Test-PortableZlgRuntime 'reject-mutated-selector' 'SDK fingerprint mismatch: dll_cfg.ini'
+} finally { [IO.File]::WriteAllBytes($selector,$originalSelector) }
+Test-PortableZlgRuntime 'candtu-restored'
+if ((Get-PortableHash $runtimeIni) -cne $iniHash) { throw 'Runtime INI changed during rejected attempts.' }
+Write-Host 'PASS: actual Windows runtime state survives repeated process starts; unknown files, reparse points, binary/oversize and pinned selector mutation remain blocked.'
+
 $tlsInfo = New-PortableProbe '--update-tls-check' (Join-Path $Scratch 'tls-profile')
 $tlsInfo.EnvironmentVariables['QT_DEBUG_PLUGINS'] = '1'
 $tls = Invoke-PortableProbe $tlsInfo 30000
@@ -153,5 +229,8 @@ if ($smokeText -notmatch 'DEVICE WORKSPACE checks 63 ALL PASS' -or
     $smokeText -notmatch 'clean normal workspace, zero configured devices and widgets') {
     throw 'Missing complete native offline workbench/SerialPort result.'
 }
+if ((Get-PortableHash $runtimeIni) -cne $iniHash) { throw 'Actual GUI startup or software smoke altered the existing runtime INI.' }
+[IO.File]::Delete($runtimeIni) # remove only our disposable synthetic file
+Assert-PortableContents $extracted
 Assert-PortableContents $Package
-Write-Host 'PASS: portable native qwindows offline workspace 63 checks, original distribution unchanged.'
+Write-Host 'PASS: portable native qwindows offline workspace 63 checks, existing runtime state preserved, original distribution unchanged.'

@@ -1,3 +1,9 @@
+# RadarDesk 0.10.10-preview · Preserve the ZLG 200U local runtime INI
+
+- The exact optional local `kerneldlls/devices_property/candtu.ini` may exist after a vendor session. A bounded ordinary-text or BOM UTF-16 file is admitted during repeated file-only checks without rewriting it. Fixed SDK hashes, selector, plugin allowlist, explicit connection consent and device/TX boundaries remain unchanged.
+- Directory/reparse points, binary control data, oversized state, other paths and unreviewed plugins remain rejected. The runtime file is not a distribution asset.
+- Native Windows package tests exercise the existing file across separate launches and verify preservation; physical 200U connection and listen-only CAN0/CAN1 receive, disconnect/reconnect and restart still require isolated bench acceptance. [ZLG guide](docs/ZLG_200U_INTEGRATION.md) · [Testing](TESTING.md) · [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases).
+
 # RadarDesk 0.10.9-preview · Precise terminal selection, window snapping and connection recovery
 
 - Terminal clicks retain the exact displayed line, including separate lines from the same UART read; ordinary hover no longer resembles a second selection. Real rule highlighting and Ctrl/Shift multi-selection remain. Bookmarks still identify exact raw events and the originating window, not synthetic line IDs.

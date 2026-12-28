@@ -229,7 +229,7 @@ function Run-App([string]$Arguments,[string]$Label,[int]$Timeout) {
 }
 
 function Test-InstalledZlgRuntime([string]$Label) {
-    # This is specifically a packaged DLL-load check, never device enumeration,
+    # This is a file-only preflight, never DLL load, device enumeration,
     # opening, starting or sending. Only run for an approved bundled runtime.
     if (@(Get-ChildItem -LiteralPath $Package -Filter 'zlgcan.dll' -File -Recurse).Count) {
         $result = Run-App '--zlg-package-check' $Label 30000
@@ -297,6 +297,20 @@ foreach ($name in $owned) {
 $versionResult = Run-App '--version' 'installed-version' 30000
 if ($versionResult.Out -cne "RadarDesk $version") { throw "Installed version mismatch: $($versionResult.Out)" }
 Test-InstalledZlgRuntime 'default-zlg-runtime'
+# Real version-isolated install, not the packaged staging tree. Preserve the
+# optional vendor runtime file across separate process starts and uninstall.
+$installedState = Join-Path $installed 'kerneldlls/devices_property/candtu.ini'
+$installedStateHash = ''
+if (Test-Path -LiteralPath (Join-Path $Package 'zlgcan.dll') -PathType Leaf) {
+    if (Test-Path -LiteralPath $installedState) { throw 'Installer unexpectedly contains local candtu.ini state.' }
+    $bytes = [Text.Encoding]::ASCII.GetBytes("[CAN0]`r`nFltCNT=0`r`n[CAN1]`r`nFltCNT=0`r`n")
+    [IO.File]::WriteAllBytes($installedState,$bytes)
+    $installedStateHash = Get-PortableHash $installedState
+    Test-InstalledZlgRuntime 'default-zlg-existing-state'
+    Test-InstalledZlgRuntime 'default-zlg-state-relaunch'
+    if ((Get-PortableHash $installedState) -cne $installedStateHash) { throw 'Installed probes changed candtu.ini.' }
+    Write-Host 'PASS: installed executable accepts the existing runtime INI across separate launches, byte-for-byte unchanged.'
+}
 $tls = Run-App '--update-tls-check' 'installed-tls' 30000
 Assert-PortableTlsEvidence ($tls.Out + "`n" + $tls.Err) $installed
 $smoke = Run-App '--workspace-smoke --window-size 1366x768 --theme light' 'installed-smoke' 120000
@@ -304,6 +318,9 @@ $smokeText = $smoke.Out + "`n" + $smoke.Err
 Write-Host $smokeText
 if ($smokeText -notmatch 'DEVICE WORKSPACE checks 63 ALL PASS' -or $smokeText -notmatch 'apply safe UART draft offline') {
     throw 'Installed native offline workspace failed.'
+}
+if ($installedStateHash -and (Get-PortableHash $installedState) -cne $installedStateHash) {
+    throw 'Installed software smoke modified the existing runtime INI.'
 }
 Write-Host 'PASS: direct installed qwindows version and native offline workspace, no development kit.'
 
@@ -405,6 +422,7 @@ try {
         StartShortcutAbsent = !(Test-Path -LiteralPath $shortcut)
         DesktopShortcutAbsent = !(Test-Path -LiteralPath $desktop)
         UnknownPreserved = (Test-Path -LiteralPath $unknownFile -PathType Leaf) -and [IO.File]::ReadAllText($unknownFile) -ceq 'synthetic user project'
+        RuntimeStatePreserved = (!$installedStateHash) -or ((Test-Path -LiteralPath $installedState -PathType Leaf) -and (Get-PortableHash $installedState) -ceq $installedStateHash)
         PreviousPreserved = (Test-Path -LiteralPath $previousFile -PathType Leaf) -and [IO.File]::ReadAllText($previousFile) -ceq 'synthetic old version'
         SettingsPreserved = (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName -ErrorAction SilentlyContinue) -ceq 'must remain'
     }
@@ -421,6 +439,17 @@ try {
     # Remove only synthetic fixture data created by this test.
     Remove-ItemProperty -LiteralPath $settings -Name $settingName -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $unknownFile,$previousFile -ErrorAction SilentlyContinue
+    if ($installedStateHash) {
+        # Runtime data is not an installer-owned file. Remove our synthetic
+        # fixture only now, after proving the real uninstaller preserved it.
+        if (Test-Path -LiteralPath $installedState -PathType Leaf) { [IO.File]::Delete($installedState) }
+        foreach ($part in @('kerneldlls/devices_property','kerneldlls')) {
+            $folder = Join-Path $installed $part
+            if ((Test-Path -LiteralPath $folder -PathType Container) -and !(Get-ChildItem -LiteralPath $folder -Force)) {
+                [IO.Directory]::Delete($folder,$false)
+            }
+        }
+    }
     if ((Test-Path -LiteralPath $previous) -and !(Get-ChildItem -LiteralPath $previous -Force)) { Remove-Item -LiteralPath $previous }
     if ((Test-Path -LiteralPath $installed) -and !(Get-ChildItem -LiteralPath $installed -Force)) { Remove-Item -LiteralPath $installed }
 }
