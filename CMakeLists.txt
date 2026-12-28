@@ -155,6 +155,16 @@ if(BUILD_TESTING)
         endif()
     endif()
 
+    # Probe glyphs actually shaped by Qt (family names alone do not establish coverage).
+    add_executable(font_coverage_tests tests/font_coverage_test.cpp)
+    target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
+    add_test(NAME font_coverage_offscreen COMMAND font_coverage_tests)
+    set_tests_properties(font_coverage_offscreen PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 30)
+    if(WIN32)
+        add_test(NAME font_coverage_native_windows COMMAND font_coverage_tests)
+        set_tests_properties(font_coverage_native_windows PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 30)
+    endif()
+
     # The public-release parser is network-free and runs on all platforms.
     add_executable(update_release_tests tests/update_release_test.cpp)
     target_include_directories(update_release_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
