@@ -36,8 +36,10 @@
 
 - 安装 [ZLG 官方硬件驱动](https://www.zlg.cn/can/down/down/id/223.html)；在 Windows 设备管理器确认设备能被系统识别。安装过其他工具并不能代替检查。
 - ZLG 两个 DLL 导入 `MSVCR120.dll`/`MSVCP120.dll`，需要 [微软 VC++ 2013 x64 运行库](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)。它与 RadarDesk/Qt 自身使用的 VC143 不同。程序只读检查系统目录中的 x64 文件；不会下载或安装驱动/VC120，不要从第三方 DLL 站点取得单文件。
-- 若报告设备组件不完整，请重新安装或完整解压同一版本，避免混入旧文件或其他模块。可在 Windows 运行 `RadarDesk.exe --zlg-package-check` 查看只读检查结果，包括 VC120 文件状态。该命令不打开设备。若无法打开设备，请核对 USB 连接、设备索引、官方驱动以及是否被其他程序占用。
-- 可在安装目录执行 `RadarDesk.exe --zlg-package-check` 做文件与界面离线检查（不会加载厂商 DLL）。现场仍需要独立验证驱动、固件、连接及收帧。
+- 在 Windows 安装目录运行 `RadarDesk.exe --zlg-package-check` 可离线检查程序文件和 VC120 依赖，不加载厂商 DLL、不打开设备。`RX only` 表示只接收模式。只有进入“只读接收中”才表示此会话已成功开始监听，实际收帧仍需独立验证。
+- 如果旧版本报 `Unexpected file or directory in 200U deployment: kerneldlls/devices_property/candtu.ini`，请退出 RadarDesk，将该文件单独移到安装目录外备份，再做离线检查。不要改动 `dll_cfg.ini`、DLL 或 XML。旧版再次遇到此文件时仍可能报错。
+- 本分支允许 `kerneldlls/devices_property/candtu.ini` 作为本地可选运行数据。它可以不存在，也可以是空文件或不超过 64 KiB 的普通文本文件（支持带 BOM 的 UTF-16）。检查过程不修改该文件。相同名称的目录、链接、其他位置的同名文件及未知插件仍会被拒绝。安装包和绿色 ZIP 的固定文件清单不变，不包含这份本地数据。
+- 若报告固定文件缺失或指纹不匹配，请使用完整安装包修复，或将同版本便携包解压到新目录。若校验通过后仍无法打开设备，请核对 USB 连接、设备索引、官方驱动以及是否被其他程序占用。
 
 开发者：Windows x64 使用 VS 2022 MSVC、CMake 3.21+ 及匹配的 Qt。仓库自带审核过的头文件及运行所需文件，无须手动拷贝厂商目录；Linux 继续为无真实硬件的构建。构建示例：
 

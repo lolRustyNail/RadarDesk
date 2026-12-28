@@ -359,7 +359,7 @@ void CanDevicePanel::startReceive(){
     if(!inspectZlgWorkingDirectory(&reason)){
         localError_=QStringLiteral("设备工作目录不符合要求，请重新启动完整 RadarDesk。");
     }else if(!inspectZlgDeployment(config.sdkLibraryPath,&detail,&reason)){
-        localError_=QStringLiteral("设备组件不完整，请修复 RadarDesk 安装后重试。");
+        localError_=QStringLiteral("设备文件校验未通过，请查看采集状态中的具体原因。");
     }else if(!inspectZlgSystemRuntime(&reason)){
         localError_=QStringLiteral("缺少系统运行库，请按连接帮助安装 Microsoft VC++ 2013 x64 后重试。");
     }
@@ -415,7 +415,8 @@ void CanDevicePanel::refresh(){
     const QString rawIssue=localError_.isEmpty()?controller_->error():localDiagnostic_;
     state_->setToolTip(rawIssue.isEmpty()?QString():QStringLiteral("<qt>%1</qt>").arg(rawIssue.toHtmlEscaped().replace('\n',QStringLiteral("<br/>"))));
     theme::setState(state_,!issue.isEmpty()||s==CanRxState::Fault?"danger":s==CanRxState::Receiving?(liveActive?"warning":"success"):(s==CanRxState::Opening||s==CanRxState::Stopping)?"info":"muted");
-    QString detail=controller_->detail();
+    // A failed preflight belongs to this attempt, not the previous RX session.
+    QString detail=localDiagnostic_.isEmpty()?controller_->detail():QString();
     if(!rawIssue.isEmpty())detail+=(detail.isEmpty()?QString():QStringLiteral("\n"))+rawIssue;
     detail_->setText(detail);
     theme::setState(detail_,!rawIssue.isEmpty()?"danger":"neutral");
