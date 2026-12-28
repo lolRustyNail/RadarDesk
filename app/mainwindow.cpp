@@ -3329,8 +3329,12 @@ void MainWindow::chooseRecoverTrace() {
         return owner && !guard.invalid.load() && owner->sceneGeneration_ == scene && !owner->hub_->recording();
     };
     const auto choose = [&](bool saving, const QString &initial = QString()) {
+        // Set the initial directory when constructing the dialog, rather than
+        // selecting an absolute default after its directory model has started.
+        const QFileInfo suggestion(initial);
         QFileDialog picker(nullptr, saving ? QStringLiteral("另建恢复前缀文件（禁止覆盖）")
-                                           : QStringLiteral("选择中断或损坏的原始会话"));
+                                           : QStringLiteral("选择中断或损坏的原始会话"),
+                           saving ? suggestion.absolutePath() : QString());
         if (qApp->property("radarTestMode").toBool())
             picker.setOption(QFileDialog::DontUseNativeDialog);
         picker.setNameFilter(QStringLiteral("RadarDesk trace (*.jsonl)"));
@@ -3338,7 +3342,7 @@ void MainWindow::chooseRecoverTrace() {
         picker.setAcceptMode(saving ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
         if (saving) {
             picker.setOption(QFileDialog::DontConfirmOverwrite);
-            picker.selectFile(initial);
+            picker.selectFile(suggestion.fileName());
         }
         makeTransient(picker, owner);
         guard.picker = &picker;
@@ -3389,10 +3393,16 @@ void MainWindow::chooseRecoverTrace() {
         return;
     }
     owner->sessions_->addSessionPath(normalized);
-    const auto answer = QMessageBox::question(
-        owner, QStringLiteral("恢复前缀已写入独立文件"),
-        QStringLiteral("有效连续前缀：%1 个事件。\n%2\n原文件未修改。原始完整性和遗失数据未知，新文件校验仅覆盖恢复前缀。\n现在打开只读回放？")
-            .arg(result.eventCount).arg(result.reason));
+    QMessageBox question(QMessageBox::Question, QStringLiteral("恢复前缀已写入独立文件"),
+        QStringLiteral("恢复文件：%1\n有效连续前缀：%2 个事件。\n%3\n原文件未修改。原始完整性和遗失数据未知，新文件校验仅覆盖恢复前缀。\n现在打开只读回放？")
+            .arg(QDir::toNativeSeparators(normalized)).arg(result.eventCount).arg(result.reason),
+        QMessageBox::Yes | QMessageBox::No);
+    question.setTextFormat(Qt::PlainText); // show the actual path literally, even when it contains markup
+    question.setDefaultButton(QMessageBox::No);
+    makeTransient(question, owner);
+    connect(owner, &QObject::destroyed, &question, &QDialog::reject);
+    connect(qApp, &QCoreApplication::aboutToQuit, &question, &QDialog::reject);
+    const auto answer = question.exec();
     if (answer == QMessageBox::Yes && current() && !owner->openReplayAt(normalized, &error) && owner)
         QMessageBox::warning(owner, QStringLiteral("无法回放"), error);
 }
