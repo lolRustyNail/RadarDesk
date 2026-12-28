@@ -331,6 +331,33 @@ if(BUILD_TESTING)
     set_tests_properties(ui_audit_minimum_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_minimum_hidpi.log;QT_SCALE_FACTOR=1.25" TIMEOUT 180)
     add_test(NAME ui_audit_small_hidpi COMMAND RadarDesk --ui-audit --window-size 1090x610 --theme dark --font-size 11)
     set_tests_properties(ui_audit_small_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/ui-audit-ui_audit_small_hidpi.log;QT_SCALE_FACTOR=1.25" TIMEOUT 180)
+    # Exercise real widget geometry and Explorer focus/selection pixels at 200%
+    # in both toolbar presentations. Match the simulated screen to the requested
+    # logical viewport on Qt versions that support offscreen screen descriptions.
+    foreach(rd_edge_case IN ITEMS "minimum,900,520,dark" "expanded,1920,1080,light")
+        string(REPLACE "," ";" rd_edge_parts "${rd_edge_case}")
+        list(GET rd_edge_parts 0 rd_edge_name)
+        list(GET rd_edge_parts 1 rd_edge_width)
+        list(GET rd_edge_parts 2 rd_edge_height)
+        list(GET rd_edge_parts 3 rd_edge_theme)
+        set(rd_edge_test "ui_audit_${rd_edge_name}_200")
+        set(rd_edge_platform_args)
+        if(Qt6_VERSION VERSION_GREATER_EQUAL "6.8")
+            math(EXPR rd_edge_px_width "${rd_edge_width} * 2")
+            math(EXPR rd_edge_px_height "${rd_edge_height} * 2")
+            set(rd_edge_screen "${rd_edge_test}-screen.json")
+            file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${rd_edge_screen}"
+                "{\"screens\":[{\"name\":\"Synthetic 200 percent\",\"x\":0,\"y\":0,\"width\":${rd_edge_px_width},\"height\":${rd_edge_px_height},\"logicalDpi\":96,\"logicalBaseDpi\":96}],\"windowFrameMargins\":true}")
+            set(rd_edge_platform_args -platform "offscreen:configfile=${rd_edge_screen}")
+        endif()
+        add_test(NAME "${rd_edge_test}" COMMAND RadarDesk ${rd_edge_platform_args}
+                 --ui-audit --window-size "${rd_edge_width}x${rd_edge_height}" --theme "${rd_edge_theme}" --font-size 11
+                 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/${rd_edge_test}")
+        set_tests_properties("${rd_edge_test}" PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+            ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=2;RADARDESK_UI_AUDIT_LOG=${CMAKE_CURRENT_BINARY_DIR}/${rd_edge_test}.log"
+            TIMEOUT 180)
+    endforeach()
     add_test(NAME terminal_highlight_delegate_hidpi COMMAND terminal_highlight_delegate_tests)
     set_tests_properties(terminal_highlight_delegate_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 60)
     add_test(NAME terminal_highlight_dialog_hidpi COMMAND terminal_highlight_dialog_tests)
