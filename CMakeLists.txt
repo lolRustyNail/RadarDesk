@@ -162,6 +162,7 @@ if(BUILD_TESTING)
     # Probe glyphs actually shaped by Qt (family names alone do not establish coverage).
     add_executable(font_coverage_tests tests/font_coverage_test.cpp)
     target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
+    target_compile_definitions(font_coverage_tests PRIVATE RD_FONT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME font_coverage_offscreen COMMAND font_coverage_tests)
     set_tests_properties(font_coverage_offscreen PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 30)
     if(WIN32)
