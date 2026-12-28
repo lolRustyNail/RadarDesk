@@ -274,10 +274,13 @@ int main(int argc, char **argv) {
     check(prepared.id == 0x321 && prepared.fd && prepared.brs && !prepared.extended &&
               prepared.data == expected && prepared.data.size() == 12 && dlcForLen(prepared.data.size()) == 9,
           "prepared packet flags, exact payload, actual 12B and DLC9");
+    auto *liveSignals=panel.findChild<QTableWidget *>("txSignals");
+    const auto *liveLevel=qobject_cast<QLineEdit *>(liveSignals->cellWidget(0,1));
+    const auto *liveMode=qobject_cast<QComboBox *>(liveSignals->cellWidget(1,1));
+    const auto *liveValue=qobject_cast<QLineEdit *>(liveSignals->cellWidget(2,1));
     check(channel->currentText() == "CAN1" && mode->currentIndex() == 0 &&
-              panel.findChild<QLineEdit *>("signal_DemoLevel")->text() == "25" &&
-              panel.findChild<QComboBox *>("signal_Mode")->currentText() == "ACTIVE" &&
-              panel.findChild<QLineEdit *>("signal_DemoValue")->text() == "1000" &&
+              liveLevel && liveLevel->text() == "25" && liveMode && liveMode->currentText() == "ACTIVE" &&
+              liveValue && liveValue->text() == "1000" &&
               preview->text() == "32 01 03 E8 00 00 00 00 00 00 00 00" &&
               panel.findChild<QLabel *>("txValidation")->text().contains("DLC 9"),
           "real editor controls and pinned validation/preview reflect CAN1 DBC");
