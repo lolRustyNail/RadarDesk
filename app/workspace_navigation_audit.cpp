@@ -2,6 +2,7 @@
 #include "app/workspace_navigation_audit.h"
 #include "app/mainwindow.h"
 #include "ui/theme.h"
+#include "ui/free_workspace_canvas.h"
 #include "ui/workspace_chrome.h"
 #include <QAction>
 #include <QApplication>
@@ -225,8 +226,44 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
         if(fields.size()==2)check(w.size()==QSize(fields[0].toInt(),fields[1].toInt()),"actual requested logical size retained");
     }
     qInfo()<<"NAVIGATION viewport"<<w.size()<<"DPR"<<w.devicePixelRatioF()<<"font"<<qApp->font().pointSizeF();
+    QAction *appearanceAction=nullptr;
+    for(auto *top:menu->actions()) {
+        if(auto *sub=top->menu()) for(auto *action:sub->actions())
+            if(action->text()==QStringLiteral("切换浅色 / 深色")) appearanceAction=action;
+    }
+    auto *canvas=w.workspaceFreeCanvas();
+    const auto canvasMatches=[&]{
+        return canvas&&canvas->background().style()==Qt::SolidPattern&&
+               canvas->background().color()==theme::tokens().canvas;
+    };
+    if(!check(appearanceAction&&canvasMatches(),"actual View appearance command exists and startup canvas brush matches theme"))return 1;
+    const auto useAppearance=[&](theme::Appearance appearance){
+        if(theme::currentAppearance()!=appearance)appearanceAction->trigger();
+        settle(50);
+        return theme::currentAppearance()==appearance&&canvasMatches()&&idle(w);
+    };
+    // A distinct dark-start case opens read-only replay before any appearance
+    // transition; the normal matrix below uses the actual menu action.
+    if(qEnvironmentVariableIsSet("RD_NAVIGATION_FRESH_DARK")){
+        if(!check(theme::currentAppearance()==theme::Appearance::Dark,"fresh dark process before theme changes"))return 1;
+        QTemporaryDir dir;QString error,device;
+        EventHub fixture;const auto archive=dir.filePath("dark-replay.jsonl");
+        if(!check(dir.isValid()&&fixture.startRecording(archive,&error),"isolated offline archive fixture"))return 1;
+        RawEvent e;e.channel="CAN0";e.can.id=0x501;e.can.data=QByteArray(1,char(0));
+        fixture.injectMock(e);settle(60);fixture.stopRecording();
+        if(!check(w.addWorkspaceDevice(DeviceKind::Zlg200U,"Synthetic offline CAN",{},0,&device,&error),
+                  "offline profile without device connection"))return 1;
+        auto *trace=button(w,"workspaceViewAction_trace");
+        if(!check(trace&&click(trace,trace->rect().center())&&w.workspaceViewVisible("trace")&&
+                  w.openReplayAt(archive,&error)&&w.bindWorkspaceView("trace","replay:CAN0",&error),
+                  "open synthetic read-only replay without changing theme"))return 1;
+        w.showWorkspaceView("trace");settle(80);
+        check(w.hub()->replayMode()&&idle(w)&&canvasMatches()&&capture(w,screens,"fresh-dark-replay"),
+              "fresh dark replay canvas background matches theme and remains TX locked");
+        return check.good?0:1;
+    }
     for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
-        theme::setAppearance(*qApp,appearance);settle(50);
+        check(useAppearance(appearance),"actual user appearance command refreshes workspace canvas");
         const QString label=appearance==theme::Appearance::Light?"light":"dark";
         toolbarAudit(w,check,label);
         const auto caption=blankCaption(menu);
@@ -262,7 +299,7 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     if(!check(measure&&click(measure,measure->rect().center())&&dock&&dock->isVisible()&&idle(w),
                "actual measurement toolbar opens offline CAN settings without connecting"))return 1;
     for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
-        theme::setAppearance(*qApp,appearance);settle();
+        check(useAppearance(appearance),"actual user appearance command refreshes workspace canvas");
         check(dock->isVisible()&&idle(w)&&capture(w,screens,appearance==theme::Appearance::Light?"light-device":"dark-device"),
               "actual device settings in both themes remain offline");
     }
@@ -270,7 +307,7 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     if(!check(dbc&&click(dbc,dbc->rect().center())&&w.workspaceViewVisible("dbc")&&idle(w),
                "actual DBC shortcut opens existing channel dictionary"))return 1;
     for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
-        theme::setAppearance(*qApp,appearance);settle();
+        check(useAppearance(appearance),"actual user appearance command refreshes workspace canvas");
         check(w.workspaceViewVisible("dbc")&&idle(w)&&capture(w,screens,appearance==theme::Appearance::Light?"light-dbc":"dark-dbc"),
               "actual DBC dictionary in both themes");
     }
@@ -309,7 +346,7 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     if(!check(mark&&mark->menu()&&createMark(seq1)&&createMark(seq2),
               "actual bookmark split button main region adds first session raw marks"))return 1;
     for(auto appearance:{theme::Appearance::Light,theme::Appearance::Dark}){
-        theme::setAppearance(*qApp,appearance);settle();
+        check(useAppearance(appearance),"actual user appearance command refreshes workspace canvas");
         check(w.hub()->replayMode()&&idle(w)&&capture(w,screens,appearance==theme::Appearance::Light?"light-replay":"dark-replay"),
               "native replay controls and bookmark tree in both themes remain TX locked");
     }
