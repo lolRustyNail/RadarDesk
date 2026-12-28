@@ -2573,7 +2573,8 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     lines_ = new QListWidget(this);
     lines_->setObjectName("terminalLines");
     lines_->setUniformItemSizes(false);
-    lines_->setAlternatingRowColors(true);
+    // Only selected rows and explicit highlight rules should have a fill.
+    lines_->setAlternatingRowColors(false);
     highlightDelegate_ = new TerminalHighlightDelegate(lines_);
     lines_->setItemDelegate(highlightDelegate_);
     highlightDelegate_->setRules(TerminalHighlightEngine::defaults());
@@ -2684,10 +2685,16 @@ TerminalPanel::TerminalPanel(EventHub *hub, Kind kind, QWidget *parent)
     connect(framing_, &QComboBox::currentTextChanged, this, cfg);
     connect(hex_, &QCheckBox::toggled, this, cfg);
     connect(filter_, &QLineEdit::textChanged, this, [this] { filterTimer_->start(); });
-    if (rx_)
-        connect(rx_, &QLineEdit::editingFinished, this, cfg);
-    if (tx_)
-        connect(tx_, &QLineEdit::editingFinished, this, cfg);
+    // A native popup can retain focus until its editors are reparented on
+    // resize. Commit an ID edit when closing it, then ignore delayed focus
+    // notifications so they cannot rebuild the list and clear a later pick.
+    const auto applyEditedIds = [this, cfg] {
+        if ((rx_ && rx_->isModified()) || (tx_ && tx_->isModified()))
+            cfg();
+    };
+    for (auto *editor : {rx_, tx_})
+        if (editor) connect(editor, &QLineEdit::editingFinished, this, applyEditedIds);
+    connect(settingsMenu_, &QMenu::aboutToHide, this, applyEditedIds);
     connect(clear, &QPushButton::clicked, this, [this] {
         QSignalBlocker blocked(lines_);
         focusedFragmentSeq_ = 0;
@@ -3118,6 +3125,8 @@ void TerminalPanel::rebuild() {
     sourceProgress_.clear();
     highestSeenSeq_ = 0;
     appliedRx_ = currentRxFilter();
+    if (rx_) rx_->setModified(false);
+    if (tx_) tx_->setModified(false);
     refreshConfig();
     ingest(hub_->snapshot());
     rebuilding_ = false;

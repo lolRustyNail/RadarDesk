@@ -38,7 +38,7 @@ QListWidgetItem *makeRow(QListWidget &view, QString payload, QString prefix = "0
     return item;
 }
 QImage draw(QListWidget &view, rd::TerminalHighlightDelegate &delegate, int row, bool selected,
-            int width = 250, int height = 100) {
+            int width = 250, int height = 100, bool hovered = false) {
     QStyleOptionViewItem opt;
     opt.initFrom(&view);
     opt.widget = &view;
@@ -46,6 +46,7 @@ QImage draw(QListWidget &view, rd::TerminalHighlightDelegate &delegate, int row,
     opt.features = QStyleOptionViewItem::WrapText;
     opt.displayAlignment = Qt::AlignLeft | Qt::AlignTop;
     opt.state |= QStyle::State_Active | QStyle::State_Enabled;
+    opt.state.setFlag(QStyle::State_MouseOver, hovered);
     if (selected)
         opt.state |= QStyle::State_Selected;
     QImage image(width, height, QImage::Format_RGB32);
@@ -101,6 +102,10 @@ int main(int argc, char **argv) {
           "partial token background is visibly local");
     check(pixels(light, token.foregroundLight) > 0, "actual token ink uses configured color");
     const auto meta = draw(list, delegate, 1, false);
+    check(meta == draw(list, delegate, 1, false, 250, 100, true) &&
+          light == draw(list, delegate, 0, false, 250, 100, true) &&
+          meta != draw(list, delegate, 1, true),
+          "hover leaves ordinary and rule-highlighted rows unchanged, selection remains distinct");
     check(pixels(meta, token.backgroundLight) == 0 && pixels(meta, token.foregroundLight) == 0, "metadata ignored");
     const auto whole = draw(list, delegate, 2, false);
     check(pixels(whole, row.backgroundLight) > whole.width() * whole.height() / 2, "whole line background extends row");

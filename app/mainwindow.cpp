@@ -1001,7 +1001,8 @@ QDockWidget *MainWindow::addTerminal(const QString &kind, const QString &objectN
     dock->setWidget(panel);
     dock->setMinimumHeight(128);
     addDockWidget(Qt::BottomDockWidgetArea, dock);
-    connect(panel, &TerminalPanel::eventSelected, this, &MainWindow::chooseEvent);
+    connect(panel, &TerminalPanel::eventSelected, this,
+            [this, panel](quint64 seq) { syncEventSelection(seq, panel); });
     connect(panel, &TerminalPanel::lineSelected, this, &MainWindow::rememberTerminalLine);
     connect(panel, &TerminalPanel::revealRequested, this, [this](quint64 seq) {
         if (!navigateExactCan(seq, true)) {
@@ -2053,6 +2054,9 @@ void MainWindow::setWorkspace(const QString &name) {
     statusBar()->showMessage(QStringLiteral("已应用工作区模板（显示配置）"), 3000);
 }
 void MainWindow::chooseEvent(quint64 seq) {
+    syncEventSelection(seq, nullptr);
+}
+void MainWindow::syncEventSelection(quint64 seq, TerminalPanel *origin) {
     if (seq == 0 || selectingEvent_)
         return;
     QScopedValueRollback<bool> selectedGuard(selectingEvent_, true);
@@ -2083,8 +2087,10 @@ void MainWindow::chooseEvent(quint64 seq) {
         else
             scope_->syncExternalEvent(0, -1);
     }
+    // One read can contain several lines. Resolving the sequence back into
+    // the originating list selects the last one and disrupts mouse selection.
     for (auto *panel : findChildren<TerminalPanel *>())
-        panel->selectSeq(seq);
+        if (panel != origin) panel->selectSeq(seq);
     updateInspector();
     updateTimeline();
     refreshState();

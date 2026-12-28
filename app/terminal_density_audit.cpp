@@ -109,7 +109,7 @@ int runTerminalDensityAudit(MainWindow &w,const QString &screens){
                 e.note="Synthetic density audit";e.can.id=stream==0?0x580:0x100;
                 const auto text=(i==0?QByteArray("OK "):i==1?QByteArray("WARN "):QByteArray("END "))+
                         (stream==0?"CLI":stream==1?"LOG":"UART")+"\r\n";
-                const auto fragments=e.serial?QVector<QByteArray>{text}:fragmentConsole(text);
+                const auto fragments=e.serial?QVector<QByteArray>{i==0 ? text+"SECOND UART\r\n" : text}:fragmentConsole(text);
                 for(const auto &part:fragments){
                     e.data=part;e.can.data=e.serial?QByteArray():part;e.can.fd=true;fixture.injectMock(e);
                 }
@@ -129,6 +129,31 @@ int runTerminalDensityAudit(MainWindow &w,const QString &screens){
     auto *cli=terminal(w,ids[0]),*log=terminal(w,ids[1]),*serial=terminal(w,ids[2]);
     if(!check(canvas&&cli&&log&&serial,"three real terminal widgets in native free workspace"))return 1;
     for(const auto &id:ids)w.showWorkspaceView(id);
+    auto *rows=serial->findChild<QListWidget*>("terminalLines");
+    if(!check(rows&&rows->count()==4,"one UART read can contain two displayed lines"))return 1;
+    canvas->activateControl(ids[2]);
+    settle(80);
+    auto clickUart=[&](int row){
+        auto *item=rows->item(row);
+        rows->scrollToItem(item);
+        settle(30);
+        const auto point=rows->visualItemRect(item).center();
+        if(!rows->viewport()->rect().contains(point))return false;
+        for(auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+            QMouseEvent e(type,QPointF(point),QPointF(rows->viewport()->mapToGlobal(point)),Qt::LeftButton,
+                          type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(rows->viewport(),&e);
+        }
+        settle(30);
+        TerminalLine current;
+        return rows->currentRow()==row && rows->selectedItems()==QList<QListWidgetItem*>{item} &&
+               serial->currentLine(&current) && w.selectedSeq()==current.lastSeq;
+    };
+    check(!rows->alternatingRowColors()&&clickUart(1)&&clickUart(0)&&clickUart(2),
+          "UART mouse clicks preserve the exact row, including shared sequences, with one selection");
+    shot("uart-selection-warn");
+    check(clickUart(0),"UART selection returns to the first line without retaining the old one");
+    shot("uart-selection");
     auto *a=canvas->window(ids[0]),*b=canvas->window(ids[1]),*c=canvas->window(ids[2]);
     if(!check(a&&b&&c,"native independent panel windows"))return 1;
     a->setGeometry(4,5,277,130);b->setGeometry(288,5,277,130);
@@ -197,6 +222,8 @@ int runTerminalDensityAudit(MainWindow &w,const QString &screens){
     TerminalLine selected;const bool selectedBefore=cli->currentLine(&selected);
     int changes=0;QObject lifetime;
     QObject::connect(cli,&TerminalPanel::configChanged,&lifetime,[&]{++changes;});
+    // Reproduce platforms that defer the editor's focus-out until resize.
+    if(txid)QMetaObject::invokeMethod(txid,"editingFinished",Qt::DirectConnection);
     a->setGeometry(4,5,550,295);settle(100);
     TerminalLine expandedLine;
     const bool expandedHasSelection=cli->currentLine(&expandedLine);
