@@ -45,8 +45,18 @@ jobs:
           if ($info -notmatch '(?m)^Source commit: cd365711c45f3a5f674310eacc7831ea493b1d39\r?$') { throw 'Invalid prior tested source provenance.' }
           $match = [regex]::Match($info,'(?m)^RadarDesk\.exe SHA-256: ([0-9a-fA-F]{64})\r?$')
           if (!$match.Success -or (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $match.Groups[1].Value) { throw 'Prior tested EXE digest mismatch.' }
+          & cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DRADARDESK_ENABLE_ZLG_RX=ON" "-DRADARDESK_ZLG_SDK_ROOT=$((Get-Location).Path)/third_party/zlg/200u-x64"
+          if ($LASTEXITCODE -ne 0) { throw 'Native configuration failed; never fabricate CMakeCache.' }
           $null = New-Item -ItemType Directory -Path 'build-msvc/bin/Release' -Force
           Copy-Item -LiteralPath $exe -Destination 'build-msvc/bin/Release/RadarDesk.exe'
           Copy-Item -LiteralPath '../package-fix/scripts/stage-windows-portable.ps1' -Destination 'scripts/stage-windows-portable.ps1'
           ./scripts/stage-windows-portable.ps1 -Output "$env:RUNNER_TEMP/radardesk-portable" -QtPrefix "$env:QT_ROOT_DIR"
           ./tests/windows_portable_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Scratch "$env:RUNNER_TEMP/radardesk-portable-probe"
+      - name: Retain independently tested diagnostic portable package for explicit hardware evaluation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: RadarDesk-0.10.7-tested-zlg-portable-diagnostic
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+          path: ${{ runner.temp }}/radardesk-portable/
