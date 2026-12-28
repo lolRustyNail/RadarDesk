@@ -409,6 +409,10 @@ class TraceModel : public QAbstractTableModel {
     QVariant headerData(int s, Qt::Orientation o, int role) const override {
         if (o != Qt::Horizontal)
             return {};
+        // The wide payload section is often only partly on screen. Centering the
+        // title would show real bytes under a blank heading in a narrow tile.
+        if (s == 8 && role == Qt::TextAlignmentRole)
+            return int(Qt::AlignLeft | Qt::AlignVCenter);
         if (role == Qt::ToolTipRole && s == 21)
             return QStringLiteral(
                 "当前通道 DBC 映射的报文名称；标准/扩展 ID 独立。仅视图元数据，不改变原始帧。");

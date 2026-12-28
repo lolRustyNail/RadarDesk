@@ -302,6 +302,13 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
           "fixed-ID mode in real managed window uses numerical order, not arrival");
     // A full model row is insufficient evidence if its payload is off-screen.
     // In a regular-width receiver require all eight sample bytes, not arbitrary cells.
+    const auto *head = rxTable->horizontalHeader();
+    const int payloadLeft = head->sectionViewportPosition(8);
+    const int exposed = qMax(0, qMin(head->viewport()->width() - payloadLeft, head->sectionSize(8)));
+    const bool leftAligned = rxTable->model()->headerData(8,Qt::Horizontal,Qt::TextAlignmentRole).toInt() & Qt::AlignLeft;
+    check(leftAligned && (exposed < rxTable->fontMetrics().horizontalAdvance("DATA HEX")+8 ||
+                         (payloadLeft >= 0 && payloadLeft < head->viewport()->width())),
+          "wide payload heading remains anchored to the first visible bytes instead of the off-screen column center");
     if (rxTable->viewport()->width() >= 665) {
         const auto bytes = rxTable->model()->index(0,8);
         const auto cell = rxTable->visualRect(bytes).intersected(rxTable->viewport()->rect());
