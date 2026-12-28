@@ -1,0 +1,55 @@
+name: Read-only ZLG official SDK evidence
+on:
+  push:
+    branches: ["diagnostic/zlg-sdk-license"]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download pinned official SDK archive and inspect licenses and PE metadata without execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/official-CAN_lib.zip"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 110 --max-filesize 30000000 'https://www.zlg.cn/data/upload/software/Can/CAN_lib.zip' -o "$p"
+          echo '5cf5900cdb5cc0c4d304d9dcad5f593268859112f9aa77d008fc88ec093fdab6  '"$p" | sha256sum -c -
+          test "$(wc -c < "$p")" = 18903880
+          export SDK_ARCHIVE="$p"
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, stat, subprocess, tempfile, zipfile
+          p = pathlib.Path(os.environ["SDK_ARCHIVE"])
+          with zipfile.ZipFile(p) as z, tempfile.TemporaryDirectory() as tmp:
+              entries = z.infolist()
+              assert len(entries) < 10000 and sum(i.file_size for i in entries) < 200*1024*1024
+              print("SDK original archive verified; entries",len(entries))
+              for i in entries:
+                  n=i.filename
+                  assert not any(ord(c)<32 for c in n) and not stat.S_ISLNK(i.external_attr>>16)
+                  if i.is_dir(): continue
+                  basename=n.replace("\\","/").split("/")[-1].casefold()
+                  x64="zlgcan_x64" in n.casefold()
+                  license_candidate=any(t in basename for t in ("license","licence","copyright","copying","许可","授权","版权"))
+                  if x64 or license_candidate:
+                      data=z.read(i)
+                      print("ENTRY |",str(i.file_size),hashlib.sha256(data).hexdigest(),repr(n))
+                      if license_candidate and i.file_size <= 65536:
+                          for enc in ("utf-8-sig","utf-16","gb18030","cp1252"):
+                              try: notice=data.decode(enc); break
+                              except UnicodeError: continue
+                          else: notice=""
+                          print("NOTICE START |",repr(n))
+                          for line in notice.splitlines():
+                              print("NOTICE | "+line.translate({c:32 for c in range(32)}))
+                          print("NOTICE END |",repr(n))
+                      if x64 and basename.endswith(".dll"):
+                          dest=pathlib.Path(tmp)/"sample.dll"
+                          dest.write_bytes(data)
+                          r=subprocess.run(["objdump","-p",str(dest)],capture_output=True,text=True,timeout=10)
+                          assert r.returncode==0, f"objdump failed: {n}"
+                          for line in r.stdout.splitlines():
+                              if "file format" in line or "DLL Name:" in line:
+                                  print("PE |",repr(n),line.strip())
+          PY
