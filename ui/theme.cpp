@@ -206,6 +206,11 @@ QToolBar#mainToolbar,QWidget#mainToolbar { background:@chrome@; border:0; border
 QToolBar#mainToolbar QToolButton { padding:4px 7px; }
 QToolBar#mainToolbar[commandGroups="true"] { background:@surface@; padding:1px 4px; spacing:1px; }
 QToolBar#mainToolbar[commandGroups="true"] QToolButton { padding:1px 2px; }
+/* Fusion can paint an opaque black slab behind the split bookmark arrow
+   when its parent tool button is transparent. Keep Qt's real subcontrol. */
+QToolBar#mainToolbar[commandGroups="true"] QToolButton::menu-button { background-color:@surface@; border:0; border-left:1px solid @softBorder@; width:12px; }
+QToolBar#mainToolbar[commandGroups="true"] QToolButton::menu-button:hover { background-color:@hover@; }
+QToolBar#mainToolbar[commandGroups="true"] QToolButton::menu-button:pressed { background-color:@accentWash@; }
 QToolBar#mainToolbar[commandGroups="true"]::separator { margin:3px 3px; }
 QToolButton#workspaceTxState:disabled { color:@secondary@; background:@surface@; border:1px solid @line@; }
 /* Workspace activity rail and custom toolbar containers. */
@@ -319,7 +324,7 @@ QLabel[rdRole="empty"] { background:@chrome@; color:@secondary@; border:1px soli
 QLabel[rdRole="error"] { background:@dangerFill@; color:@dangerText@; border:0; border-radius:0px; padding:2px 5px; font-weight:600; }
 QLineEdit[rdState="danger"],QLineEdit[rdState="error"],QComboBox[rdState="danger"],QComboBox[rdState="error"] { background:@dangerFill@; border-color:@danger@; color:@dangerText@; }
 QLineEdit[rdState="danger"]:focus,QLineEdit[rdState="error"]:focus,QComboBox[rdState="danger"]:focus,QComboBox[rdState="error"]:focus { border-color:@focus@; }
-QSpinBox[rdRole="deviceIndex"],QSpinBox[rdRole="deviceIndex"] QLineEdit { font-family:"Consolas","Cascadia Mono","DejaVu Sans Mono",monospace; }
+QSpinBox[rdRole="deviceIndex"],QSpinBox[rdRole="deviceIndex"] QLineEdit { font-family:"Consolas","Cascadia Mono","DejaVu Sans Mono","Microsoft YaHei UI","Noto Sans Mono CJK SC","Noto Sans CJK SC",monospace; }
 QSpinBox[rdRole="deviceIndex"]:disabled,QSpinBox[rdRole="deviceIndex"] QLineEdit:disabled { color:@text@; }
 QLineEdit[rdRole="mono"],QLabel[rdRole="mono"],QPlainTextEdit[rdRole="mono"] { font-family:"Cascadia Mono","Consolas","DejaVu Sans Mono",monospace; }
 QLabel[rdState="success"] { background:@successFill@; color:@successText@; border:0; border-radius:0px; padding:2px 5px; font-weight:600; }
@@ -436,7 +441,7 @@ class WorkbenchStyle final : public QProxyStyle {
     }
 };
 } // namespace
-void apply(QApplication &app, Density density, Appearance appearance) {
+static void applyWithPoints(QApplication &app, Density density, Appearance appearance, qreal points) {
     appearanceNow = appearance;
     densityNow = density;
     // Reset the application stylesheet before palette retuning. Native arrow,
@@ -505,18 +510,42 @@ void apply(QApplication &app, Density density, Appearance appearance) {
             family = candidate;
             break;
         }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // Monospace Latin faces do not contain most Han glyphs. On a non-Chinese
+    // desktop the platform may silently choose Japanese forms, even though
+    // the selected Simplified Chinese face is already installed. Prefer
+    // that face for missing Han only; do not replace Latin digits or icons.
+    if (!family.isEmpty() && family != QStringLiteral("Segoe UI")) {
+        auto han=QFontDatabase::applicationFallbackFontFamilies(QChar::Script_Han);
+        if (han.value(0)!=family) {
+            han.removeAll(family); han.prepend(family);
+            QFontDatabase::setApplicationFallbackFontFamilies(QChar::Script_Han,han);
+        }
+    }
+#endif
     QFont font = app.font();
     if (!family.isEmpty())
         font.setFamily(family);
-    font.setPointSizeF(density == Density::Compact ? 9.0 : 10.0);
+    font.setPointSizeF(points);
     font.setStyleStrategy(QFont::PreferAntialias);
     app.setFont(font);
     app.setStyleSheet(styleSheet(density, appearance));
     app.setWindowIcon(appIcon());
     refreshDecoratedActions();
 }
+void apply(QApplication &app, Density density, Appearance appearance) {
+    applyWithPoints(app, density, appearance, density == Density::Compact ? 9.0 : 10.0);
+}
 void setAppearance(QApplication &app, Appearance appearance) {
-    apply(app, densityNow, appearance);
+    const int pt=app.font().pointSize();
+    applyWithPoints(app, densityNow, appearance, pt>=9 && pt<=11 ? pt : (densityNow==Density::Compact ? 9 : 10));
+}
+void setInterfacePointSize(QApplication &app, int points) {
+    if (points < 9 || points > 11 || app.font().pointSize() == points) return;
+    // A bare QApplication::setFont after a stylesheet is already polished can
+    // update app.font() while live child controls retain the old point size.
+    // Decide the font before reapplying styles, just as at initial startup.
+    applyWithPoints(app, densityNow, appearanceNow, points);
 }
 namespace {
 void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {

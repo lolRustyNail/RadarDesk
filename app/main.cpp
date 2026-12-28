@@ -60,6 +60,7 @@
 #include <QMessageBox>
 #include <QInputDialog>
 #include <QTextBrowser>
+#include <QTextDocument>
 #include <QSlider>
 #include <QSpinBox>
 #include <QElapsedTimer>
@@ -241,9 +242,7 @@ int main(int argc, char **argv) {
     rd::theme::apply(app, rd::theme::Density::Compact,
                      requested == "dark" ? rd::theme::Appearance::Dark : rd::theme::Appearance::Light);
     if (!testMode) {
-        auto font = app.font();
-        font.setPointSize(qBound(9, uiPreferences.value("ui/fontPt", 9).toInt(), 11));
-        app.setFont(font);
+        rd::theme::setInterfacePointSize(app,qBound(9, uiPreferences.value("ui/fontPt", 9).toInt(), 11));
     }
 
     if (parser.isSet(fontSize)) {
@@ -253,9 +252,7 @@ int main(int argc, char **argv) {
             qCritical() << "--font-size must be 9, 10 or 11";
             return 2;
         }
-        auto font = app.font();
-        font.setPointSize(pt);
-        app.setFont(font);
+        rd::theme::setInterfacePointSize(app,pt);
     }
     const bool guided = parser.isSet(acceptanceDir) || parser.isSet(acceptanceSmoke);
     std::unique_ptr<QTemporaryDir> automaticFolder;
@@ -887,6 +884,16 @@ int main(int argc, char **argv) {
             check(qApp->font().pointSize() == 10 && !w.hub()->txArmed(),
                   "Theme toggle preserves configured font size and TX lock");
 
+            auto *font10 = w.findChild<QAction *>("workbenchFont10");
+            auto *font11 = w.findChild<QAction *>("workbenchFont11");
+            check(font10 && font10->isChecked() && font11 && !font11->isChecked(),
+                  "Preferences Apply also updates the View density menu");
+            if (font11) font11->trigger();
+            wait(40);
+            auto *inspector = w.findChild<QTextBrowser *>("eventInspector");
+            check(font11 && font11->isChecked() && font10 && !font10->isChecked() && inspector &&
+                      inspector->document()->defaultFont().pointSize()==11 && qApp->font().pointSize()==11 && !w.hub()->txArmed(),
+                  "View menu immediately updates the inspector and keeps TX locked");
             qInfo().noquote() << (ok ? "RADARDESK SETTINGS PASS" : "RADARDESK SETTINGS FAIL");
             w.close();
             app.exit(ok ? 0 : 1);

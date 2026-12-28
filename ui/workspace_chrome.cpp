@@ -310,8 +310,15 @@ void WorkspaceCommandBar::paintEvent(QPaintEvent *event) {
         auto *last = widgetForAction(group.last);
         if (!first || !last || !first->isVisible() || !last->isVisible()) continue;
         const QRect bounds = actionGeometry(group.first).united(actionGeometry(group.last));
-        painter.drawText(QRect(bounds.left(),height()-footer-1,bounds.width(),footer),
-                         Qt::AlignCenter,group.title);
+        const QFontMetrics fm(caption_);
+        QString label=group.title;
+        if (fm.horizontalAdvance(label)>bounds.width()) {
+            if (label==QStringLiteral("发送控制")) label=QStringLiteral("发送");
+            else if (label==QStringLiteral("数据分析")) label=QStringLiteral("分析");
+            else if (label==QStringLiteral("记录与回放")) label=QStringLiteral("录放");
+        }
+        painter.drawText(QRect(bounds.left(),height()-footer-1,bounds.width(),footer), Qt::AlignCenter,
+                         fm.elidedText(label,Qt::ElideRight,bounds.width()));
     }
 }
 } // namespace rd

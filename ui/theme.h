@@ -29,6 +29,8 @@ QColor color(Tone tone = Tone::Neutral);
 QColor seriesColor(int index);
 void apply(QApplication &app, Density density = Density::Compact, Appearance appearance = Appearance::Light);
 void setAppearance(QApplication &app, Appearance appearance);
+// Apply points before repolishing Qt stylesheet fonts on existing controls.
+void setInterfacePointSize(QApplication &app, int points);
 QString styleSheet(Density density = Density::Compact);
 QString styleSheet(Density density, Appearance appearance);
 // Original vector glyphs rendered at logical sizes with device-pixel-ratio variants.

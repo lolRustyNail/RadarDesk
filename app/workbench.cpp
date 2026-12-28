@@ -361,11 +361,7 @@ void MainWindow::refreshAppearance() {
 void MainWindow::setWorkbenchFontSize(int points, bool persist) {
     if (points < 9 || points > 11) return;
     const bool changed = qApp->font().pointSize() != points;
-    if (changed) {
-        auto font = qApp->font();
-        font.setPointSize(points);
-        qApp->setFont(font);
-    }
+    if (changed) theme::setInterfacePointSize(*qApp, points);
     for (auto *top : QApplication::topLevelWidgets()) {
         auto *window = qobject_cast<MainWindow *>(top);
         if (!window) continue;
@@ -378,13 +374,7 @@ void MainWindow::setWorkbenchFontSize(int points, bool persist) {
 }
 void MainWindow::setWorkbenchAppearance(theme::Appearance appearance, bool persist) {
     if (theme::currentAppearance() != appearance) {
-        const int pt = qApp->font().pointSize();
         theme::setAppearance(*qApp, appearance);
-        if (pt >= 9 && pt <= 11) {
-            auto f = qApp->font();
-            f.setPointSize(pt);
-            qApp->setFont(f);
-        }
         for (auto *w : QApplication::topLevelWidgets())
             if (auto *m = qobject_cast<MainWindow *>(w))
                 m->refreshAppearance();

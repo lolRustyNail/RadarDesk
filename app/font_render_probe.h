@@ -8,7 +8,7 @@
 namespace rd::audit {
 // Measure the glyphs Qt will actually paint (including fallback runs).
 // Used only by offline visual audits; inputs have no controls or newlines.
-inline bool fontCovers(const QString &s, const QFont &font, QStringList &faces) {
+inline bool fontCovers(const QString &s, const QFont &font, QStringList &faces, QStringList *weights = nullptr) {
     QTextLayout layout(s, font);
     layout.beginLayout();
     auto line = layout.createLine();
@@ -22,6 +22,10 @@ inline bool fontCovers(const QString &s, const QFont &font, QStringList &faces) 
         ok &= run.rawFont().isValid() && !glyphs.isEmpty() && !glyphs.contains(0u);
         const QString face = run.rawFont().familyName();
         if (!faces.contains(face)) faces.append(face);
+        if (weights) {
+            const auto actual=face + QLatin1Char(':') + QString::number(run.rawFont().weight());
+            if (!weights->contains(actual)) weights->append(actual);
+        }
     }
     return ok;
 }

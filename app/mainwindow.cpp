@@ -2139,7 +2139,8 @@ void MainWindow::updateInspector() {
     const auto &p = theme::tokens();
     // The inspector shares the user's chosen family and point size with the
     // workbench. An explicit 9pt HTML body used to override both indefinitely.
-    inspector_->document()->setDefaultFont(inspector_->font());
+    if (inspector_->document()->defaultFont() != inspector_->font())
+        inspector_->document()->setDefaultFont(inspector_->font());
     const QString body = QStringLiteral("<body style='color:%1'>").arg(p.text.name());
     auto head = [&p](const QString &s) {
         return QStringLiteral("<h3 style='color:%1;margin-top:5px;margin-bottom:6px'>%2</h3>")

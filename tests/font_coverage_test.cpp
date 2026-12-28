@@ -4,6 +4,7 @@
 #include <QDebug>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QFontMetricsF>
 #include "app/font_render_probe.h"
 #include <QLabel>
 
@@ -16,9 +17,7 @@ int main(int argc, char **argv) {
     for (const auto appearance : {rd::theme::Appearance::Light, rd::theme::Appearance::Dark}) {
         rd::theme::apply(app, rd::theme::Density::Compact, appearance);
         for (const int points : {9, 10, 11}) {
-            auto font = app.font();
-            font.setPointSize(points);
-            app.setFont(font);
+            rd::theme::setInterfacePointSize(app,points);
             for (const auto &role : {QStringLiteral("body"), QStringLiteral("title"), QStringLiteral("mono")}) {
                 QLabel label;
                 rd::theme::setRole(&label, role);
@@ -30,10 +29,27 @@ int main(int argc, char **argv) {
                     QString missing;
                     for (QChar c : strings)
                         if (!missing.contains(c) && !rd::audit::fontCovers(QString(c), effective, faces)) missing += c;
-                    qWarning().noquote() << "Missing glyphs:" << missing;
+                    QStringList codepoints;
+                    for(const auto c:missing)
+                        codepoints.append(QStringLiteral("U+%1").arg(c.unicode(),4,16,QLatin1Char('0')).toUpper());
+                    qWarning().noquote() << "Missing glyphs:" << missing << codepoints.join(' ');
                 }
                 qInfo().noquote() << role << points << "pt / effective" << effective.pointSizeF()
                                   << "primary" << QFontInfo(effective).family() << "shaped:" << faces.join(',');
+                if(role==QStringLiteral("mono")) {
+                    QStringList han;
+                    ok &= rd::audit::fontCovers(QStringLiteral("设备发送接收设置"),effective,han);
+                    qInfo().noquote()<<"mono Han fallback:"<<han.join(',');
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+                    if(app.font().family().contains(QStringLiteral("CJK SC")))
+                        for(const auto &face:han)
+                            ok &= !face.endsWith(" JP") && !face.endsWith(" KR") && !face.endsWith(" TC");
+#endif
+                    const QFontMetricsF metrics(effective);
+                    const auto zero=metrics.horizontalAdvance(QLatin1Char('0'));
+                    for(const QChar digit:QStringLiteral("123456789ABCDEF"))
+                        ok &= qAbs(metrics.horizontalAdvance(digit)-zero)<0.1;
+                }
                 ok &= shaped;
             }
         }
