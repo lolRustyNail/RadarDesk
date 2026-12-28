@@ -50,7 +50,7 @@ int main(int argc,char **argv) {
     DbcDatabase db;QString why;
     if(!check(db.loadFile(dbc,&why),"parse synthetic definition"))return 1;
     txdraft::Record zero;
-    zero.name=QStringLiteral("零字节");zero.channel="CAN0";zero.packet.id=0x321;zero.packet.fd=false;
+    zero.name=QStringLiteral("<img src=\"https://invalid.invalid/synthetic\">");zero.channel="CAN0";zero.packet.id=0x321;zero.packet.fd=false;
     txdraft::Record wide;
     wide.name=QStringLiteral("扩展 FD 草稿");wide.channel="CAN1";wide.packet.id=0x123;wide.packet.extended=true;
     wide.packet.fd=true;wide.packet.brs=true;wide.packet.data=QByteArray::fromHex("0102030405060708090A0B0C");
@@ -142,23 +142,16 @@ int main(int argc,char **argv) {
     const auto original=tx.config();
     const QJsonValue originalRow=original["jobs"].toArray().at(0);
     const QString scratchId=id->text(),scratchHex=hex->text(),scratchName=name->text();
-    auto canceled=invoke(import,input,false);
+    bool escaped=false;
+    auto canceled=invoke(import,input,false,[&](QDialog *d){
+        auto *grid=d->findChild<QTableWidget *>("txDraftPreviewRows");
+        escaped=grid&&grid->item(0,0)->text()==zero.name&&grid->item(0,0)->toolTip().contains("&lt;img")&&
+            !grid->item(0,0)->toolTip().contains("<img");
+    });
     check(canceled.sawFile&&canceled.sawPreview&&canceled.defaultCancel&&canceled.previewRows==3&&!canceled.timedOut&&tx.config()==original,
           "actual preview shows all 3 drafts, defaults Cancel, and cancellation changes nothing");
     check(id->text()==scratchId&&hex->text()==scratchHex&&name->text()==scratchName,"cancel leaves unfinished editor intact");
-    auto textOnly=zero;textOnly.name=QStringLiteral("<img src=\"https://invalid.invalid/synthetic\">");
-    QByteArray textOnlyBytes;
-    check(txdraft::encode({textOnly},&textOnlyBytes,&why),"plain markup-like name is valid offline data");
-    const auto textOnlyPath=temp.filePath("plain-name.rdtx.json");writeFile(textOnlyPath,textOnlyBytes);
-    bool escaped=false;
-    auto plainPreview=invoke(import,textOnlyPath,false,[&](QDialog *d){
-        auto *grid=d->findChild<QTableWidget *>("txDraftPreviewRows");
-        escaped=grid&&grid->item(0,0)->text()==textOnly.name&&grid->item(0,0)->toolTip().contains("&lt;img")&&
-            !grid->item(0,0)->toolTip().contains("<img");
-    });
-    if(!plainPreview.sawPreview||!escaped)
-        std::fprintf(stderr,"plain-name fixture: preview=%d escaped=%d warning=%s\n",plainPreview.sawPreview,escaped,qPrintable(plainPreview.warning));
-    check(plainPreview.sawPreview&&escaped&&tx.config()==original,"untrusted displayed names remain literal text in preview and tooltip");
+    check(canceled.sawPreview&&escaped&&tx.config()==original,"untrusted displayed names remain literal text in preview and tooltip");
     bool previewExact=false;
     auto imported=invoke(import,input,true,[&](QDialog *d){
         auto *grid=d->findChild<QTableWidget *>("txDraftPreviewRows");
@@ -172,6 +165,8 @@ int main(int argc,char **argv) {
     const auto config=tx.config();auto saved=config["jobs"].toArray();
     check(imported.sawPreview&&previewExact&&imported.warning.isEmpty()&&table->rowCount()==4&&saved[0]==originalRow&&
         config["dbcPaths"]==original["dbcPaths"],"explicit append preserves original task and DBC mapping, exact preview content");
+    check(table->item(1,0)->text()==zero.name&&table->item(1,0)->toolTip().contains("&lt;img")&&
+        !table->item(1,0)->toolTip().contains("<img"),"imported row also displays untrusted name as literal text");
     check(id->text()==scratchId&&hex->text()==scratchHex&&name->text()==scratchName&&
         saved[2].toObject()["channel"].toString()=="CAN1"&&saved[2].toObject()["extended"].toBool()&&
         saved[2].toObject()["brs"].toBool()&&saved[2].toObject()["data"].toString()==hexBytes(wide.packet.data)&&
