@@ -21,7 +21,8 @@ public:
     explicit FreeWorkspaceCanvas(QWidget *parent = nullptr);
     ~FreeWorkspaceCanvas() override;
 
-    bool addControl(const QString &id, const QString &title, QWidget *content, bool visible = true);
+    bool addControl(const QString &id, const QString &title, QWidget *content, bool visible = true,
+                    const QString &glyph = QStringLiteral("layout"));
     // Hide/detach the original widget synchronously. The caller owns it until
     // assigning a new parent. The native window and scroll host are destroyed.
     QWidget *takeControl(const QString &id);
@@ -64,6 +65,7 @@ private:
         QScrollArea *scroll = nullptr;
         QPointer<QWidget> content;
         bool visible = false;
+        QString glyph;
         bool compact = false;
     };
     QHash<QString, Entry> entries_;

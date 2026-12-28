@@ -205,6 +205,7 @@ int main(int argc, char **argv) {
             auto *data = p->findChild<QListWidget *>("terminalLines");
             auto *pending = p->findChild<QLabel *>("terminalPending");
             essential &= data->height() >= 96 && data->horizontalScrollBarPolicy()==Qt::ScrollBarAlwaysOff &&
+                         pending->text()==QStringLiteral("缓存 0 行") &&
                          pending->accessibleName()==pending->text() &&
                          pending->toolTip().contains(QStringLiteral("未完结")) &&
                          pending->toolTip().contains(QStringLiteral("裁剪"));
@@ -333,11 +334,14 @@ int main(int argc, char **argv) {
     pid->setText("0x100");
     waitFor(130);
     check(pt->model()->rowCount() == 1, "numeric ID exact, not substring");
+    auto *filterNotice = pro.findChild<QLabel *>("traceFilterStatus");
+    check(filterNotice && filterNotice->text().isEmpty(), "normal exact mode has no redundant syntax legend");
     QJsonObject legacy = pro.config();
     legacy.remove("idMode");
     legacy["id"] = "100";
     pro.applyConfig(legacy);
-    check(pro.config()["idMode"].toInt() == 1 && pt->model()->rowCount() == 2,
+    check(pro.config()["idMode"].toInt() == 1 && pt->model()->rowCount() == 2 &&
+          filterNotice && filterNotice->text().contains(QStringLiteral("子串")),
           "legacy project explicitly retains substring ID behavior");
     auto exact = pro.config();
     exact["idMode"] = 0;

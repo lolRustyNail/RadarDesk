@@ -279,6 +279,10 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     auto *projectDock=w.findChild<QDockWidget*>("projectDock");auto *tree=w.findChild<QTreeWidget*>("projectTree");
     auto *welcomeDevice=w.findChild<QPushButton*>("welcomeAddDevice");auto *welcomeView=w.findChild<QPushButton*>("welcomeAddView");
     auto *demo=w.findChild<QPushButton*>("welcomeDemo");
+    auto *mode=w.findChild<QWidget*>("modeStrip");
+    auto *safety=w.findChild<QLabel*>("simulationStatus");
+    check(mode&&!mode->isVisible()&&safety&&safety->text().contains(QStringLiteral("TX 锁定")),
+          "offline canvas reclaims mode row and retains TX lock status");
     auto treeEntry=[&](const QString &id)->QTreeWidgetItem*{
         if(tree)for(QTreeWidgetItemIterator i(tree);*i;++i)if((*i)->data(0,Qt::UserRole).toString()==id)return *i;
         return nullptr;
@@ -493,10 +497,12 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
                <<(tracePane?tracePane->displayedSourceText():QString())<<(cliPane?cliPane->displayedSourceText():QString())
                <<(logPane?logPane->displayedSourceText():QString());
         check(replayLabels,"actual source labels retain full COM3 and CAN0 during read-only replay, with original UART source and recorded channel tooltips");
+        check(mode&&mode->isVisible()&&safety&&safety->text().contains(QStringLiteral("禁发")),
+              "replay restores mode row with explicit TX prohibition");
         if(populated&&replayLabels)shot("07-synthetic-offline-replay");
         if(w.hub()->replayMode())w.hub()->leaveReplay();
         settle(80);
-        check(idle(w)&&binding(w,"trace")==can+"/can0"&&binding(w,"consoleDock")==can+"/can0"&&binding(w,"logDock")==can+"/can0",
+        check(mode&&!mode->isVisible()&&idle(w)&&binding(w,"trace")==can+"/can0"&&binding(w,"consoleDock")==can+"/can0"&&binding(w,"logDock")==can+"/can0",
               "exiting explicit synthetic replay clears scene and restores original offline device bindings with zero TX");
     }
     report(QStringLiteral("UI AUDIT checks %1 %2").arg(checks).arg(all?"ALL PASS":"FAILED"));

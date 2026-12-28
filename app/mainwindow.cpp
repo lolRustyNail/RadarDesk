@@ -547,7 +547,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     tabs_->addTab(dbcBrowser_, theme::icon("database"), QStringLiteral("DBC 字典"));
     stats_ = new ChannelStatsPanel(hub_, tabs_);
     stats_->setObjectName("channelStatsPage");
-    tabs_->addTab(stats_, theme::icon("health"), QStringLiteral("测量统计"));
+    tabs_->addTab(stats_, theme::icon("stats"), QStringLiteral("测量统计"));
     connect(
         stats_, &ChannelStatsPanel::focusTrace, this, [this](const QString &channel, quint32 id, bool ext) {
             TracePanel *target=trace_;
@@ -616,7 +616,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     projectLayout->setSpacing(deviceFirst_?3:6);
     projectSearch_ = new QLineEdit(projectBody);
     projectSearch_->setObjectName("projectSearch");
-    projectSearch_->setPlaceholderText(QStringLiteral("搜索设备 / 面板"));
+    projectSearch_->setPlaceholderText(QStringLiteral("搜索设备或控件"));
     projectSearch_->setClearButtonEnabled(true);
     projectSearch_->addAction(theme::icon("search", theme::Tone::Muted), QLineEdit::LeadingPosition);
     projectLayout->addWidget(projectSearch_);
@@ -628,7 +628,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     tree_->setIndentation(deviceFirst_?15:13);
     tree_->setAlternatingRowColors(false);
     tree_->setFrameShape(deviceFirst_?QFrame::StyledPanel:QFrame::NoFrame);
-    tree_->setIconSize(QSize(15, 15));
+    tree_->setIconSize(QSize(16, 16));
     tree_->setUniformRowHeights(true);
     tree_->setRootIsDecorated(true);
     tree_->setTextElideMode(Qt::ElideRight);
@@ -1146,7 +1146,7 @@ void MainWindow::buildMenusAndToolbar() {
     viewMenu_->addAction(QStringLiteral("CAN TX / DBC"), this, &MainWindow::showTx);
     viewMenu_->addAction(QStringLiteral("信号示波器"), this, &MainWindow::showScope);
     viewMenu_->addAction(QStringLiteral("DBC 字典"), this, &MainWindow::showDbcBrowser);
-    viewMenu_->addAction(theme::icon("health"), QStringLiteral("测量统计"), this, &MainWindow::showStats);
+    viewMenu_->addAction(theme::icon("stats"), QStringLiteral("测量统计"), this, &MainWindow::showStats);
     viewMenu_->addAction(QStringLiteral("会话中心"), this, &MainWindow::showSessions);
     viewMenu_->addAction(QStringLiteral("载入合成示波例"), this, &MainWindow::addDemoWatches);
     timelineAction_ = viewMenu_->addAction(QStringLiteral("时间轴"));
@@ -1305,7 +1305,7 @@ void MainWindow::buildMenusAndToolbar() {
     theme::decorate(stop, "stop", QStringLiteral("全局停止 CAN/UART 待发送任务并撤销授权；已交付驱动字节不可撤回"), theme::Tone::Danger);
     stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
     toolbar->addSeparator();
-    theme::decorate(timelineAction_, "scope", QStringLiteral("显示/隐藏统一时间轴"));
+    theme::decorate(timelineAction_, "timeline", QStringLiteral("显示/隐藏统一时间轴"));
     toolbar->addAction(timelineAction_);
     auto *tools = new QToolButton(toolbar);
     tools->setObjectName("quickPanelMenu");
@@ -1318,7 +1318,7 @@ void MainWindow::buildMenusAndToolbar() {
         healthDock_->show();
         healthDock_->raise();
     });
-    quick->addAction(theme::icon("terminal"), QStringLiteral("新增 CAN Log"), this, &MainWindow::addLogWindow)
+    quick->addAction(theme::icon("log"), QStringLiteral("新增 CAN Log"), this, &MainWindow::addLogWindow)
         ->setShortcut(QKeySequence("Ctrl+Shift+L"));
     quick
         ->addAction(theme::icon("terminal"), QStringLiteral("新增 CAN Console"), this,
@@ -1532,8 +1532,11 @@ void MainWindow::updateTree() {
         } else if (key == "can0" || key == "can1") {
             glyph = "connect";
             tone = hub_->isMockRunning() ? theme::Tone::Success : theme::Tone::Muted;
-        } else if (key == "uart" || key == "console" || key == "log" || key.startsWith("dock:log") ||
-                   key.startsWith("dock:console"))
+        } else if (key == "uart")
+            glyph = "serial";
+        else if (key == "log" || key.startsWith("dock:log"))
+            glyph = "log";
+        else if (key == "console" || key.startsWith("dock:console"))
             glyph = "terminal";
         else if (key == "tx") {
             glyph = "send";
@@ -1542,7 +1545,9 @@ void MainWindow::updateTree() {
             glyph = "scope";
         else if (key == "dbc" || key.startsWith("dbc:"))
             glyph = "database";
-        else if (key == "stats" || key == "dock:healthDock")
+        else if (key == "stats")
+            glyph = "stats";
+        else if (key == "dock:healthDock")
             glyph = "health";
         else if (key == "sessions" || key.startsWith("session:"))
             glyph = "session";
@@ -1552,7 +1557,7 @@ void MainWindow::updateTree() {
                  key == "signal" || key == "measurement")
             glyph = "layout";
         else if (key == "dock:serialRxDock" || key == "dock:canDeviceDock") {
-            glyph = "serial";
+            glyph = key == "dock:canDeviceDock" ? "connect" : "serial";
             tone = theme::Tone::Primary;
         } else if (key == "dock:watchDock")
             glyph = "watch";
@@ -2451,23 +2456,24 @@ void MainWindow::refreshState() {
     uartArmed = serialPanel_ && serialPanel_->anyTxArmed();
 #endif
     const auto hs = hub_->health();
-    healthLabel_->setText(
-        QStringLiteral("事件 %1   ·   丢弃 入 %2 / 显 %3 / 录 %4   ·   %5   ·   TX %6")
-            .arg(hs.accepted)
-            .arg(hs.ingressDropped)
-            .arg(hs.displayDropped)
-            .arg(hs.recordDropped)
-            .arg(storyRunning_ ? QStringLiteral("验收注入")
-                 : realGate ? (realReceiving ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG主动台架") : QStringLiteral("ZLG只听")) : QStringLiteral("ZLG占用"))
-                 : hub_->isMockRunning() ? QStringLiteral("Mock 采集")
-                 : deviceFirst_ && active ? QStringLiteral("真实串口")
-                 : hub_->replayMode()    ? QStringLiteral("只读回放")
-                                         : QStringLiteral("离线"))
-            .arg(workbenchTxSummary(hub_->txArmed(), uartArmed, hub_->externalCanTxMode())));
-    timeLabel_->setText((selectedUnavailable_ ? QStringLiteral("书签 #%1 未定位  |  %2")
-                                              : QStringLiteral("Session · 事件 #%1  |  %2"))
-                            .arg(selected_)
-                            .arg(QDateTime::currentDateTime().toString("HH:mm:ss")));
+    const auto drops = QStringLiteral("丢弃  入口 %1 / 显示 %2 / 记录 %3")
+                           .arg(hs.ingressDropped).arg(hs.displayDropped).arg(hs.recordDropped);
+    QString health = QStringLiteral("事件 %1").arg(hs.accepted);
+    if (hs.ingressDropped || hs.displayDropped || hs.recordDropped)
+        health += QStringLiteral("   ·   ") + drops;
+    // The offline / replay badge already carries the lock state. Keep
+    // independent CAN and UART permissions explicit whenever either is live.
+    if (!deviceFirst_ || active || realGate || hub_->txArmed() || uartArmed) {
+        if (storyRunning_) health += QStringLiteral("   ·   验收注入");
+        else if (hub_->isMockRunning()) health += QStringLiteral("   ·   Mock 采集");
+        health += QStringLiteral("   ·   TX ") +
+                  workbenchTxSummary(hub_->txArmed(), uartArmed, hub_->externalCanTxMode());
+    }
+    healthLabel_->setText(health);
+    if (healthLabel_->toolTip() != drops) healthLabel_->setToolTip(drops);
+    const auto clock = QDateTime::currentDateTime().toString("HH:mm:ss");
+    timeLabel_->setText(selectedUnavailable_ ? QStringLiteral("书签 #%1 未定位  |  %2").arg(selected_).arg(clock)
+                        : selected_ ? QStringLiteral("选中 #%1  |  %2").arg(selected_).arg(clock) : clock);
     if (txFocus_ && !deviceFirst_)
         updateInspector(); // Managed TX refreshes after actual workspace bindings are applied.
     if (triggerPanel_)
@@ -4432,7 +4438,7 @@ void MainWindow::updateModeBanner() {
         state = "warning";
     } else if (deviceFirst_) {
         mode = QStringLiteral("OFFLINE");
-        description = QStringLiteral("设备按需添加 · 控件独立绑定 · 不自动连接或发送");
+        // The project tree, panel titles and status bar already identify an idle workspace.
         status = QStringLiteral("未连接 · TX 锁定");
         state = "muted";
     } else if (!acceptanceOnly_ && !hub_->isMockRunning()) {
@@ -4448,6 +4454,8 @@ void MainWindow::updateModeBanner() {
     }
     if (hub_->externalCanActive() && serialTx)
         description += QStringLiteral(" · UART真实TX授权");
+    // Reserve the extra row for replay provenance and live-device warnings.
+    modeChip_->parentWidget()->setVisible(!deviceFirst_ || !description.isEmpty());
     if (auto *elided=dynamic_cast<ElidedLabel*>(banner))elided->setFullText(description);
     else if (banner->text() != description){banner->setText(description);banner->setToolTip(description);}
     if (modeChip_) {

@@ -85,6 +85,21 @@ int main(int argc,char **argv){
     check(status->text().contains(QStringLiteral("未通过"))&&status->text().contains(QStringLiteral("DLL SHA-256"))&&status->property("rdState")=="danger","invalid file probe shows fingerprint and failure");
     check(!start->isEnabled()&&!panel.isBusy()&&!hub.externalCanActive(),"rejected file never activates hardware");
     path->setText(tmp.filePath("other.dll"));check(status->text().contains(QStringLiteral("重新执行")),"path change invalidates previous file check");
+    if(rd::drivers::zlgBackendBuilt()){
+        // Leaving advanced diagnostics must restore the bundled file-only
+        // check, not silently retain the invalid manually-selected path.
+        advanced->click();app.processEvents();
+        QString detail,error,runtimeError;
+        const bool verified=rd::drivers::inspectZlgDeployment(rd::drivers::bundledZlgLibraryPath(),&detail,&error);
+        const bool runtime=rd::drivers::inspectZlgSystemRuntime(&runtimeError);
+        check(!advanced->isChecked()&&!path->isVisible()&&path->text()==rd::drivers::bundledZlgLibraryPath()&&
+              status->text().contains(verified?QStringLiteral("检查通过"):QStringLiteral("未通过"))&&
+              (!verified||runtime||(!runtimeError.isEmpty()&&status->text().contains(runtimeError)))&&
+              mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&
+              !panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxArmed(),
+              "closing advanced restores app-local file and runtime checks without hardware or TX");
+        advanced->click();
+    }
     hub.startMock();app.processEvents();check(!start->isEnabled()&&!panel.isBusy(),"mock does not open physical CAN");hub.stopMock();
 #if !defined(Q_OS_WIN) || !defined(Q_PROCESSOR_X86_64)
     check(build->text().contains(QStringLiteral("不能打开真实 CAN"))&&!start->isEnabled(),"Linux/non-Win64 build clearly unavailable while probe remains usable");
