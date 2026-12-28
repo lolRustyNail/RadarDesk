@@ -618,7 +618,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     projectLayout->setSpacing(deviceFirst_?3:6);
     projectSearch_ = new QLineEdit(projectBody);
     projectSearch_->setObjectName("projectSearch");
-    projectSearch_->setPlaceholderText(QStringLiteral("搜索设备或控件"));
+    projectSearch_->setPlaceholderText(QStringLiteral("搜索设备、控件或书签"));
     projectSearch_->setClearButtonEnabled(true);
     projectSearch_->addAction(theme::icon("search", theme::Tone::Muted), QLineEdit::LeadingPosition);
     projectLayout->addWidget(projectSearch_);
@@ -1451,7 +1451,13 @@ void MainWindow::buildTree() {
                 dbcBrowser_->setChannel(act.mid(4));
             } else if (act.startsWith("view:")) showWorkspaceView(act.mid(5));
             else if (act.startsWith("custom:")) applyNamedWorkspace(act.mid(7));
-            else if (act.startsWith("mark:")) goMarker(act.mid(5).toULongLong());
+            else if (act.startsWith("mark:")) {
+                goMarker(act.mid(5).toULongLong());
+                // Bringing the source window forward can take focus and a
+                // replay seek can rebuild the tree. Keep Delete tree-scoped.
+                if (tree_->currentItem() && tree_->currentItem()->data(0, Qt::UserRole).toString() == act)
+                    tree_->setFocus(Qt::MouseFocusReason);
+            }
             else if (act=="record:linked"&&!referencedRecordPath_.isEmpty()) {
                 if(hub_->replayMode()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
                 QString error;
@@ -2315,6 +2321,8 @@ void MainWindow::refreshBatch(const QVector<rd::RawEvent> &events) {
     updateWatches(events);
 }
 void MainWindow::activateBookmarks() {
+    // Two sessions can have the same bookmark count but different rows.
+    workspaceTreeSignature_.clear();
     markers_.clear();
     markerTimes_.clear();
     markerLabels_.clear();
@@ -2335,6 +2343,42 @@ void MainWindow::activateBookmarks() {
         markerLabels_[mark.seq] = mark.label;
     }
     markSession_ = hub_->replayMode() ? file : QString();
+}
+QAction *MainWindow::bookmarkRemovalAction(QMenu *menu, quint64 seq) {
+    const auto scene = sceneGeneration_;
+    const auto session = markSession_;
+    const auto time = markerTimes_.value(seq, -1);
+    auto *remove = menu->addAction(time < 0 ? QStringLiteral("删除当前书签")
+                                            : QStringLiteral("删除书签 #%1").arg(seq));
+    theme::decorate(remove, "trash", QStringLiteral("只移除书签，保留原始记录"), theme::Tone::Danger);
+    remove->setEnabled(time >= 0 && openingReplayPath_.isEmpty());
+    // A popup can remain open while replay changes or another event is selected.
+    connect(remove, &QAction::triggered, this, [this, seq, scene, session, time] {
+        if (scene == sceneGeneration_ && session == markSession_ && time == markerTimes_.value(seq, -1))
+            removeCurrentBookmark(seq);
+    });
+    return remove;
+}
+void MainWindow::removeCurrentBookmark(quint64 seq) {
+    if (!seq || !markerTimes_.contains(seq) || !openingReplayPath_.isEmpty()) return;
+    const auto time = markerTimes_.value(seq);
+    const auto removed = bookmarks_.removeIf([&](const Bookmark &mark) {
+        const bool current = hub_->replayMode()
+            ? !recordPath_.isEmpty() && mark.file == recordPath_
+            : mark.scene == sceneGeneration_;
+        return current && mark.seq == seq && mark.monoNs == time;
+    });
+    if (!removed) return;
+    if (selectedUnavailable_ && selected_ == seq) {
+        selectedUnavailable_ = false;
+        selected_ = 0;
+    }
+    activateBookmarks();
+    updateTree();
+    updateTimeline();
+    updateReplayControls();
+    updateInspector();
+    statusBar()->showMessage(QStringLiteral("已删除书签 #%1，原始记录已保留").arg(seq), 3000);
 }
 bool MainWindow::isBookmarkView(const QString &id) const {
     const auto p = registry_.view(id);
@@ -4431,28 +4475,26 @@ void MainWindow::refreshWatchTable() {
     }
 }
 void MainWindow::treeMenu(const QPoint &pos) {
-    if (deviceFirst_) { workspaceTreeMenu(pos); return; }
     auto *node = tree_->itemAt(pos);
     if (!node)
         return;
     const auto k = node->data(0, Qt::UserRole).toString();
     if (k.startsWith("mark:")) {
         const auto seq = k.mid(5).toULongLong();
+        const auto scene = sceneGeneration_;
+        const auto session = markSession_;
+        const auto time = markerTimes_.value(seq, -1);
         QMenu menu(tree_);
-        auto *remove = menu.addAction(QStringLiteral("删除此书签（不删除原始记录）"));
-        if (menu.exec(tree_->viewport()->mapToGlobal(pos)) == remove) {
-            for (int i = bookmarks_.size() - 1; i >= 0; --i) {
-                const auto &m = bookmarks_[i];
-                const bool current = hub_->replayMode() ? m.file == recordPath_ : m.scene == sceneGeneration_;
-                if (current && m.seq == seq && markerTimes_.value(seq, -1) == m.monoNs)
-                    bookmarks_.removeAt(i);
-            }
-            activateBookmarks();
-            updateTree();
-            updateTimeline();
-        }
+        auto *locate = menu.addAction(QStringLiteral("定位书签"));
+        bookmarkRemovalAction(&menu, seq)->setObjectName("removeTreeBookmark");
+        const auto *choice = menu.exec(tree_->viewport()->mapToGlobal(pos));
+        // The nested menu event loop can rebuild the tree or change session.
+        if (scene != sceneGeneration_ || session != markSession_ || time < 0 ||
+            markerTimes_.value(seq, -1) != time) return;
+        if (choice == locate) goMarker(seq);
         return;
     }
+    if (deviceFirst_) { workspaceTreeMenu(pos); return; }
     QDockWidget *dock = nullptr;
     if (k.startsWith("dock:"))
         dock = findChild<QDockWidget *>(k.mid(5));

@@ -5,6 +5,7 @@
 #include "ui/free_workspace_canvas.h"
 #include "ui/compact_dock_title.h"
 #include "ui/workspace_desktop_strip.h"
+#include "ui/workspace_chrome.h"
 #include "ui/trace_terminal.h"
 #include "ui/tx_panel.h"
 #include "ui/signal_scope.h"
@@ -191,7 +192,7 @@ void MainWindow::initializeDeviceWorkspace() {
     rename->setShortcut(Qt::Key_F2);rename->setShortcutContext(Qt::WidgetWithChildrenShortcut);tree_->addAction(rename);
     rename->setObjectName("workspaceRenameSelection");
     connect(rename,&QAction::triggered,this,&MainWindow::renameWorkspaceTreeSelection);
-    auto *remove=new QAction(QStringLiteral("删除所选配置 / 控件"),tree_);
+    auto *remove=new QAction(QStringLiteral("删除所选配置 / 控件 / 书签"),tree_);
     remove->setShortcut(Qt::Key_Delete);remove->setShortcutContext(Qt::WidgetWithChildrenShortcut);tree_->addAction(remove);
     remove->setObjectName("workspaceRemoveSelection");
     connect(remove,&QAction::triggered,this,&MainWindow::removeWorkspaceTreeSelection);
@@ -251,10 +252,7 @@ void MainWindow::openLegacyDemo() {
     w->show();
 }
 void MainWindow::buildDeviceMenusAndToolbar() {
-    auto *wordmark = new QLabel(QStringLiteral("RadarDesk"),menuBar());
-    wordmark->setObjectName("workbenchWordmark");
-    theme::setRole(wordmark,"section"); wordmark->setContentsMargins(8,0,12,0);
-    menuBar()->setCornerWidget(wordmark,Qt::TopLeftCorner);
+    installWorkspaceTitle(this);
     auto *file = menuBar()->addMenu(QStringLiteral("文件"));
     auto *newProject=file->addAction(QStringLiteral("新建空白工程窗口"),this,[this]{
         auto *w=new MainWindow(nullptr);w->setAttribute(Qt::WA_DeleteOnClose);w->resize(size());w->show();
@@ -292,12 +290,14 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     addView->setObjectName("workspaceAddView");addView->setShortcut(QKeySequence("Ctrl+Shift+W"));
     theme::decorate(addView,"grid",QStringLiteral("添加独立显示/调试控件 · Ctrl+Shift+W"));
     viewsMenu->addSeparator();
+    QMap<ViewKind,QAction *> viewCommands;
     for(const auto &v:views) {
         const auto kind=v.kind;
         auto *a=viewsMenu->addAction(theme::icon(QString::fromLatin1(v.icon)),title(kind),this,[this,kind]{ensureWorkspaceView(kind);});
         a->setToolTip(QString::fromUtf8(v.hint));
         theme::decorate(a,QString::fromLatin1(v.icon),QString::fromUtf8(v.hint));
         a->setObjectName(QStringLiteral("workspaceViewAction_")+QString::fromLatin1(v.id));
+        viewCommands.insert(kind,a);
     }
     auto *windowMenu=menuBar()->addMenu(QStringLiteral("视图"));
     windowMenu->addAction(projectDock_->toggleViewAction());
@@ -377,13 +377,12 @@ void MainWindow::buildDeviceMenusAndToolbar() {
               "\n可选 ZLG 200U（Win64 SDK）、Qt SerialPort；网口仅项目占位，尚无 Ethernet 接收。"
               "\n物理 CAN 默认只听；真实台架单次发送仍须明确确认。Mock 在独立示例窗口中。"));
     });
-    // Resource creation belongs to the tree. Native menus and shortcuts remain
-    // available when it is collapsed. Keep global actions in one low row.
+    // The menu and command bar share actions, shortcuts and enabled state.
     const auto decorateCommand=[](QAction *a,const QString &icon){
         if(a&&a->icon().isNull())theme::decorate(a,icon,a->text());
     };
     decorateCommand(newProject,"new");decorateCommand(openProject,"folder");decorateCommand(saveProjectAction,"save");
-    decorateCommand(manageDbc,"database");decorateCommand(configureDevice,"settings");decorateCommand(editDevice,"settings");
+    decorateCommand(manageDbc,"database");decorateCommand(configureDevice,"device");decorateCommand(editDevice,"settings");
     decorateCommand(preferences,"settings");decorateCommand(inspect,"inspector");decorateCommand(appearance,"theme");
     decorateCommand(classicRailAction_,"layout");decorateCommand(recover,"session");decorateCommand(exportCsv,"export");
     decorateCommand(demo,"check");
@@ -391,14 +390,18 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     openProject->setObjectName("workspaceOpenProject");openProject->setIconText(QStringLiteral("打开"));
     saveProjectAction->setObjectName("workspaceSaveProject");saveProjectAction->setIconText(QStringLiteral("保存"));
     preferences->setObjectName("workspacePreferences");preferences->setIconText(QStringLiteral("设置"));
+    configureDevice->setObjectName("workspaceConfigureDevice");configureDevice->setIconText(QStringLiteral("设备"));
+    configureDevice->setToolTip(QStringLiteral("配置设备 · 空工程中添加设备"));
+    manageDbc->setIconText(QStringLiteral("DBC"));
+    viewCommands[ViewKind::Trace]->setIconText(QStringLiteral("报文"));
+    viewCommands[ViewKind::Uart]->setIconText(QStringLiteral("串口"));
+    viewCommands[ViewKind::Scope]->setIconText(QStringLiteral("曲线"));
+    viewCommands[ViewKind::Statistics]->setIconText(QStringLiteral("统计"));
 
-    auto *bar=addToolBar(QStringLiteral("工程与测量"));
-    bar->setObjectName("mainToolbar");bar->setMovable(false);bar->setFloatable(false);
-    bar->setAllowedAreas(Qt::TopToolBarArea);bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    bar->toggleViewAction()->setEnabled(false);
-    for(auto *a:{newProject,openProject,saveProjectAction})bar->addAction(a);
-    bar->addSeparator();
-    startAction_=bar->addAction(theme::icon("connect",theme::Tone::Success),QStringLiteral("采集设置"),this,[this]{
+    auto *bar=new WorkspaceCommandBar(this);
+    addToolBar(Qt::TopToolBarArea,bar);
+    startAction_=new QAction(theme::icon("connect",theme::Tone::Success),QStringLiteral("采集设置"),bar);
+    connect(startAction_,&QAction::triggered,this,[this]{
         bool active=canDevicePanel_&&canDevicePanel_->isBusy();
 #ifdef RADARDESK_HAVE_SERIALPORT
         active=active||(serialPanel_&&serialPanel_->isOpen());
@@ -430,23 +433,25 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     startAction_->setEnabled(false);
     startAction_->setObjectName("measurementToggle");startAction_->setShortcut(QKeySequence("F5"));
     startAction_->setToolTip(QStringLiteral("F5：配置已添加设备的采集；采集中用于停止。不会自动连接"));
-    recordAction_=bar->addAction(theme::icon("record",theme::Tone::Danger),QStringLiteral("记录"),this,&MainWindow::chooseRecord);
+    recordAction_=new QAction(theme::icon("record",theme::Tone::Danger),QStringLiteral("记录"),bar);
+    connect(recordAction_,&QAction::triggered,this,&MainWindow::chooseRecord);
     recordAction_->setEnabled(false);
     recordAction_->setObjectName("recordingToggle");
-    replayAction_=bar->addAction(theme::icon("session"),QStringLiteral("回放"),this,&MainWindow::chooseReplay);
+    replayAction_=new QAction(theme::icon("session"),QStringLiteral("回放"),bar);
+    connect(replayAction_,&QAction::triggered,this,&MainWindow::chooseReplay);
     replayAction_->setObjectName("workspaceReplayAction");
     theme::decorate(replayAction_,"session",QStringLiteral("打开或退出离线回放；回放禁发"));
     freezeAction_=new QAction(QStringLiteral("冻结固定 Trace"),this);freezeAction_->setCheckable(true);
     connect(freezeAction_,&QAction::toggled,trace_,&TracePanel::setFrozen);
-    auto *mark=bar->addAction(theme::icon("bookmark"),QStringLiteral("书签"),this,&MainWindow::mark);
+    auto *mark=new QAction(theme::icon("bookmark"),QStringLiteral("书签"),bar);
+    connect(mark,&QAction::triggered,this,&MainWindow::mark);
     mark->setObjectName("workspaceBookmarkAction");
-    theme::decorate(mark,"bookmark",QStringLiteral("F8：标记所选原始事件"));
+    theme::decorate(mark,"bookmark",QStringLiteral("F8 添加书签 · 下拉定位或删除"));
     mark->setShortcut(Qt::Key_F8);
     session->insertAction(sessionDivider,recordAction_);session->insertAction(sessionDivider,replayAction_);
     session->insertAction(sessionDivider,mark);
-    auto *spacer=new QWidget(bar);spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);bar->addWidget(spacer);
-    bar->addAction(preferences);bar->addSeparator();
-    armAction_=bar->addAction(theme::icon("lock"),QStringLiteral("CAN TX 锁定"),this,[this]{
+    armAction_=new QAction(theme::icon("lock"),QStringLiteral("CAN TX 锁定"),bar);
+    connect(armAction_,&QAction::triggered,this,[this]{
         if(hub_->txArmed()){stopTx();return;}
         if(!hub_->replayMode()&&hub_->externalCanTxMode()&&canDevicePanel_){
             showCanDevice(); canDevicePanel_->requestPhysicalArm();
@@ -455,10 +460,35 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     armAction_->setEnabled(false);
     armAction_->setObjectName("workspaceArmAction");
     armAction_->setToolTip(QStringLiteral("CAN 发送授权；UART 授权独立。停止 TX 会撤销两者。"));
-    auto *stop=bar->addAction(theme::icon("stop",theme::Tone::Danger),QStringLiteral("停止 TX"),this,&MainWindow::stopTx);
+    auto *stop=new QAction(theme::icon("stop",theme::Tone::Danger),QStringLiteral("停止 TX"),bar);
+    connect(stop,&QAction::triggered,this,&MainWindow::stopTx);
     stop->setObjectName("stopAllTx");stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
     theme::decorate(stop,"stop",QStringLiteral("撤销所有 CAN/UART 授权；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
+    bar->addGroup(QStringLiteral("工程"),{newProject,openProject,saveProjectAction});
+    bar->addGroup(QStringLiteral("测量"),{startAction_,viewCommands[ViewKind::Statistics]});
+    bar->addGroup(QStringLiteral("管理"),{configureDevice,manageDbc,preferences});
+    bar->addGroup(QStringLiteral("数据分析"),{viewCommands[ViewKind::Trace],viewCommands[ViewKind::Uart],viewCommands[ViewKind::Scope]});
+    bar->addGroup(QStringLiteral("记录与回放"),{recordAction_,replayAction_,mark});
+    auto *spacer=new QWidget(bar);
+    spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+    bar->addWidget(spacer);
+    bar->addGroup(QStringLiteral("发送控制"),{armAction_,stop});
     if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(armAction_)))b->setObjectName("workspaceTxState");
+    if(auto *button=qobject_cast<QToolButton*>(bar->widgetForAction(mark))){
+        auto *bookmarks=new QMenu(button);
+        connect(bookmarks,&QMenu::aboutToShow,this,[this,bookmarks]{
+            bookmarks->clear();
+            auto *previous=bookmarks->addAction(QStringLiteral("上一个书签"),this,[this]{markerStep(-1);});
+            auto *next=bookmarks->addAction(QStringLiteral("下一个书签"),this,[this]{markerStep(1);});
+            const int index=markers_.indexOf(selected_);
+            previous->setEnabled(!markers_.isEmpty() && index!=0);
+            next->setEnabled(!markers_.isEmpty() && index+1<markers_.size());
+            bookmarks->addSeparator();
+            bookmarkRemovalAction(bookmarks,selected_)->setObjectName("removeCurrentBookmark");
+        });
+        button->setMenu(bookmarks);
+        button->setPopupMode(QToolButton::MenuButtonPopup);
+    }
     // Layout commands stay with the bottom desktop tabs, never mixed into
     // the main measurement bar. Keep focus directly reachable for dense traces.
     auto *focus=desktopStrip_->addCommand("workspaceDesktopFocus",workspaceFocusAction_);
@@ -530,7 +560,6 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         }
     }
     if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(stop)))theme::setRole(b,"danger");
-    bar->setProperty("workspaceToolbarCompact",QVariant()); // All actions have now been installed.
     updateDeviceToolbarDensity();
 }
 void MainWindow::chooseWorkspaceDevice() {
@@ -698,6 +727,11 @@ void MainWindow::renameWorkspaceTreeSelection() {
 void MainWindow::removeWorkspaceTreeSelection() {
     if(!tree_||!tree_->currentItem())return;
     const auto key=tree_->currentItem()->data(0,Qt::UserRole).toString();
+    if(key.startsWith("mark:")){
+        if(tree_->currentItem()->isSelected() && !tree_->currentItem()->isHidden())
+            removeCurrentBookmark(key.mid(5).toULongLong());
+        return;
+    }
     const auto id=workspaceTreeDeviceId();
     if(const auto d=registry_.device(id)){
         int dependent=0;for(const auto &v:registry_.views())if(v.binding.startsWith(id+"/"))++dependent;
@@ -1245,24 +1279,8 @@ void MainWindow::sendWorkspaceUart(const QString &id) {
 }
 void MainWindow::updateDeviceToolbarDensity() {
     if(!deviceFirst_)return;
-    auto *bar=findChild<QToolBar*>("mainToolbar");if(!bar)return;
-    // Scale with logical width and the selected font. TX state and the stop
-    // command always retain their written labels, including on narrow screens.
-    const bool compact=width()*9 < 1020*qMax(9,qApp->font().pointSize());
-    const auto cached=bar->property("workspaceToolbarCompact");
-    if(cached.isValid()&&cached.toBool()==compact)return;
-    // Reparenting/focusing controls can update canvas actions many times.
-    // Density is a width/font decision; avoid reapplying styles or emitting
-    // accessibility-name events when neither the regime nor a label changed.
-    bar->setIconSize(compact ? QSize(16,16) : QSize(18,18));
-    for(auto *a:bar->actions()){
-        auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(a));
-        if(!b||a->isSeparator())continue;
-        const auto id=a->objectName();
-        const bool keepText=a==armAction_||id=="stopAllTx"||a==startAction_||a==recordAction_||a==replayAction_;
-        b->setToolButtonStyle((compact&&!keepText)||id=="workspacePreferences"?Qt::ToolButtonIconOnly:Qt::ToolButtonTextBesideIcon);
-    }
-    bar->setProperty("workspaceToolbarCompact",compact);
+    if(auto *bar=findChild<WorkspaceCommandBar *>("mainToolbar"))
+        bar->adaptToWindow(size());
 }
 bool MainWindow::workspaceKindVisible(ViewKind kind) const {
     for(const auto &p:registry_.views())if(p.kind==kind&&workspaceViewVisible(p.id,true))return true;
@@ -1536,7 +1554,10 @@ void MainWindow::updateWorkspaceTree() {
     }
     if(!markers_.isEmpty()){
         auto *marks=make(root,QStringLiteral("当前书签"),"group:marks","bookmark");
-        for(auto seq:markers_)make(marks,QStringLiteral("#%1 · %2").arg(seq).arg(markerLabels_.value(seq)),"mark:"+QString::number(seq),"bookmark");
+        for(auto seq:markers_){
+            auto *item=make(marks,QStringLiteral("#%1 · %2").arg(seq).arg(markerLabels_.value(seq)),"mark:"+QString::number(seq),"bookmark");
+            item->setToolTip(0,QStringLiteral("<qt>%1<br/>单击定位 · 右键或 Delete 删除书签</qt>").arg(item->text(0).toHtmlEscaped()));
+        }
     }
     for(QTreeWidgetItemIterator it(tree_);*it;++it)if((*it)->childCount())(*it)->setExpanded(!collapsed.contains((*it)->data(0,Qt::UserRole).toString()));
     if(projectSearch_) filterTree(projectSearch_->text());

@@ -33,6 +33,7 @@ target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
 add_library(radardesk_ui STATIC ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h ui/can_tx_inspector_state.h
             ui/signal_scope.cpp ui/signal_scope.h ui/dbc_browser.cpp ui/dbc_browser.h
             ui/replay_transport_strip.cpp ui/replay_transport_strip.h
+            ui/workspace_chrome.cpp ui/workspace_chrome.h
             ui/session_manager.cpp ui/session_manager.h ui/fault_trigger_panel.cpp ui/fault_trigger_panel.h
             ui/channel_stats.cpp ui/channel_stats.h ui/theme.cpp ui/theme.h ui/demo_story_panel.cpp ui/demo_story_panel.h ui/device_workspace_widgets.cpp ui/device_workspace_widgets.h ui/free_workspace_canvas.cpp ui/free_workspace_canvas.h ui/workspace_desktop_strip.cpp ui/workspace_desktop_strip.h
             ui/terminal_highlight.cpp ui/terminal_highlight.h ui/terminal_highlight_dialog.cpp ui/terminal_highlight_dialog.h
