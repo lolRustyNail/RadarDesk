@@ -262,7 +262,29 @@ try {
     $running.Dispose()
 }
 
-Run-Setup $setup 'fresh-install' 0
+# Simulate preferences left by an older installed version *before* installing
+# this version. These are the actual app's Qt native-format user keys, not
+# only a sentinel written after the installer has already completed.
+$uiPrefs='HKCU:\Software\RadarDesk\RadarDesk\ui'
+foreach ($key in @('HKCU:\Software\RadarDesk','HKCU:\Software\RadarDesk\RadarDesk',$uiPrefs)) {
+    if (!(Test-Path -LiteralPath $key)) { $null=New-Item -Path $key }
+}
+$oldPrefs=Get-ItemProperty -LiteralPath $uiPrefs
+if ($oldPrefs.PSObject.Properties.Name -contains 'fontPt' -or $oldPrefs.PSObject.Properties.Name -contains 'appearance') {
+    throw 'Upgrade preference fixture already exists; refusing to replace existing app settings.'
+}
+try {
+    $null=New-ItemProperty -LiteralPath $uiPrefs -Name 'fontPt' -PropertyType DWord -Value 11
+    $null=New-ItemProperty -LiteralPath $uiPrefs -Name 'appearance' -PropertyType String -Value 'light'
+    Run-Setup $setup 'fresh-install' 0
+    if ((Get-ItemPropertyValue -LiteralPath $uiPrefs -Name 'fontPt') -ne 11 -or
+        (Get-ItemPropertyValue -LiteralPath $uiPrefs -Name 'appearance') -cne 'light') {
+        throw 'New version installer changed existing user font or appearance preference.'
+    }
+    Write-Host 'PASS: existing version-independent native Qt font and appearance settings survived installation.'
+} finally {
+    Remove-ItemProperty -LiteralPath $uiPrefs -Name 'fontPt','appearance' -ErrorAction SilentlyContinue
+}
 $owned = @(Get-PortableTreeFiles $Package | Sort-Object)
 Assert-PortableFileSet $installed ($owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker'))
 foreach ($name in $owned) {

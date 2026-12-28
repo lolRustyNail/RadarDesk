@@ -141,7 +141,8 @@ private:
                 stopReply();redirectBytes_=0;request(next);return;
             }
             if(code!=200||r->error()!=QNetworkReply::NoError){
-                const QString issue=code>0&&code!=200?QStringLiteral("请求失败（HTTP %1）").arg(code):QStringLiteral("网络连接失败");
+                const QString issue=r->error()==QNetworkReply::TimeoutError?QStringLiteral("连接或下载超时"):
+                    code>0&&code!=200?QStringLiteral("请求失败（HTTP %1）").arg(code):QStringLiteral("网络连接失败");
                 finish(false,feedReason_.isEmpty()?QStringLiteral("更新服务器")+issue:feedReason_+QStringLiteral("，公开发布记录")+issue);
                 return;
             }

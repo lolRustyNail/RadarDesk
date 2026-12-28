@@ -2854,7 +2854,7 @@ void MainWindow::addUpdateAction(QMenu *help) {
         // The stack-child dialog must end before closing its parent.
         std::unique_ptr<updates::PendingInstall> install;
         {
-            updates::UpdateDialog dialog(this, idle);
+            updates::UpdateDialog dialog(this, idle, [this](QWidget *parent){return chooseSaveProject(false,parent);});
             if (dialog.exec() == QDialog::Accepted) install = dialog.take();
         }
         if (!install) return;

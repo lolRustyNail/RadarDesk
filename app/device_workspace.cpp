@@ -244,15 +244,17 @@ void MainWindow::chooseOpenProject() {
     QString e;
     if (!openProject(p,&e)) QMessageBox::warning(this,QStringLiteral("打开失败"),warnText(e));
 }
-void MainWindow::chooseSaveProject(bool as) {
+bool MainWindow::chooseSaveProject(bool as, QWidget *dialogParent) {
+    auto *parent=dialogParent?dialogParent:this;
     const auto path = as || projectPath_.isEmpty()
-        ? QFileDialog::getSaveFileName(this,QStringLiteral("保存 RadarDesk 工程"),
+        ? QFileDialog::getSaveFileName(parent,QStringLiteral("保存 RadarDesk 工程"),
                 projectPath_.isEmpty()?QStringLiteral("RadarDesk.rdp"):projectPath_,
                 QStringLiteral("RadarDesk project (*.rdp)"))
         : projectPath_;
-    if(path.isEmpty())return;
+    if(path.isEmpty())return false;
     QString e;
-    if(!saveProject(path,&e)) QMessageBox::warning(this,QStringLiteral("保存失败"),warnText(e));
+    if(!saveProject(path,&e)){QMessageBox::warning(parent,QStringLiteral("保存失败"),warnText(e));return false;}
+    return true;
 }
 void MainWindow::openLegacyDemo() {
     // This is a separate synthetic-only top-level window, not a mode switch.

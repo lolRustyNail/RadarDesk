@@ -248,7 +248,7 @@ class MainWindow final : public QMainWindow {
     void resetWorkspaceViewBinding(ManagedView &);
     void sendWorkspaceUart(const QString &id);
     void chooseOpenProject();
-    void chooseSaveProject(bool as = false);
+    bool chooseSaveProject(bool as = false, QWidget *dialogParent = nullptr);
     void replaceWorkspaceRegistry(const WorkspaceRegistry &);
     bool validateWorkspaceRegistry(const WorkspaceRegistry &, QString *error) const;
     void openLegacyDemo();
