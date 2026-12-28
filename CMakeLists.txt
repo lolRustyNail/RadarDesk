@@ -248,6 +248,23 @@ if(BUILD_TESTING)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
 
+    # Diagnostic branch only; not a packaging/release input. Original test stays unchanged.
+    add_executable(tx_source_drafts_diagnostic_tests tests/tx_source_drafts_diagnostic.cpp)
+    target_link_libraries(tx_source_drafts_diagnostic_tests PRIVATE radardesk_ui)
+    add_test(NAME tx_source_drafts_diagnostic_tests COMMAND tx_source_drafts_diagnostic_tests)
+    set_tests_properties(tx_source_drafts_diagnostic_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
+
+    # Run exactly the original executable repeatedly under the existing hosted
+    # Windows/Linux environment; keep all assertions and timeouts unchanged.
+    foreach(rd_diag_repeat RANGE 1 30)
+        add_test(NAME tx_source_drafts_original_repeat_${rd_diag_repeat} COMMAND tx_source_drafts_tests)
+        set_tests_properties(tx_source_drafts_original_repeat_${rd_diag_repeat} PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
+    endforeach()
+    foreach(rd_diag_repeat RANGE 1 20)
+        add_test(NAME tx_source_drafts_observer_repeat_${rd_diag_repeat} COMMAND tx_source_drafts_diagnostic_tests)
+        set_tests_properties(tx_source_drafts_observer_repeat_${rd_diag_repeat} PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
+    endforeach()
+
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx")
     set_property(TEST tx_panel_tests APPEND PROPERTY ENVIRONMENT
         "RD_MANAGED_TX_SCREENSHOT=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx/managed-editor.png")
