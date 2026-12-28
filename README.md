@@ -1,5 +1,6 @@
 # RadarDesk 0.10.7-preview · Bundled ZLG 200U and configurable Windows installation
 
+- Integrated Codex's reviewed UI cleanup: concise offline controls, distinct instrument icons and labels, clearer empty/replay states, and compact Trace/terminal telemetry without hiding nonzero errors. The ZLG bundled SDK check and explicit hardware/TX gates remain intact.
 - Windows x64 builds enable the pinned official ZLG USBCANFD-200U adapter by default. The complete portable ZIP and installer include the reviewed vendor DLLs/configuration subset and original BSD-style notice; the device panel checks the exact application-local SDK automatically. No SDK file picker is required for normal use.
 - The installer offers a base-folder choice and shows the actual version-specific subfolder; a desktop shortcut is selected by default and can be deselected. Start menu, version isolation and preservation of prior versions/settings/project files remain. A ZLG device is never automatically opened or sent data.
 - The Microsoft VC++ 2013 **x64** runtime and applicable ZLG device driver remain separate vendor prerequisites, not redistributed or silently installed. Missing prerequisites are reported. The standard native offline tests do not certify real hardware, bus behavior or cross-version update installation.
