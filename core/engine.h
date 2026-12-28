@@ -51,6 +51,12 @@ struct ReplaySources {
     bool uartLimited = false, uartUnselectable = false;
     bool canHintsLimited = false, uartHintsLimited = false;
 };
+// A bounded snapshot of the chosen ordinary source, not an integrity proof.
+struct RecoverySource {
+    QString path;
+    qint64 bytes = 0;
+    QByteArray identity;
+};
 struct RecoveryResult {
     quint64 eventCount = 0;
     qint64 prefixBytes = 0;
@@ -218,6 +224,12 @@ class EventHub : public QObject {
     // Original recording is never modified; unknown original losses are labeled.
     static bool recoverPrefix(const QString &input, const QString &output, RecoveryResult *result = nullptr,
                               QString *error = nullptr);
+    static bool inspectRecoverySource(const QString &, RecoverySource *, QString *error = nullptr);
+    static bool beginRecoveredPrefix(const QString &, QTemporaryFile &, QString *error = nullptr);
+    static bool writeRecoveredPrefix(const RecoverySource &, int borrowedFd, RecoveryResult *,
+                                     QString *error = nullptr, ReplayCancel = {}, ReplayProgress = {});
+    static bool publishRecoveredPrefix(const RecoverySource &, QTemporaryFile &, const QString &,
+                                       QString *error = nullptr);
     void leaveReplay();
     quint64 droppedCount() const;
     quint64 totalCount() const;
