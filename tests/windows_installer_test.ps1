@@ -167,10 +167,13 @@ if ($entry.InstallLocation -ine $installed -or $entry.DisplayVersion -cne $versi
     $entry.UninstallString -ine ('"' + (Join-Path $installed 'Uninstall.exe') + '"') -or
     !(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Incorrect per-user uninstall entry or Start menu shortcut.' }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-if ($link.TargetPath -ine (Join-Path $installed 'RadarDesk.exe')) { throw 'Start menu shortcut target mismatch.' }
+if ($link.TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or $link.WorkingDirectory -ine $installed) {
+    throw 'Start menu shortcut target or working directory mismatch.'
+}
 if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe')) {
-    throw 'Default desktop shortcut is missing or points to the wrong version.'
+    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).WorkingDirectory -ine $installed) {
+    throw 'Default desktop shortcut target or working directory mismatch.'
 }
 Write-Host 'PASS: default path, exact payload, per-user registration, and version-specific Start menu and desktop shortcuts.'
 
@@ -192,6 +195,39 @@ if ($smokeText -notmatch 'DEVICE WORKSPACE checks 63 ALL PASS' -or $smokeText -n
     throw 'Installed native offline workspace failed.'
 }
 Write-Host 'PASS: direct installed qwindows version and native offline workspace, no development kit.'
+
+
+# Investigate the exact shortcut bytes separately from target resolution,
+# including Windows Installer's native hash in the same signed-DWORD format
+# as the NSIS System plug-in. These probes never write or resolve a link.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RDInstallerHashProbe {
+    [StructLayout(LayoutKind.Sequential)]
+    struct HashInfo { public uint Size; public int W1,W2,W3,W4; }
+    [DllImport("msi.dll", CharSet=CharSet.Unicode)]
+    static extern uint MsiGetFileHashW(string path, uint flags, ref HashInfo h);
+    public static string Get(string path) {
+        HashInfo h=new HashInfo(); h.Size=(uint)Marshal.SizeOf(typeof(HashInfo));
+        uint result=MsiGetFileHashW(path,0,ref h);
+        return result!=0 ? "ERROR:"+result : h.W1+":"+h.W2+":"+h.W3+":"+h.W4;
+    }
+}
+'@
+function Show-ShortcutState([string]$Label, $Entry) {
+    foreach ($item in @(@{Path=$shortcut; Field='StartShortcut'}, @{Path=$desktop; Field='DesktopShortcut'})) {
+        $p=$item.Path
+        $exists=Test-Path -LiteralPath $p -PathType Leaf
+        $expectedPath=$Entry.($item.Field+'Path')
+        $expectedHash=$Entry.($item.Field+'Hash')
+        $hash=if ($exists) {[RDInstallerHashProbe]::Get($p)} else {'missing'}
+        $sha=if ($exists) {(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash} else {'missing'}
+        Write-Host "Shortcut $Label $($item.Field): exists=$exists registeredPathMatches=$($expectedPath -ieq $p) expectedHash=$expectedHash measuredHash=$hash sha256=$sha"
+    }
+}
+$shortcutEvidence=Get-ItemProperty -LiteralPath $reg
+Show-ShortcutState 'before-default-uninstall' $shortcutEvidence
 
 # Prove uninstall only removes owned files. Create synthetic unknown files
 # and previous-version sibling, plus a uniquely named preference marker.
@@ -220,10 +256,17 @@ try {
     foreach ($name in $owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker')) {
         if (Test-Path -LiteralPath (Join-Path $installed $name)) { throw "Owned file was not removed: $name" }
     }
-    if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop) -or
-        [IO.File]::ReadAllText($unknownFile) -cne 'synthetic user project' -or
-        [IO.File]::ReadAllText($previousFile) -cne 'synthetic old version' -or
-        (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName) -cne 'must remain') {
+    $state = [ordered]@{
+        RegistryAbsent = !(Test-Path -LiteralPath $reg)
+        StartShortcutAbsent = !(Test-Path -LiteralPath $shortcut)
+        DesktopShortcutAbsent = !(Test-Path -LiteralPath $desktop)
+        UnknownPreserved = (Test-Path -LiteralPath $unknownFile -PathType Leaf) -and [IO.File]::ReadAllText($unknownFile) -ceq 'synthetic user project'
+        PreviousPreserved = (Test-Path -LiteralPath $previousFile -PathType Leaf) -and [IO.File]::ReadAllText($previousFile) -ceq 'synthetic old version'
+        SettingsPreserved = (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName -ErrorAction SilentlyContinue) -ceq 'must remain'
+    }
+    Write-Host ("Default uninstall checks: " + ($state | ConvertTo-Json -Compress))
+    Show-ShortcutState 'after-default-uninstall' $shortcutEvidence
+    if ($state.Values -contains $false) {
         throw 'Uninstall did not preserve unknown files, previous version and settings or left registration.'
     }
     Write-Host 'PASS: uninstalled only owned files and own registration; unknown files, previous version and preferences preserved.'
@@ -276,6 +319,7 @@ if ([IO.File]::ReadAllText($desktop) -cne 'unrelated fixture' -or (Test-Path -Li
 Run-Setup $setup 'custom-install-no-desktop' 0 ('/S /NODESKTOP /D=' + $customRoot)
 if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $custom -or
     (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $customExe -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).WorkingDirectory -ine $custom -or
     !(Test-Path -LiteralPath $customMarker) -or [IO.File]::ReadAllText($desktop) -cne 'unrelated fixture') {
     throw 'Custom install registration, shortcut, marker or desktop opt-out mismatch.'
 }
@@ -396,8 +440,10 @@ try {
 $target = Join-Path $uiInstall 'RadarDesk.exe'
 if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
     (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).TargetPath -ine $target -or
-    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $target) {
-    throw 'Interactive directory choice or version-specific shortcuts did not match installed executable.'
+    (New-Object -ComObject WScript.Shell).CreateShortcut($desktop).WorkingDirectory -ine $uiInstall -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ine $target -or
+    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).WorkingDirectory -ine $uiInstall) {
+    throw 'Interactive directory choice, shortcut target or working directory did not match installed version.'
 }
 Run-Setup (Join-Path $uiInstall 'Uninstall.exe') 'interactive-cleanup' 0
 $deadline=[DateTime]::UtcNow.AddSeconds(60)

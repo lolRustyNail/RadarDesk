@@ -406,12 +406,13 @@ Section "RadarDesk" SEC_MAIN
   CreateShortcut "$PLUGINSDIR\RadarDesk.lnk" "$INSTDIR\RadarDesk.exe" "" "$INSTDIR\RadarDesk.exe" 0
   IfErrors payload_failed
   ; CopyFile's fail-if-exists flag protects even a concurrent shortcut creator.
-  Push "$PLUGINSDIR\RadarDesk.lnk"
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_SHORTCUT}",i 1)i .r0'
+  StrCmp $0 0 payload_failed
+  ; Fingerprint the destination file, rather than the temporary source.
+  Push "${RD_SHORTCUT}"
   Call ShortcutFingerprint
   Pop $7
   StrCmp $7 "" payload_failed
-  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_SHORTCUT}",i 1)i .r0'
-  StrCmp $0 0 payload_failed
   WriteRegStr HKCU "${RD_KEY}" "StartShortcutPath" "${RD_SHORTCUT}"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "StartShortcutHash" "$7"
@@ -421,6 +422,10 @@ Section "RadarDesk" SEC_MAIN
   IfErrors payload_failed
   System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_DESKTOP}",i 1)i .r0'
   StrCmp $0 0 payload_failed
+  Push "${RD_DESKTOP}"
+  Call ShortcutFingerprint
+  Pop $7
+  StrCmp $7 "" payload_failed
   WriteRegStr HKCU "${RD_KEY}" "DesktopShortcutPath" "${RD_DESKTOP}"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "DesktopShortcutHash" "$7"
@@ -545,14 +550,16 @@ Section "Uninstall"
   ; again immediately before touching any payload, not only during startup.
   Call un.ValidateRegisteredTarget
   Call un.CheckRadarDeskStopped
+  ; Inspect the exact registered links while their target executable still
+  ; exists, before the shell can update tracking for a missing target.
+  !insertmacro DeleteOwnedShortcut "$SMPROGRAMS\RadarDesk" "${RD_SHORTCUT}" StartShortcut
+  !insertmacro DeleteOwnedShortcut "$DESKTOP" "${RD_DESKTOP}" DesktopShortcut
   ; Exactly the generated owned files, no recursive delete of any directory.
   !include "${UNINSTALL_INCLUDE}"
   ClearErrors
   Delete "$INSTDIR\installed.marker"
   IfErrors uninstall_failed
   Delete "$INSTDIR\Uninstall.exe"
-  !insertmacro DeleteOwnedShortcut "$SMPROGRAMS\RadarDesk" "${RD_SHORTCUT}" StartShortcut
-  !insertmacro DeleteOwnedShortcut "$DESKTOP" "${RD_DESKTOP}" DesktopShortcut
   DeleteRegKey HKCU "${RD_KEY}"
   ; Leave the shared Start menu group intact for older versions.
   RMDir "$INSTDIR"
