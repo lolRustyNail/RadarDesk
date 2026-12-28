@@ -49,6 +49,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native configuration failed; never fabricate CMakeCache.' }
           $null = New-Item -ItemType Directory -Path 'build-msvc/bin/Release' -Force
           Copy-Item -LiteralPath $exe -Destination 'build-msvc/bin/Release/RadarDesk.exe'
+          # Replicate the exact immutable CMake post-build vendor copy for
+          # this diagnostic-only reused EXE; package staging re-verifies bytes.
+          . ./scripts/windows-portable-common.ps1
+          foreach ($name in $PortableZlgHashes.Keys) {
+            if ($name -ceq 'licenses/zlg/zlgcan License.txt') { continue }
+            $src = Join-Path 'third_party/zlg/200u-x64' $name
+            if ((Get-PortableHash $src) -cne $PortableZlgHashes[$name]) { throw "Vendor hash mismatch: $name" }
+            $dest = Join-Path 'build-msvc/bin/Release' $name
+            $null = New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent)
+            Copy-Item -LiteralPath $src -Destination $dest
+          }
+
           Copy-Item -LiteralPath '../package-fix/scripts/stage-windows-portable.ps1' -Destination 'scripts/stage-windows-portable.ps1'
           ./scripts/stage-windows-portable.ps1 -Output "$env:RUNNER_TEMP/radardesk-portable" -QtPrefix "$env:QT_ROOT_DIR"
           ./tests/windows_portable_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Scratch "$env:RUNNER_TEMP/radardesk-portable-probe"
