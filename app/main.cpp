@@ -1285,9 +1285,22 @@ int main(int argc, char **argv) {
                       "Native DBC physical-value preview");
                 auto *mode = w.findChild<QComboBox *>("txMode");
                 auto *raw = w.findChild<QLineEdit *>("txRawHex");
+                auto *rawId = w.findChild<QLineEdit *>("txId");
+                auto *rawIdFormat = w.findChild<QComboBox *>("txIdFormat");
+                auto *rawFrame = w.findChild<QComboBox *>("txFrameFormat");
                 auto *save = w.findChild<QPushButton *>("txAddJob");
-                if (doSmoke && mode && raw && save) {
+                if (doSmoke)
+                    check(mode && raw && rawId && rawIdFormat && rawFrame && save,
+                          "Native RAW editor identity and format controls exist");
+                if (doSmoke && mode && raw && rawId && rawIdFormat && rawFrame && save) {
                     mode->setCurrentIndex(1);
+                    check(rawId->text().isEmpty() && !save->isEnabled(),
+                          "Native RAW source does not inherit DBC identity");
+                    rawIdFormat->setCurrentIndex(0);
+                    rawFrame->setCurrentText(QStringLiteral("CAN FD"));
+                    check(rawFrame->currentIndex() == 0 && rawIdFormat->currentIndex() == 0,
+                          "Native input explicitly selects a standard CAN FD frame");
+                    rawId->setText("0x456");
                     raw->setText("00 01 02 03 04 05 06 07 08");
                     check(!save->isEnabled(), "Native invalid FD length rejected");
                     raw->setText("01 02 03 04");
