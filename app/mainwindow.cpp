@@ -1463,6 +1463,8 @@ void MainWindow::buildTree() {
             } else if (act.startsWith("view:")) showWorkspaceView(act.mid(5));
             else if (act.startsWith("custom:")) applyNamedWorkspace(act.mid(7));
             else if (act.startsWith("mark:")) {
+                // A Ctrl+click that deselects the bookmark is not an instruction to seek.
+                if(!item->isSelected())return;
                 goMarker(act.mid(5).toULongLong());
                 // Bringing the source window forward can take focus and a
                 // replay seek can rebuild the tree. Keep Delete tree-scoped.

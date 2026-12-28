@@ -52,6 +52,7 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
+#include <QItemSelectionModel>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -59,6 +60,16 @@
 
 namespace rd {
 namespace {
+// Runtime-only Explorer identity; never serialized. A weak handle prevents a tree cell from
+// keeping an archive alive. Seeking within the same archive keeps this owner, reopening does not.
+struct ExplorerBookmarkItem final : QTreeWidgetItem {
+    using QTreeWidgetItem::QTreeWidgetItem;
+    std::weak_ptr<const EventHub::ReplayArchive> archive;
+    QString file;
+    quint64 liveScene=0, seq=0;
+    qint64 ns=-1;
+    bool replay=false;
+};
 struct ViewInfo { ViewKind kind; const char *id; const char *name; const char *icon; const char *hint; };
 const ViewInfo views[] = {
     {ViewKind::Trace,"trace","CAN 接收 · 报文监视","trace","按通道监视原始帧或固定 ID；方向可筛选 RX / TX；仅改变显示"},
@@ -1457,15 +1468,40 @@ void MainWindow::updateWorkspaceTree() {
       projectSearch_->text()+QString::number(int(theme::currentAppearance()));
     if(signature==workspaceTreeSignature_)return;
     workspaceTreeSignature_=signature;
-    QString selected=tree_->currentItem()?tree_->currentItem()->data(0,Qt::UserRole).toString():QString();
+    const auto archive=hub_->replayArchive();
+    const bool replay=hub_->replayMode();
+    const auto restorableKey=[&](QTreeWidgetItem *item)->QString {
+        if(!item)return {};
+        const auto key=item->data(0,Qt::UserRole).toString();
+        if(!key.startsWith("mark:"))return key;
+        const auto *m=dynamic_cast<const ExplorerBookmarkItem*>(item);
+        if(!m || m->replay!=replay || !m->seq || key!=QStringLiteral("mark:%1").arg(m->seq) ||
+           m->ns<0 || markerTimes_.value(m->seq,-1)!=m->ns)return {};
+        if(replay) return archive && m->archive.lock()==archive && !m->file.isEmpty() && m->file==markSession_ ? key : QString();
+        return m->liveScene==sceneGeneration_ ? key : QString();
+    };
+    // Focus and selection are independent: refreshing must not reselect a Ctrl-deselected row.
+    const auto current=restorableKey(tree_->currentItem());
+    QSet<QString> selected;
+    for(auto *item:tree_->selectedItems()) {
+        const auto key=restorableKey(item);
+        if(!key.isEmpty())selected.insert(key);
+    }
     QSet<QString> collapsed;
     for(QTreeWidgetItemIterator it(tree_);*it;++it)if((*it)->childCount()&&!(*it)->isExpanded())collapsed.insert((*it)->data(0,Qt::UserRole).toString());
     QSignalBlocker block(tree_);tree_->clear();
     auto make=[&](QTreeWidgetItem *parent,const QString &label,const QString &key,const QString &glyph,theme::Tone tone=theme::Tone::Neutral){
-        auto *item=parent?new QTreeWidgetItem(parent,QStringList{label}):new QTreeWidgetItem(tree_,QStringList{label});
+        QTreeWidgetItem *item;
+        if(key.startsWith("mark:")) {
+            auto *m=new ExplorerBookmarkItem(parent,QStringList{label});
+            m->seq=key.mid(5).toULongLong();m->ns=markerTimes_.value(m->seq,-1);
+            m->replay=replay;m->archive=archive;m->file=markSession_;m->liveScene=sceneGeneration_;
+            item=m;
+        } else item=parent?new QTreeWidgetItem(parent,QStringList{label}):new QTreeWidgetItem(tree_,QStringList{label});
         item->setData(0,Qt::UserRole,key);item->setIcon(0,theme::icon(glyph,tone));item->setToolTip(0,label);
         if(key.startsWith("group:")){auto f=item->font(0);f.setBold(true);item->setFont(0,f);}
-        if(key==selected)tree_->setCurrentItem(item);
+        if(key==current)tree_->setCurrentItem(item,0,QItemSelectionModel::NoUpdate);
+        if(selected.contains(key))item->setSelected(true);
         return item;
     };
     auto *root=make(nullptr,projectPath_.isEmpty()?QStringLiteral("未命名工程"):QFileInfo(projectPath_).completeBaseName(),"group:project","project");

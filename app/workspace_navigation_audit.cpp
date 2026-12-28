@@ -71,9 +71,9 @@ bool reachable(QWidget *outer,QWidget *inner) {
     auto *hit=outer->childAt(pt);
     return hit&&(hit==inner||inner->isAncestorOf(hit));
 }
-void mouse(QWidget *widget,QEvent::Type type,const QPoint &p,Qt::MouseButton button=Qt::LeftButton){
+void mouse(QWidget *widget,QEvent::Type type,const QPoint &p,Qt::MouseButton button=Qt::LeftButton,Qt::KeyboardModifiers mods=Qt::NoModifier){
     QMouseEvent event(type,QPointF(p),QPointF(widget->mapToGlobal(p)),button,
-        type==QEvent::MouseButtonRelease?Qt::NoButton:button,Qt::NoModifier);
+        type==QEvent::MouseButtonRelease?Qt::NoButton:button,mods);
     QApplication::sendEvent(widget,&event);
 }
 bool click(QWidget *w,const QPoint &p) {
@@ -388,6 +388,35 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     if(!check(pickMenu([&]{return click(mark,toolPoint(mark,true));},"removeCurrentBookmark",&stale),
               "actual toolbar arrow opens bookmark dropdown, capture guarded stale action"))return 1;
     if(!check(open(b)&&createMark(seq1)&&createMark(seq2),"create identical seq/time marks in second independent archive"))return 1;
+    const auto selectedMark=[&](quint64 seq){auto *m=markItem(tree,seq);
+        return m && m==tree->currentItem() && m->isSelected() && tree->selectedItems().size()==1;};
+    const auto treeDelete=[&]{w.activateWindow();tree->setFocus(Qt::OtherFocusReason);settle(60);key(tree,Qt::Key_Delete);};
+    if(!check(markClick(tree,seq1) && selectedMark(seq1) && open(a) && !selectedMark(seq1) && markItem(tree,seq1),
+             "distinct archives with identical raw bytes/sequence/time never inherit Explorer bookmark selection"))return 1;
+    treeDelete();
+    if(!check(markItem(tree,seq1)&&markItem(tree,seq2)&&idle(w),"Delete without a new selection cannot remove A's same-number bookmark"))return 1;
+    if(!check(markClick(tree,seq2) && selectedMark(seq2),"explicit mark click still resolves A's row"))return 1;
+    const auto same=w.hub()->replayArchive();
+    w.hub()->seekReplay(w.hub()->replayDurationNs());settle(60);
+    if(!check(same && w.hub()->replayArchive()==same && selectedMark(seq2) && clickTrace(w,seq1) && w.selectedSeq()==seq1,
+          "same-archive seek preserves valid tree selection; a separate raw event can become current"))return 1;
+    const auto where=markPoint(tree,seq2);if(!where)return 1;
+    mouse(tree->viewport(),QEvent::MouseButtonPress,*where,Qt::LeftButton,Qt::ControlModifier);
+    mouse(tree->viewport(),QEvent::MouseButtonRelease,*where,Qt::LeftButton,Qt::ControlModifier);settle(50);
+    if(!check(tree->selectedItems().isEmpty() && w.selectedSeq()==seq1 && w.renameWorkspaceView("trace","Trace / 只读",&error) &&
+              tree->selectedItems().isEmpty(),"Ctrl+deselect a bookmark: no seek or synthetic selection after rebuild"))return 1;
+    treeDelete();
+    if(!check(markItem(tree,seq2)&&markClick(tree,seq2)&&selectedMark(seq2)&&open(a)&&!selectedMark(seq2),
+              "empty Delete is inert; even reopening the same path creates a distinct immutable archive"))return 1;
+    const auto isolatedProject=dir.filePath("identity.rdp");
+    if(!check(w.saveProject(isolatedProject,&error),"save independent operator bookmarks in the project: "+error))return 1;
+    w.hub()->leaveReplay();settle();
+    if(!check(w.openProject(isolatedProject,&error) && !w.hub()->replayMode(),"reopen saved project without starting playback: "+error))return 1;
+    if(!check(open(a) && !selectedMark(seq1) && markItem(tree,seq1) && markItem(tree,seq2),
+              "reopening A restores A's saved marks without an inherited selection"))return 1;
+    if(!check(open(b) && !selectedMark(seq1) && markItem(tree,seq1) && markItem(tree,seq2) &&
+              sha(a)==originalHash && sha(b)==originalHash && idle(w),
+              "reopening B restores exactly B's saved marks with unchanged originals and TX locked"))return 1;
     // Late queued action from previous popup must not delete the new session.
     if(stale)stale->trigger();
     check(stale&&markItem(tree,seq1)&&markItem(tree,seq2),"stale first-session popup cannot delete same seq/time in second session");
