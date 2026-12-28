@@ -178,17 +178,14 @@ int main(int argc, char **argv) {
     if(parser.isSet(zlgPackageCheck)) {
         rd::EventHub hub;
         rd::drivers::CanDevicePanel panel(&hub);
-        auto *status=panel.findChild<QLabel *>("canSdkStatus");
-        auto *path=panel.findChild<QLineEdit *>("canSdkPath");
-        auto *advanced=panel.findChild<QPushButton *>("canSdkAdvanced");
+        auto *channel=panel.findChild<QCheckBox *>("canChannel0Enabled");
         auto *mode=panel.findChild<QComboBox *>("canBusMode");
         QString details, error, runtimeError;
         const bool files=rd::drivers::inspectZlgDeployment(rd::drivers::bundledZlgLibraryPath(), &details, &error);
         const bool runtime=rd::drivers::inspectZlgSystemRuntime(&runtimeError);
-        const bool ok=rd::drivers::zlgBackendBuilt()&&files&&path&&advanced&&status&&mode&&
-            path->text()==rd::drivers::bundledZlgLibraryPath()&&!advanced->isChecked()&&
-            status->text().contains(QStringLiteral("只读文件检查通过"))&&
-            (runtime||(!runtimeError.isEmpty()&&status->text().contains(runtimeError)))&&
+        const bool ok=rd::drivers::zlgBackendBuilt()&&rd::drivers::prepareZlgWorkingDirectory()&&
+            files&&channel&&channel->isChecked()&&mode&&!panel.findChild<QWidget *>("canSdkPath")&&
+            (runtime||!runtimeError.isEmpty())&&
             mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&
             !panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive()&&!panel.physicalTxArmed();
         qInfo().noquote()<<"RADARDESK ZLG PACKAGE"<<(ok?"PASS":"FAIL")
@@ -212,6 +209,12 @@ int main(int argc, char **argv) {
                           parser.isSet(uiAudit) || parser.isSet(highlightAudit) || parser.isSet(compactAudit) ||
                           parser.isSet(txInspectorAudit) || parser.isSet(dbcProvenanceAudit) || parser.isSet(sessionResultAudit);
     app.setProperty("radarTestMode", testMode);
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+    // Launchers and shortcuts may supply an unrelated working directory.
+    // Set this once at startup, never during an active device session.
+    if (!testMode && rd::drivers::zlgBackendBuilt() && !rd::drivers::prepareZlgWorkingDirectory())
+        qWarning() << "Cannot set the ZLG working directory, hardware access will remain blocked.";
+#endif
     QSettings uiPreferences;
     const QString requested = parser.isSet(appearance) ? parser.value(appearance).trimmed().toLower()
                               : testMode               ? QStringLiteral("dark")
@@ -663,10 +666,9 @@ int main(int argc, char **argv) {
             auto *dock = w.findChild<QDockWidget *>("canDeviceDock");
             auto *panel = w.findChild<rd::drivers::CanDevicePanel *>();
             auto *start = panel ? panel->findChild<QPushButton *>("canStart") : nullptr;
-            auto *probe = panel ? panel->findChild<QPushButton *>("canSdkProbe") : nullptr;
-            auto *path = panel ? panel->findChild<QLineEdit *>("canSdkPath") : nullptr;
-            check(dock && dock->isVisible() && panel && start && probe && path,
-                  "Native panel exposes explicit path and receive-only controls");
+            check(dock && dock->isVisible() && panel && start &&
+                  panel->findChild<QCheckBox *>("canChannel0Enabled") && !panel->findChild<QWidget *>("canSdkPath"),
+                  "Device panel exposes interface controls without a library picker");
             check(w.hub()->isMockRunning() && !w.hub()->externalCanActive() && start && !start->isEnabled(),
                   "No implicit physical open and Mock blocks real connection");
             auto *measurement = w.findChild<QAction *>("measurementToggle");
@@ -681,31 +683,19 @@ int main(int argc, char **argv) {
             bool badMade = bad.open(QIODevice::WriteOnly) &&
                            bad.write("SYNTHETIC NON-DLL TEST") == QByteArray("SYNTHETIC NON-DLL TEST").size();
             bad.close();
-            if (path)
-                path->setText(invalid);
-            if (probe)
-                probe->click();
-            wait(80);
-            check(badMade && start && !start->isEnabled() && !w.hub()->externalCanActive(),
-                  "Actual invalid SDK file rejected and cannot start");
+            QString probeDetail, probeError;
+            check(badMade && !rd::drivers::inspectZlgDeployment(invalid, &probeDetail, &probeError) &&
+                  !probeError.isEmpty() && !w.hub()->externalCanActive(),
+                  "Invalid deployment rejected without device access");
             if (!sdk.isEmpty()) {
                 QString detail, why;
                 bool valid = rd::drivers::inspectZlgSdk(sdk, &detail, &why);
-                if (path)
-                    path->setText(sdk);
-                if (probe)
-                    probe->click();
-                wait(100);
                 check(valid && !w.hub()->externalCanActive() && !panel->isBusy() && !w.hub()->txArmed(),
                       "Actual explicit official SDK file-only probe passes, never loads a DLL: " +
                           (valid ? detail : why));
                 if (!rd::drivers::zlgBackendBuilt())
                     check(start && !start->isEnabled(),
                           "Unavailable platform remains disabled after valid official SDK probe");
-            } else {
-                if (path)
-                    path->clear();
-                wait(30);
             }
             check(!panel->isReceiving() && !w.hub()->externalCanActive() && !w.hub()->txArmed(),
                   "No device or DLL execution in GUI smoke");

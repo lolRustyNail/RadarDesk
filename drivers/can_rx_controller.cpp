@@ -349,7 +349,7 @@ void CanRxController::run(const std::shared_ptr<Worker> &w, BackendFactory facto
                 else {
                     std::lock_guard<std::mutex> lock(w->mutex);
                     w->opened = true;
-                    w->detail = clip(info.deviceDescription + QStringLiteral(" · ") + info.sdkDescription);
+                    w->detail = clip(info.deviceDescription);
                 }
             }
         }

@@ -160,6 +160,12 @@ bool inspectZlgDeployment(const QString &path, QString *details, QString *error)
 QString bundledZlgLibraryPath() {
     return QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("zlgcan.dll"));
 }
+bool prepareZlgWorkingDirectory() {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString canonical = QDir(appDir).canonicalPath();
+    return explicitLocalPath(appDir) && !canonical.isEmpty() && samePath(appDir, canonical) &&
+           QDir::setCurrent(canonical) && samePath(QDir::current().canonicalPath(), canonical);
+}
 
 bool inspectZlgSystemRuntime(QString *error) {
     if (error) error->clear();
