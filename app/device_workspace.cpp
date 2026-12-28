@@ -1450,7 +1450,7 @@ void MainWindow::updateWorkspaceTree() {
                 detail+=QStringLiteral("\n工程逻辑通道 %1 的 DBC：").arg(ep.channel)+
                         (failed?tx_->configuredDbcPath(ep.channel)+QStringLiteral("（映射加载失败）"):
                          mapped.isEmpty()?QStringLiteral("未映射"):mapped)+
-                        QStringLiteral("\n右键可选择或更换 DBC，同名逻辑通道共用映射。");
+                        QStringLiteral("\n右键可选择或更换 DBC；映射随工程保存，不绑定某台硬件。");
             }
             auto *item=make(node,label,"endpoint:"+ep.id,"connect",up?theme::Tone::Success:theme::Tone::Muted);
             item->setToolTip(0,QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace('\n',QStringLiteral("<br>"))));

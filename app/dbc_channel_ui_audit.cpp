@@ -163,10 +163,11 @@ int runDbcChannelUiAudit(MainWindow &w){
               "actual dictionary button and Open commit only CAN0; status and replace action refresh"))return 1;
     QString dev,dev2,serial,eth,e;
     if(!check(w.addWorkspaceDevice(DeviceKind::Zlg200U,"Offline A",{},0,&dev,&e)&&
-              w.addWorkspaceDevice(DeviceKind::Zlg200U,"Offline B",{},1,&dev2,&e)&&
               w.addWorkspaceDevice(DeviceKind::Serial,"Offline UART","COM71",0,&serial,&e)&&
               w.addWorkspaceDevice(DeviceKind::EthernetPlanned,"Offline planned",{},0,&eth,&e)&&idle(),
-              "two offline CAN profiles, serial and planned device; no opens: "+e))return 1;
+              "offline CAN, serial and planned profiles; no opens: "+e))return 1;
+    check(!w.addWorkspaceDevice(DeviceKind::Zlg200U,"Unsupported second adapter",{},1,&dev2,&e)&&idle(),
+          "project still enforces its one-ZLG-profile limit");
     auto *tree=w.findChild<QTreeWidget*>("projectTree");
     if(tree&&!tree->isVisible()){if(auto *dock=w.findChild<QDockWidget*>("projectDock"))dock->show();}
     settle();
@@ -175,29 +176,33 @@ int runDbcChannelUiAudit(MainWindow &w){
             return QStringLiteral("endpoint:")+ep.id;
         return QString();
     };
-    const auto k0=epKey(dev,"CAN0"),k1=epKey(dev,"CAN1"),kOther=epKey(dev2,"CAN1");
+    const auto k0=epKey(dev,"CAN0"),k1=epKey(dev,"CAN1");
     const auto choose=[&](Interaction &s,const QString &key){s.needMenu=true;return s.run([&]{return contextMenu(tree,key);});};
     Interaction can1;can1.channel="CAN1";can1.path=b;
     if(!check(choose(can1,k1)&&can1.menuText.contains(QStringLiteral("导入"))&&matches("CAN1",b,hashB)&&
               matches("CAN0",a,hashA)&&combo->currentText()=="CAN1"&&status->text().contains("Beta.dbc")&&idle(),
               "CAN1 real endpoint context menu directly opens CAN1 chooser; identical CAN IDs keep independent definitions"))return 1;
-    auto *one=item(tree,k1),*other=item(tree,kOther),*zero=item(tree,k0);
-    check(one&&other&&zero&&one->text(0).contains("Beta.dbc")&&other->text(0).contains("Beta.dbc")&&
+    auto *one=item(tree,k1),*zero=item(tree,k0);
+    check(one&&zero&&one->text(0).contains("Beta.dbc")&&
           zero->text(0).contains("Alpha.dbc")&&one->data(0,Qt::AccessibleTextRole).toString().contains(b),
-          "tree displays current mapping; same logical channel shared across adapters, full path accessible");
+          "tree displays independent effective CAN0/CAN1 mappings; full path accessible");
     Interaction cancel;cancel.channel="CAN1";
-    check(choose(cancel,kOther)&&cancel.menuText.contains(QStringLiteral("更换"))&&matches("CAN1",b,hashB)&&matches("CAN0",a,hashA)&&idle(),
-          "cancel from the second adapter preserves both definitions and idle state");
+    check(choose(cancel,k1)&&cancel.menuText.contains(QStringLiteral("更换"))&&matches("CAN1",b,hashB)&&matches("CAN0",a,hashA)&&idle(),
+          "cancel on the mapped CAN1 endpoint preserves both definitions and idle state");
     Interaction invalid;invalid.channel="CAN1";invalid.path=bad;invalid.expectError=true;
     check(choose(invalid,k1)&&matches("CAN1",b,hashB)&&matches("CAN0",a,hashA)&&idle(),
           "malformed replacement reports CAN1 only; original definitions survive");
     Interaction replace;replace.channel="CAN1";replace.path=a;
-    check(choose(replace,k1)&&matches("CAN1",a,hashA)&&matches("CAN0",a,hashA)&&item(tree,kOther)&&
-          item(tree,kOther)->text(0).contains("Alpha.dbc")&&idle(),"successful endpoint replacement refreshes other alias immediately");
+    check(choose(replace,k1)&&matches("CAN1",a,hashA)&&matches("CAN0",a,hashA)&&item(tree,k1)&&
+          item(tree,k1)->text(0).contains("Alpha.dbc")&&idle(),"successful endpoint replacement refreshes CAN1 immediately");
     for(const auto &key:{QStringLiteral("device:")+dev,epKey(serial,{}),QStringLiteral("device:")+eth}){
         Interaction non;non.expectNoAction=true;
         check(choose(non,key)&&idle(),"non-CAN-channel right-click has no DBC import: "+key);
     }
+    check(w.removeWorkspaceDevice(dev,&e) && !item(tree,k1) && matches("CAN1",a,hashA) &&
+          w.addWorkspaceDevice(DeviceKind::Zlg200U,"Replacement profile",{},1,&dev2,&e) &&
+          dev2!=dev && item(tree,epKey(dev2,"CAN1")) && item(tree,epKey(dev2,"CAN1"))->text(0).contains("Alpha.dbc") && idle(),
+          "replacing the sole offline adapter does not remove or silently move the logical CAN1 project mapping");
     qInfo()<<"DBC CHANNEL UI"<<n<<(good?"PASS":"FAIL");return good?0:1;
 }
 }
