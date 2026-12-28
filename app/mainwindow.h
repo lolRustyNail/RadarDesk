@@ -226,6 +226,7 @@ class MainWindow final : public QMainWindow {
     void chooseWorkspaceView();
     void showWorkspaceDevice(const QString &id);
     void ensureWorkspaceView(ViewKind kind);
+    void openPhysicalEndpointTrace(const QString &endpointId);
     void updateWorkspaceTree();
     void workspaceTreeMenu(const QPoint &);
     void syncWorkspaceDevices();
@@ -434,6 +435,9 @@ class MainWindow final : public QMainWindow {
     void addDemoWatches();
     void refreshWatchTable();
     void pinWatch();
+    void connectTraceSignalLink(TracePanel *);
+    void inspectTraceSignals(TracePanel *, quint64 seq, quint64 scene);
+    bool addWatchTarget(const QString &channel, quint32 id, bool ext, const QString &name, bool focusWatch);
     void goMarker(quint64 seq);
     void markerStep(int delta);
     QAction *bookmarkRemovalAction(QMenu *menu, quint64 seq);

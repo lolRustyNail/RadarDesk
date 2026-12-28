@@ -102,7 +102,9 @@ class SessionTableModel : public QAbstractTableModel {
         case Size:
             return sessionBytesText(s.bytes);
         case Format:
-            return s.schema > 0 ? QStringLiteral("JSONL v%1").arg(s.schema) : QStringLiteral("—");
+            return s.metadataKind == "ASC" ? QStringLiteral("ASC（只读）")
+                   : s.schema > 0          ? QStringLiteral("JSONL v%1").arg(s.schema)
+                                           : QStringLiteral("—");
         case Project:
             return label(QStringList{s.project, s.workspace}.filter(QRegularExpression(".+")).join(" / "));
         default:
@@ -448,7 +450,8 @@ void SessionManager::chooseFolder() {
 void SessionManager::chooseTrace() {
     const auto p = QFileDialog::getOpenFileName(
         this, QStringLiteral("添加本地会话文件"), m_catalog.directory(),
-        QStringLiteral("RadarDesk 会话 (*.jsonl)"), nullptr, QFileDialog::DontResolveSymlinks);
+        QStringLiteral("可回放会话 (*.jsonl *.asc);;外部 ASC (*.asc);;RadarDesk 会话 (*.jsonl)"), nullptr,
+        QFileDialog::DontResolveSymlinks);
     if (!p.isEmpty())
         addSessionPath(p);
 }

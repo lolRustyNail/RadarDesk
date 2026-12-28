@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "session_catalog.h"
+#include "core/asc_import.h"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -159,6 +160,8 @@ QString sessionStatusText(const SessionInfo &s) {
         if (s.recoveredPrefix)
             return s.replayOpened ? QStringLiteral("恢复前缀 · 曾打开") : QStringLiteral("恢复前缀 · 未校验");
         return s.replayOpened ? QStringLiteral("曾成功回放 · 摘要一致") : QStringLiteral("有完整尾部 · 未校验");
+    case SessionStatus::ExternalAsc:
+        return s.replayOpened ? QStringLiteral("ASC · 曾只读打开") : QStringLiteral("ASC · 内容待校验");
     case SessionStatus::Legacy:
         return s.replayOpened ? QStringLiteral("旧格式 · 曾打开") : QStringLiteral("旧格式 · 无 SHA 尾部");
     case SessionStatus::Incomplete:
@@ -235,6 +238,17 @@ SessionInfo SessionCatalog::inspect(const QString &input) {
         s.reason = reason;
         return s;
     };
+    if (fi.suffix().compare("asc", Qt::CaseInsensitive) == 0) {
+        s.source = QStringLiteral("外部 ASC");
+        s.canMode = QStringLiteral("只读导入");
+        s.metadataKind = "ASC";
+        if (!s.bytes || s.bytes > asc::MaxBytes)
+            return status(SessionStatus::LimitExceeded,
+                          QStringLiteral("外部 ASC 需为非空文件，且不超过 16 MiB。"));
+        return status(SessionStatus::ExternalAsc,
+                      asc::scopeText() +
+                          QStringLiteral(" 格式识别仅按扩展名，打开才验证每一行；采集丢失未知。"));
+    }
     if (s.bytes > MaxTraceBytes)
         return status(SessionStatus::LimitExceeded, QStringLiteral("超过当前回放 2 GiB 限额。"));
     QFile file(p);
@@ -344,8 +358,9 @@ bool SessionCatalog::addSessionPath(const QString &input, QString *error) {
     QString p;
     if (!safeExisting(input, false, &p, error))
         return false;
-    if (QFileInfo(p).suffix().compare("jsonl", Qt::CaseInsensitive) != 0)
-        return fail(error, QStringLiteral("请选择 .jsonl 会话文件。"));
+    if (QFileInfo(p).suffix().compare("jsonl", Qt::CaseInsensitive) != 0 &&
+        QFileInfo(p).suffix().compare("asc", Qt::CaseInsensitive) != 0)
+        return fail(error, QStringLiteral("请选择 .jsonl 或 .asc 会话文件。"));
     const QString key = pathKey(p);
     for (const auto &old : m_registered)
         if (pathKey(old) == key) {
@@ -410,7 +425,9 @@ void SessionCatalog::refresh() {
                 it.next();
                 ++visited;
                 const auto fi = it.fileInfo();
-                if (fi.isSymLink() || !fi.isFile() || fi.suffix().compare("jsonl", Qt::CaseInsensitive) != 0)
+                if (fi.isSymLink() || !fi.isFile() ||
+                    (fi.suffix().compare("jsonl", Qt::CaseInsensitive) != 0 &&
+                     fi.suffix().compare("asc", Qt::CaseInsensitive) != 0))
                     continue;
                 const auto p = fi.absoluteFilePath();
                 paths.insert(pathKey(p), p);

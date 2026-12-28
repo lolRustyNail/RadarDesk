@@ -1,3 +1,10 @@
+# RadarDesk 0.10.14-preview · Exact receive navigation, read-only ASC and independent TX receipts
+
+- Open an exact physical CAN endpoint's receive reader from Explorer, or explicitly select its visible endpoint then choose DBC. Existing independent readers and DBC mappings are not silently rebound. Deselect, project renewal and archive transitions preserve the intended identity; bookmark selection is archive-specific.
+- Inspect one exact raw frame's DBC signals and explicitly add an RX trace to the scope. Replay indicates the current versus recorded-start definition; historical TX is not used as a fabricated RX observation. External ASC supports a deliberately bounded, single-segment classic CAN/CAN FD subset for local read-only replay and CSV. Original file time, channel, direction and bytes remain distinguishable; unsupported records reject rather than being dropped or guessed.
+- Numeric DBC encoding compares exact unique forward values; ambiguous/non-grid values are not silently rounded into a different code. Physical TX receipt state is independent of lossy display events and tied to the submitted request/row and session. Report SDK acceptance only, never wire/ACK confirmation. The independent session grant, STOP TX and listen-only/replay locks are unchanged; no automatic connection, send or retry.
+- Expanded glyph inventory tests cover actual UI literals, new endpoint/ASC flows and combined source integrity. See [receive workspace](docs/CAN_RECEIVE_WORKBENCH.md), [ASC scope and limits](docs/ASC_READ_ONLY.md), [DBC](dbc/README.md), [testing](TESTING.md). Hardware certification is not claimed.
+
 # RadarDesk 0.10.13-preview · Integrated receive workspace, TX editing and typography
 
 - **CAN RX** upgrades the existing Trace without duplicating controls; payload appears next to ID/DBC name, stable per-ID summary, visible-column search/copy and view-local clear/restore preserve original events and other readers. Existing projects retain their source binding and chosen columns.

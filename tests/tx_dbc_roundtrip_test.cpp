@@ -28,6 +28,8 @@ int main(int argc, char **argv) {
     fixture.write("VERSION \"Synthetic\"\nBU_: Demo\n"
         "BO_ 1281 Wide: 8 Demo\n SG_ Reading : 0|53@1+ (1,0) [0|9007199254740991] \"\" Demo\n"
         "BO_ 1282 TinyEnum: 1 Demo\n SG_ State : 0|2@1+ (0.000000001,0) [0|0.000000004] \"\" Demo\n"
+        "BO_ 1283 WideScaled: 8 Demo\n SG_ Value : 7|53@0+ (0.01,0) [-1e308|1e308] \"\" Demo\n"
+        "BO_ 1284 AliasedValue: 1 Demo\n SG_ Value : 0|8@1+ (1,1e18) [-1e308|1e308] \"\" Demo\n"
         "VAL_ 1282 State 0 \"A\" 1 \"B\" 2 \"C\" 3 \"D\" ;\n");
     fixture.close();
     EventHub hub;
@@ -112,5 +114,36 @@ int main(int argc, char **argv) {
     hub.setExternalCanTxAuthorized(true);
     check(hex->text().isEmpty() && !send->isEnabled() && handoffs==0,
           "replacing mapping clears an unresolved preview instead of making it a valid raw draft");
+    // Combine the numeric codec's exact forward/ambiguity checks with the saved TX editor.
+    const qint64 sourceCode=3975583000960973LL;
+    quint64 packed=quint64(sourceCode)<<11;
+    QByteArray scaledBytes(8,'\0');
+    for(int i=7;i>=0;--i){scaledBytes[i]=char(packed&0xff);packed>>=8;}
+    const auto *db=panel.databaseForChannel("CAN0");
+    const auto *scaled=db?db->find(0x503,false):nullptr;
+    QMap<QString,double> values; QMap<QString,qint64> raw;
+    if(!check(scaled && db->decode(*scaled,scaledBytes,&values,&error,&raw) && raw.value("Value")==sourceCode &&
+              panel.prepareDbcDraft("CAN0",0x503,false,false,false,values,"scaled exact",&error) && save->isEnabled(),
+              "numeric codec resolves the unique 53-bit scaled Motorola value in the real DBC TX editor"))return 1;
+    save->click();
+    const int scaledRow=rows->rowCount()-1;
+    const auto stored=row(scaledRow);
+    open(scaledRow);name->setText("scaled rename");save->click();
+    const auto afterScaled=row(scaledRow);
+    check(stored["data"].toString().remove(' ')==QString::fromLatin1(scaledBytes.toHex()).toUpper() &&
+          afterScaled["data"]==stored["data"] && afterScaled["dbcDraft"].toBool() &&
+          afterScaled["dbcRevision"]==stored["dbcRevision"],
+          "scaled-value editing keeps exact Motorola bytes, DBC fingerprint and source");
+    auto ambiguous=stored;
+    ambiguous["id"]="0x504";ambiguous["data"]="01";ambiguous["name"]="ambiguous source";
+    auto cfg=panel.config();auto savedJobs=cfg["jobs"].toArray();savedJobs.append(ambiguous);cfg["jobs"]=savedJobs;
+    panel.applyConfig(cfg);hub.setExternalCanTxAuthorized(true); // fake backend only
+    const int ambiguousRow=rows->rowCount()-1;open(ambiguousRow);
+    check(hex->text()=="01" && !mode->isEnabled() && !save->isEnabled() && !send->isEnabled() &&
+          status->text().contains(QStringLiteral("只读")),
+          "an engineering value that conflates raw codes remains the original read-only DBC snapshot");
+    save->click();send->click();
+    check(row(ambiguousRow)==ambiguous && handoffs==0 && !hub.health().txDepth,
+          "the ambiguous DBC snapshot cannot be saved as changed RAW or reach the fake backend");
     return failures ? 1 : 0;
 }

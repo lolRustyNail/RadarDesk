@@ -41,12 +41,18 @@
 #include <QRegularExpressionValidator>
 #include <QLocale>
 #include <cmath>
+#include <atomic>
 #include <QVariant>
 #include <QJsonArray>
 #include <utility>
 
 namespace rd {
 namespace {
+// Separate GUI attempts from persisted row keys, even when two views share a hub.
+quint64 physicalAttemptOwner() {
+    static std::atomic<quint64> next{quint64(1) << 63};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 const QString demoDbc = QStringLiteral("VERSION \"RadarDesk synthetic demo\"\n"
                                        "NS_ :\nBS_:\nBU_: Demo\n"
                                        "BO_ 801 Demo_Status: 12 Demo\n"
@@ -793,7 +799,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
             notice_->setText(QStringLiteral("此通道/ID 有活动任务，请先停止"));
             return;
         }
-        const quint64 owner = nextKey_++;
+        const quint64 owner = physical ? physicalAttemptOwner() : nextKey_++;
         if (hub_->enqueueCanOwned(c, p, owner, &e)) {
             lastSingleKey_ = owner;
             notice_->setText(QStringLiteral("%1 · %2 · %3 B · %4")
@@ -804,47 +810,24 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
         }
     });
     connect(hub_, &EventHub::stateChanged, this, &TxPanel::refreshGate);
-    connect(hub_, &EventHub::physicalCanTxUnconfirmed, this,
-            [this](quint64 owner, quint64 generation, const QString &channel,
-                   const CanPacket &packet, const QString &reason) {
-        if (!generation || generation != hub_->externalCanGeneration() || hub_->replayMode() ||
-            (managedBinding_ && (bindingGeneration_ != generation || bindingChannel_ != channel)))
-            return;
-        auto *j = owner ? findJob(owner) : nullptr;
-        const bool saved = j && j->channel == channel && j->packet.id == packet.id &&
-            j->packet.extended == packet.extended && j->packet.fd == packet.fd &&
-            j->packet.brs == packet.brs && j->packet.data == packet.data;
-        // Other panels may share the hub. Don't attach their result to a row.
-        if (!saved && !lastSingleKey_)
-            return;
-        if (saved) {
-            j->status = QStringLiteral("未确认");
-            refreshJobs();
-        }
-        lastSingleKey_ = 0; // pending editor requests were also stopped, not retried
-        notice_->setText(QStringLiteral("%1 / %2 发送未确认；队列已停止。%3")
-                             .arg(channel, formatId(packet.id), reason.left(240)));
-    });
+    connect(hub_, &EventHub::physicalCanTxReceipt, this, &TxPanel::onPhysicalReceipt);
     connect(hub_, &EventHub::eventBatch, this, [this](const QVector<RawEvent> &events) {
         if (hub_->replayMode())
             return;
         bool changed = false;
         for (const auto &e : events)
-            if (e.tx && e.txOwner) {
+            if (e.tx && e.txOwner && !e.sourceKey.startsWith(QStringLiteral("physical/"))) {
                 if (e.txOwner == lastSingleKey_) {
                     lastSingleKey_ = 0;
                     notice_->setText(QStringLiteral("%1 · %2 · %3 B · %4")
                         .arg(e.channel,formatId(e.can.id)).arg(e.can.data.size())
-                        .arg(e.sourceKey.startsWith(QStringLiteral("physical/"))
-                             ? QStringLiteral("SDK 已接受，未验证总线 ACK") : QStringLiteral("仿真已发布")));
+                        .arg(QStringLiteral("仿真已发布")));
                 }
                 if (auto *j = findJob(e.txOwner)) {
                     ++j->published;
                     changed = true;
                     if (!j->periodic && j->status == QStringLiteral("已入队")) {
-                        j->status = e.sourceKey.startsWith(QStringLiteral("physical/"))
-                                        ? QStringLiteral("SDK 已接受")
-                                        : QStringLiteral("已发布(模拟)");
+                        j->status = QStringLiteral("已发布(模拟)");
                         changed = true;
                     }
                 }
@@ -1732,6 +1715,47 @@ void TxPanel::refreshGate() {
     refreshPreview();
     refreshJobs();
 }
+void TxPanel::onPhysicalReceipt(quint64 request, quint64 owner, quint64 generation, const QString &channel,
+                                const CanPacket &packet, bool accepted, const QString &detail) {
+    if (!request || request <= lastReceiptRequest_ || !generation || generation != hub_->externalCanGeneration() ||
+        hub_->replayMode() || (managedBinding_ && (bindingGeneration_ != generation || bindingChannel_ != channel)))
+        return;
+    lastReceiptRequest_ = request;
+    const bool editor = owner && owner == lastSingleKey_;
+    bool matched = false;
+    for (auto &j : jobs_) {
+        const bool latest = owner && owner == j.physicalOwner;
+        const bool retired = owner && owner == j.retiredOwner && request == j.retiredRequest;
+        if ((!latest && !retired) || channel != j.channel || packet.id != j.packet.id ||
+            packet.extended != j.packet.extended || packet.fd != j.packet.fd || packet.brs != j.packet.brs ||
+            packet.data != j.packet.data)
+            continue;
+        matched = true;
+        if (accepted) ++j.published;
+        if (latest) {
+            j.physicalOwner = 0;
+            if (!accepted) j.status = QStringLiteral("未确认");
+            else if (j.status == QStringLiteral("已入队")) j.status = QStringLiteral("SDK 已接受");
+        }
+        if (retired) { j.retiredOwner=0; j.retiredRequest=0; }
+        break;
+    }
+    if (editor && accepted) {
+        lastSingleKey_=0;
+        notice_->setText(QStringLiteral("%1 · %2 · %3 B · SDK 已接受，未验证总线 ACK")
+                             .arg(channel,formatId(packet.id)).arg(packet.data.size()));
+    } else if (!accepted && (matched || lastSingleKey_)) {
+        // The hub already stopped the queue, including any newer editor request.
+        lastSingleKey_=0;
+        notice_->setText(QStringLiteral("%1 / %2 发送未确认；队列已停止。%3")
+                             .arg(channel,formatId(packet.id),detail.left(240)));
+    }
+    if (matched) { refreshJobs(); refreshPreview(); }
+}
+void TxPanel::cancelQueuedFor(const Job &j) {
+    hub_->cancelTxOwner(j.key); // mock jobs use a stable row owner
+    if (j.physicalOwner) hub_->cancelTxOwner(j.physicalOwner);
+}
 void TxPanel::cancelTimers() {
     for (auto &j : jobs_) {
         if (active(j)) {
@@ -1740,7 +1764,7 @@ void TxPanel::cancelTimers() {
                 j.timer->deleteLater();
                 j.timer = nullptr;
             }
-            hub_->cancelTxOwner(j.key);
+            cancelQueuedFor(j);
             j.status = QStringLiteral("停止");
         }
     }
@@ -1909,6 +1933,7 @@ void TxPanel::copyJob(quint64 key) {
     j.timer = nullptr;
     j.queued = 0;
     j.published = 0;
+    j.physicalOwner=j.retiredOwner=j.retiredRequest=0;
     j.status = QStringLiteral("待命");
     jobs_.append(j);
     refreshJobs();
@@ -1943,7 +1968,7 @@ void TxPanel::addJob() {
     j.interval = interval_->value();
     j.offset = offset_->value();
     if (existing) {
-        hub_->cancelTxOwner(existing->key);
+        cancelQueuedFor(*existing);
         *existing = j;
     } else
         jobs_.append(j);
@@ -2086,9 +2111,20 @@ void TxPanel::queueJob(quint64 key) {
     QString e;
     const QString channel = j->channel;
     const CanPacket packet = j->packet;
-    if (hub_->enqueueCanOwned(channel, packet, key, &e)) {
+    const bool physical=hub_->externalCanTxMode();
+    const quint64 owner=physical ? physicalAttemptOwner() : key;
+    if (hub_->enqueueCanOwned(channel, packet, owner, &e)) {
         j = findJob(key);
         if (j) {
+            if (physical) {
+                // A user may stop a row after its first request reached the SDK
+                // and submit it again. Count the earlier result without letting
+                // it release or overwrite the newer attempt.
+                if (const auto token=hub_->pendingPhysicalRequestForOwner(j->physicalOwner)) {
+                    j->retiredOwner=j->physicalOwner; j->retiredRequest=token;
+                }
+                j->physicalOwner=owner;
+            }
             ++j->queued;
             if (!j->periodic)
                 j->status = QStringLiteral("已入队");
@@ -2111,7 +2147,7 @@ void TxPanel::stopJob(quint64 key) {
         j->timer->deleteLater();
         j->timer = nullptr;
     }
-    hub_->cancelTxOwner(key);
+    cancelQueuedFor(*j);
     j->status = QStringLiteral("停止");
     if (hub_->externalCanActive())
         notice_->setText(QStringLiteral("已取消此行待发请求；已经交付给 SDK 的请求不可撤回。"));
@@ -2122,7 +2158,7 @@ void TxPanel::removeJob(quint64 key) {
         if (jobs_[i].key == key) {
             if (active(jobs_[i]))
                 return;
-            hub_->cancelTxOwner(key);
+            cancelQueuedFor(jobs_[i]);
             jobs_.removeAt(i);
             if (editingKey_ == key)
                 resetEditor();
@@ -2171,8 +2207,7 @@ void TxPanel::refreshJobs() {
             if (c!=0 && c!=9) item->setTextAlignment(Qt::AlignCenter);
             if (c == 5)
                 jobsTable_->item(i, c)->setToolTip(
-                    QStringLiteral("中央队列接受数 / UI 已观测结果数；真实台架结果仅表示 SDK 接受，不是 CAN "
-                                   "ACK；显示丢失时可能小于接受数"));
+                    QStringLiteral("入队数 / 结果数；真实设备按独立 SDK 接受回执计数，不代表总线 ACK；仿真按界面观测计数。"));
             if (c == 6) {
                 jobsTable_->item(i, c)->setForeground(QBrush(
                     theme::color(!dbcReady(j) || j.status == QStringLiteral("失败") || j.status == QStringLiteral("未确认") ? theme::Tone::Danger
@@ -2272,7 +2307,7 @@ void TxPanel::refreshSummary() {
     summary_->setToolTip(
         full +
         QStringLiteral(
-            "\n任务计数为中央队列接受及 UI 观测结果；真实台架仅表示 SDK 接受，不表示实际 CAN ACK。"));
+            "\n入队/结果：真实设备按独立 SDK 回执计数，不代表总线 ACK；仿真按界面观测计数。"));
 }
 void TxPanel::refreshSelection() {
     auto *j = findJob(selectedKey());

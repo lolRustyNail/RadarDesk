@@ -11,6 +11,7 @@
 *.rdp
 *.csv
 *.asc
+!tests/data/asc/python-can-4.6.1-synthetic.asc
 *.blf
 *.log
 *.dbc

@@ -1,3 +1,10 @@
+# RadarDesk 0.10.14-preview — Exact endpoint and read-only file analysis
+
+- Exact endpoint navigation and archive-qualified bookmark selections; explicit DBC channel selection and native RX row-to-signal/scope inspection retain source identity and existing independent windows.
+- Local **read-only ASC** replay with a strict documented classic CAN/CAN FD subset, bounded complete validation, preserved original file time/channel/direction/bytes and explicit CSV time labels. Unsupported syntax fails closed. No original modification, guessed frames, physical playback or fake native fault archive export.
+- Exact unique DBC forward-value encoding and per-request/session SDK receipt accounting independent of display drops; ambiguous values and stale results cannot become another draft's send. The default listen-only, replay TX prohibition, independent session grant and STOP TX do not change.
+- Expanded glyph inventory plus genuine combined ASC/bookmark/endpoint, numeric/DBC editor and historic TX/receipt tests. Hardware operation remains uncertified.
+
 # RadarDesk 0.10.13-preview — Receive monitor, TX editor clarity and data integrity
 
 - Dedicated CAN RX entry upgrades the existing Trace view. Payload-first layout, stable ID summary, visible-column search/copy, local clear/restore and DBC name persistence preserve original captures and independent readers.

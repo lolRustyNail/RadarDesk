@@ -52,6 +52,7 @@
 #include <QClipboard>
 #include <QAction>
 #include <QKeySequence>
+#include <QKeyEvent>
 #include <QFileDialog>
 #include <QSaveFile>
 #include <QSet>
@@ -399,7 +400,11 @@ class TraceModel : public QAbstractTableModel {
         qint64 time = -1;
         bool known = false;
     };
-    explicit TraceModel(QObject *p) : QAbstractTableModel(p) {}
+    explicit TraceModel(QObject *p, EventHub *hub) : QAbstractTableModel(p), timeHub_(hub) {}
+    bool externalTime() const {
+        return timeHub_ && timeHub_->replayCanMode() == "imported-asc";
+    }
+    QPointer<EventHub> timeHub_;
     int rowCount(const QModelIndex &parent = {}) const override {
         return parent.isValid() ? 0 : visibleRows().size();
     }
@@ -416,6 +421,12 @@ class TraceModel : public QAbstractTableModel {
         if (role == Qt::ToolTipRole && s == 21)
             return QStringLiteral(
                 "当前通道 DBC 映射的报文名称；标准/扩展 ID 独立。仅视图元数据，不改变原始帧。");
+        if (externalTime() && role == Qt::DisplayRole) {
+            if(s==0)return QStringLiteral("ASC 时间(s)");
+            if(s==15)return QStringLiteral("ASC Δt ms");
+        }
+        if (externalTime() && role == Qt::ToolTipRole && (s == 0 || s >= 15))
+            return QStringLiteral("ASC 记录时间/间隔，源自文件起点偏移；不是本机到达或设备时标。");
         if (role == Qt::ToolTipRole && s >= 15) {
             return QStringLiteral("PC 到达时间观测间隔，非设备时钟或总线负载。"
                                   "仅同源、同 epoch、源序号连续的有效帧。"
@@ -494,6 +505,10 @@ class TraceModel : public QAbstractTableModel {
                     .arg(e.deviceTimestampNs >= 0 ? QString::number(e.deviceTimestampNs)
                                                   : QStringLiteral("未知"))
                     .arg(hexText(e.can.data));
+            if (externalTime()) {
+                text.replace(QStringLiteral("PC 到达时间"), QStringLiteral("ASC 文件时间"));
+                text += QStringLiteral("\n") + e.note;
+            }
             if (e.can.fd)
                 text +=
                     QStringLiteral("\nCAN FD: BRS=%1 / ESI=%2").arg(e.can.brs ? 1 : 0).arg(e.can.esi ? 1 : 0);
@@ -510,7 +525,8 @@ class TraceModel : public QAbstractTableModel {
                 text += QStringLiteral("\n不比较：%1")
                             .arg(r.gap.isEmpty() ? QStringLiteral("无已知连续前序帧") : r.gap);
             if (r.period >= 0)
-                text += QStringLiteral("\nPC 到达间隔 %1 ms")
+                text += (externalTime() ? QStringLiteral("\nASC 文件时间间隔 %1 ms")
+                                        : QStringLiteral("\nPC 到达间隔 %1 ms"))
                             .arg(QString::number(double(r.period) / 1e6, 'f', 3));
             if (c >= 15 && c <= 20)
                 text += QStringLiteral("\n到达间隔并非设备定时或总线负载；汇总抖动为峰峰值。");
@@ -580,7 +596,8 @@ class TraceModel : public QAbstractTableModel {
         }
         switch (c) {
         case 0:
-            return elapsed(e.monoNs);
+            return externalTime() ? QString::number(e.monoNs / 1000000000LL) + '.' +
+                QString::number(e.monoNs % 1000000000LL).rightJustified(9, '0') : elapsed(e.monoNs);
         case 1:
             return channelOf(e);
         case 2:
@@ -1399,7 +1416,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     filterTimer_->setSingleShot(true);
     filterTimer_->setInterval(100);
     connect(filterTimer_, &QTimer::timeout, this, &TracePanel::filtersChanged);
-    model_ = new TraceModel(this);
+    model_ = new TraceModel(this, hub_);
     proxy_ = new TraceProxy(this);
     proxy_->setSourceModel(model_);
     table_ = new QTableView(this);
@@ -1413,6 +1430,13 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     table_->setItemDelegateForColumn(0, new SharedCursorDelegate(sharedCursorSeq_, table_));
     table_->setItemDelegateForColumn(8, new PayloadChangeDelegate(table_));
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
+    table_->setToolTip(QStringLiteral("双击或按 Enter 查看本帧 DBC 信号；右键查看更多操作。"));
+    const auto inspect = [this](const QModelIndex &i) {
+        const auto seq = i.isValid() ? i.data(TraceModel::SeqRole).toULongLong() : quint64(0);
+        if (seq) emit signalFrameRequested(seq, sceneGeneration_);
+    };
+    connect(table_, &QTableView::doubleClicked, this, inspect);
+    table_->installEventFilter(this);
     connect(table_, &QWidget::customContextMenuRequested, this, &TracePanel::contextMenu);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -1650,8 +1674,11 @@ void TracePanel::refreshStatus() {
         if (emptyHint_->text() != hint) emptyHint_->setText(hint);
         emptyHint_->show();
     }
-    status_->setToolTip(status_->text() +
-        QStringLiteral("\n橙底标出与已知前帧不同的字节。周期按 PC 到达时间计算，不代表总线负载。"));
+    status_->setToolTip(
+        status_->text() +
+        (model_->externalTime()
+             ? QStringLiteral("\n橙底为已知字节变化；周期按 ASC 文件时间计算，不是设备时钟或总线负载。")
+             : QStringLiteral("\n橙底标出与已知前帧不同的字节。周期按 PC 到达时间计算，不代表总线负载。")));
     refreshCompactSummary(cursor);
 }
 void TracePanel::refreshTheme() {
@@ -1948,6 +1975,13 @@ bool TracePanel::revealEvent(quint64 seq, bool adjustDisplayOnly) {
     return true;
 }
 
+bool TracePanel::signalFrame(quint64 seq, quint64 scene, RawEvent *out) const {
+    RawEvent e;
+    if (!seq || scene != sceneGeneration_ || !model_->rawEvent(seq, &e) || e.serial || !acceptsWorkspaceEvent(e))
+        return false;
+    if (out) *out = std::move(e);
+    return true;
+}
 void TracePanel::contextMenu(const QPoint &point) {
     auto idx = table_->indexAt(point);
     if (!idx.isValid())
@@ -1958,6 +1992,9 @@ void TracePanel::contextMenu(const QPoint &point) {
     const RawEvent e = model_->eventAt(src.row());
     const quint64 generation = sceneGeneration_;
     QMenu menu(this);
+    auto *signalsAction = menu.addAction(QStringLiteral("查看本帧 DBC 信号 / 曲线…"));
+    signalsAction->setObjectName(QStringLiteral("traceInspectSignals"));
+    menu.addSeparator();
     auto *idAction = menu.addAction(QStringLiteral("复制 CAN ID"));
     auto *hexAction = menu.addAction(QStringLiteral("复制完整 HEX"));
     menu.addSeparator();
@@ -1972,6 +2009,8 @@ void TracePanel::contextMenu(const QPoint &point) {
     else if (chosen && generation != sceneGeneration_) {
         linkMessage_ = QStringLiteral("场景已切换，旧事件操作取消");
         refreshStatus();
+    } else if (chosen == signalsAction) {
+        emit signalFrameRequested(e.seq, generation);
     } else if (chosen == locate) {
         if (revealEvent(e.seq, false))
             emit eventSelected(e.seq);
@@ -2012,6 +2051,18 @@ bool TracePanel::event(QEvent *event) {
     return handled;
 }
 bool TracePanel::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == table_ && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() == Qt::NoModifier && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter)) {
+            const auto seq = table_->currentIndex().data(TraceModel::SeqRole).toULongLong();
+            if (seq) {
+                key->accept();
+                if (event->type() == QEvent::KeyPress && !key->isAutoRepeat())
+                    emit signalFrameRequested(seq, sceneGeneration_);
+                return true;
+            }
+        }
+    }
     if (event->type() == QEvent::Resize || event->type() == QEvent::ParentChange ||
         event->type() == QEvent::Show || event->type() == QEvent::LayoutRequest)
         scheduleAdaptiveLayout();
@@ -2494,7 +2545,9 @@ bool TracePanel::exportVisibleCsv(const QString &path, QString *error) const {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return fail(QStringLiteral("文件已存在或无法创建：") + file.errorString());
-    const QByteArray head = "seq,pc_mono_ns,capture_mono_ns,device_ns,source,source_seq,epoch,channel,"
+    const auto timeCol = model_->externalTime() ? QByteArray("asc_time_ns") : QByteArray("pc_mono_ns");
+    const QByteArray head = QByteArray("seq,") + timeCol +
+                            ",capture_mono_ns,device_ns,source,source_seq,epoch,channel,"
                             "direction,id,fd,extended,brs,dlc,len,hex,note,dbc_name,esi\r\n";
     bool ok = file.write(head) == head.size();
     for (int r = 0; r < proxy_->rowCount() && ok; ++r) {

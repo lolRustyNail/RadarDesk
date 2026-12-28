@@ -458,6 +458,7 @@ void ChannelStatsPanel::setHealth(const HealthStats &h) {
 }
 void ChannelStatsPanel::refresh() {
     const bool replay = hub_ && hub_->replayMode();
+    const bool asc = replay && hub_->replayCanMode() == "imported-asc";
     if (hub_)
         health_ = hub_->health();
     qint64 now = anchorNs_ >= 0 ? anchorNs_ + (elapsed_.isValid() ? elapsed_.nsecsElapsed() : 0) : 0;
@@ -466,10 +467,15 @@ void ChannelStatsPanel::refresh() {
     const auto snap = model_.snapshot(now, window_->currentData().toInt());
     const auto coverage = assessChannelStatsCoverage(snap, replay, hub_ && bool(hub_->replayArchive()),
         hub_ && replay ? hub_->totalCount() : 0, hub_ && hub_->replayCursorIndexConfirmed());
-    mode_->setText(replay ? QStringLiteral("REPLAY · 回放观测窗口") : hub_&&hub_->externalCanActive()?QStringLiteral("ZLG · 主机观测；物理负载未知"):QStringLiteral("测量统计 · CAN / UART 分源"));
+    mode_->setText(asc      ? QStringLiteral("ASC · 文件观测窗口")
+                   : replay ? QStringLiteral("REPLAY · 回放观测窗口")
+                   : hub_ && hub_->externalCanActive() ? QStringLiteral("ZLG · 主机观测；物理负载未知")
+                                                       : QStringLiteral("测量统计 · CAN / UART 分源"));
     QString scopeText, scopeDetail = QStringLiteral("统计仅含本面板自最近清空/定位重建后收到的事件，"
         "不是整份记录或物理总线计数。按主机时间100ms分桶，速率分母为固定2/5/10秒；载荷速率不等于物理总线负载。"
         "完整档案来源清单独立于本面板已观测来源，缺少统计行不代表档案中没有该来源。\n");
+    if (asc)
+        scopeDetail.replace(QStringLiteral("主机时间"), QStringLiteral("ASC 文件时间"));
     bool coverageWarning = false;
     if (!replay) {
         scopeText = QStringLiteral("统计仅本面板观测 · 载荷速率 ≠ 总线负载");
@@ -521,10 +527,11 @@ void ChannelStatsPanel::refresh() {
     eventsMetric_->setText(rate(totalEvents, snap.windowSeconds));
     payloadMetric_->setText(rate(totalPayload, snap.windowSeconds));
     sourcesMetric_->setText(QString::number(snap.rows.size()));
-    lossMetric_->setText(QStringLiteral("%1 / %2 / %3")
-                             .arg(health_.ingressDropped)
-                             .arg(health_.displayDropped)
-                             .arg(health_.recordDropped));
+    lossMetric_->setText(asc ? QStringLiteral("未知")
+                             : QStringLiteral("%1 / %2 / %3")
+                                   .arg(health_.ingressDropped)
+                                   .arg(health_.displayDropped)
+                                   .arg(health_.recordDropped));
     stats_->setRowCount(snap.rows.size());
     const int desired =
         qBound(84,
@@ -622,6 +629,12 @@ void ChannelStatsPanel::refresh() {
     const auto healthTone = health_.ingressDropped || health_.recordDropped || health_.displayDropped
         ? QStringLiteral("warning") : QString();
     if (healthLabel_->property("rdState").toString() != healthTone) theme::setState(healthLabel_, healthTone);
+    if (asc) {
+        healthLabel_->setText(
+            QStringLiteral("外部 ASC 不声明采集、显示或记录丢弃数；未知，不是零。当前回放历史淘汰 %1。")
+                .arg(health_.historyEvicted));
+        return;
+    }
     const QString lossScope = replay
         ? (hub_ && hub_->replayConfig().value("recovery").isObject()
                ? QStringLiteral("恢复前缀：原始丢失未知；以下为派生记录计数")

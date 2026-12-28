@@ -90,6 +90,9 @@ class TxPanel : public QWidget {
         int offset = 0;
         int interval = 100;
         quint64 queued = 0, published = 0;
+        // One newest attempt, plus at most one older handoff (the hub has a
+        // single in-flight slot). Never persisted or copied to another row.
+        quint64 physicalOwner = 0, retiredOwner = 0, retiredRequest = 0;
         QString status = QStringLiteral("待命");
         QTimer *timer = nullptr;
     };
@@ -128,6 +131,9 @@ class TxPanel : public QWidget {
     bool fieldValue(const QString &, double &) const;
     Job *findJob(quint64 key);
     void cancelTimers();
+    void cancelQueuedFor(const Job &);
+    void onPhysicalReceipt(quint64 request, quint64 owner, quint64 generation, const QString &channel,
+                           const CanPacket &packet, bool accepted, const QString &detail);
     bool draftChannelAllowed(const QString &channel) const;
     bool canTransmitChannel(const QString &channel) const;
     bool gateEnabled() const;
@@ -151,7 +157,7 @@ class TxPanel : public QWidget {
     bool internalSourceUpdate_ = false;
     enum class DbcEdit { None, Ready, Review, Unresolved };
     DbcEdit dbcEdit_ = DbcEdit::None;
-    quint64 nextKey_ = 1, editingKey_ = 0, lastSingleKey_ = 0;
+    quint64 nextKey_ = 1, editingKey_ = 0, lastSingleKey_ = 0, lastReceiptRequest_ = 0;
     QVector<Job> jobs_;
     QComboBox *mode_, *channel_, *frame_, *idFormat_, *message_, *trigger_;
     QLineEdit *id_, *rawHex_, *name_;
