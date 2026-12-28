@@ -35,12 +35,26 @@ $toolVersion = (& $compiler /VERSION | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $toolVersion -notmatch '^v?3\.10(?:\b|$)') {
     throw "Expected audited NSIS 3.10, found $toolVersion"
 }
-$license = @(& $compiler /LICENSE)
-if ($LASTEXITCODE -ne 0 -or !$license.Count -or ($license -join ' ') -notmatch '(?i)zlib') {
-    throw 'Cannot obtain official installed NSIS license notices.'
+# The official Windows NSIS installer includes its original COPYING file
+# in its core files. Preserve the complete upstream notice byte-for-byte;
+# /LICENSE output is not reliable when captured from the Windows wrapper.
+$licensePath = Join-Path (Split-Path -Parent $compiler) 'COPYING'
+if (!(Test-Path -LiteralPath $licensePath -PathType Leaf)) {
+    throw "Official installed NSIS COPYING file missing: $licensePath"
+}
+$licenseFile = Get-Item -LiteralPath $licensePath
+$license = Get-Content -LiteralPath $licensePath -Raw
+if (($licenseFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+    $licenseFile.Length -lt 4000 -or $licenseFile.Length -gt 100000 -or
+    $license -notmatch '(?i)zlib/libpng' -or $license -notmatch '(?i)bzip2' -or
+    $license -notmatch '(?i)Common Public License' -or $license -notmatch '(?i)Version 1\.0') {
+    throw 'Official installed NSIS COPYING file failed complete license-notice validation.'
 }
 $nsisLicense = Join-Path $Scratch 'NSIS-LICENSE.txt'
-[IO.File]::WriteAllLines($nsisLicense, [string[]]$license, [Text.UTF8Encoding]::new($false))
+[IO.File]::Copy($licensePath, $nsisLicense, $false)
+if ((Get-PortableHash $licensePath) -cne (Get-PortableHash $nsisLicense)) {
+    throw 'NSIS license copy does not match installed notice.'
+}
 # Generate exact owned paths from the validated portable folder. No recursive
 # delete/wildcard install, no path from records/config/hardware. Quote literal
 # NSIS paths (Windows quote/control characters were rejected in staging).
