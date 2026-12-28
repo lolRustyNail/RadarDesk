@@ -65,10 +65,10 @@ int main(int argc, char **argv) {
         open(i);
         check(mode->currentIndex()==0 && !mode->isEnabled(), "saved DBC row stays in the DBC editor");
         if (i==0) {
-            const auto *field=panel.findChild<QLineEdit *>("signal_Reading");
+            const auto *field=qobject_cast<QLineEdit *>(panel.findChild<QTableWidget *>("txSignals")->cellWidget(0,1));
             check(field && field->text()=="9007199254740991", "editor preserves every digit of the 53-bit raw value");
         } else {
-            const auto *field=panel.findChild<QComboBox *>("signal_State");
+            const auto *field=qobject_cast<QComboBox *>(panel.findChild<QTableWidget *>("txSignals")->cellWidget(0,1));
             check(field && field->currentText()=="C", "editor selects the exact enum code, not the nearest physical value");
         }
         name->setText(QStringLiteral("renamed %1").arg(i)); save->click();
