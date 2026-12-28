@@ -35,6 +35,13 @@ Var DesktopBox
 Var WantDesktop
 Var WalkPath
 Var PathError
+Var ShortcutFolder
+Var ShortcutPath
+Var ShortcutRegisteredPath
+Var ShortcutHash
+Var ShortcutRetries
+Var ShortcutReason
+Var ShortcutMismatchCount
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "RadarDesk ${PRODUCT_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Install this version for the current Windows user only. Previous versions, project files and settings are retained. No administrator permission is required."
@@ -567,24 +574,83 @@ Function un.ValidateRegisteredTarget
 FunctionEnd
 
 
-; Shortcut shell folders can be redirected independently after installation.
-; Revalidate their current ancestry and bytes; otherwise leave them alone.
+; A shell/indexer can temporarily lock a .lnk or make its metadata
+; unavailable. Inspect only our own registered location and unchanged bytes,
+; retry transient failures for a bounded period, and keep the uninstall
+; registration/payload if an unchanged owned link cannot be removed.
+Function un.RemoveOwnedShortcut
+  StrCmp $ShortcutRegisteredPath $ShortcutPath 0 done
+  StrCmp $ShortcutHash "" done
+  StrCpy $ShortcutRetries 0
+  StrCpy $ShortcutMismatchCount 0
+  retry:
+    IntOp $ShortcutRetries $ShortcutRetries + 1
+    StrCpy $WalkPath $ShortcutFolder
+    Call un.ValidateWalk
+    StrCpy $ShortcutReason "shortcut parent could not be verified"
+    StrCmp $PathError "" 0 wait_retry
+    System::Call 'kernel32::GetFileAttributesW(w "$ShortcutPath") i .r0 ?e'
+    Pop $1
+    StrCmp $0 -1 missing_or_blocked
+    IntOp $1 $0 & 0x410
+    StrCmp $1 0 0 changed
+    Push "$ShortcutPath"
+    Call un.ShortcutFingerprint
+    Pop $0
+    StrCpy $ShortcutReason "shortcut bytes could not be read"
+    StrCmp $0 "" wait_retry
+    StrCmp $0 $ShortcutHash 0 mismatch
+    StrCpy $ShortcutMismatchCount 0
+    System::Call 'kernel32::DeleteFileW(w "$ShortcutPath") i .r0 ?e'
+    Pop $1
+    StrCpy $ShortcutReason "DeleteFileW error $1"
+    StrCmp $0 0 wait_retry
+    ; Check observed absence instead of assuming DeleteFileW has completed
+    ; while Windows still holds a handle. Every retry checks the hash again.
+    StrCpy $ShortcutReason "shortcut deletion still pending"
+    System::Call 'kernel32::GetFileAttributesW(w "$ShortcutPath") i .r0 ?e'
+    Pop $1
+    StrCmp $0 -1 missing_or_blocked
+    Goto wait_retry
+  missing_or_blocked:
+    StrCmp $1 2 removed
+    StrCmp $1 3 removed
+    StrCpy $ShortcutReason "shortcut attributes unavailable: Win32 $1"
+  wait_retry:
+    DetailPrint "$ShortcutPath: $ShortcutReason (attempt $ShortcutRetries)"
+    IntCmp $ShortcutRetries 30 blocked +1 blocked
+    Sleep 200
+    Goto retry
+  mismatch:
+    ; Do not treat a momentary shell rewrite as a permanent user edit.
+    ; Persistent differing bytes always remain untouched.
+    IntOp $ShortcutMismatchCount $ShortcutMismatchCount + 1
+    IntCmp $ShortcutMismatchCount 3 changed +1 changed
+    StrCpy $ShortcutReason "shortcut fingerprint differs; checking again"
+    Goto wait_retry
+  changed:
+    DetailPrint "Preserving modified or replaced shortcut: $ShortcutPath"
+    Goto done
+  removed:
+    DetailPrint "Owned shortcut removed: $ShortcutPath"
+    Goto done
+  blocked:
+    ; Fixed per-version registry diagnostic, not a caller-controlled log
+    ; path. Hosted tests can retrieve this even for a silent uninstaller.
+    WriteRegStr HKCU "${RD_KEY}" "ShortcutCleanupFailure" "$ShortcutPath: $ShortcutReason after $ShortcutRetries attempts"
+    IfSilent +2
+    MessageBox MB_OK|MB_ICONSTOP "Could not safely remove the registered RadarDesk shortcut. Close Explorer windows and retry. The installed version and its registration were retained."
+    SetErrorLevel 7
+    Abort
+  done:
+FunctionEnd
+
 !macro DeleteOwnedShortcut FOLDER PATH FIELD
-  StrCpy $WalkPath "${FOLDER}"
-  Call un.ValidateWalk
-  ${If} $PathError == ""
-    ReadRegStr $6 HKCU "${RD_KEY}" "${FIELD}Path"
-    ReadRegStr $7 HKCU "${RD_KEY}" "${FIELD}Hash"
-    ${If} $6 == "${PATH}"
-    ${AndIf} $7 != ""
-      Push "${PATH}"
-      Call un.ShortcutFingerprint
-      Pop $0
-      ${If} $0 == $7
-        Delete "${PATH}"
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
+  StrCpy $ShortcutFolder "${FOLDER}"
+  StrCpy $ShortcutPath "${PATH}"
+  ReadRegStr $ShortcutRegisteredPath HKCU "${RD_KEY}" "${FIELD}Path"
+  ReadRegStr $ShortcutHash HKCU "${RD_KEY}" "${FIELD}Hash"
+  Call un.RemoveOwnedShortcut
 !macroend
 
 Section "Uninstall"

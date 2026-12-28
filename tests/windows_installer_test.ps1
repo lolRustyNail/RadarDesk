@@ -208,6 +208,17 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class RDInstallerHashProbe {
+    sealed class HeldLink : IDisposable {
+        readonly System.IO.FileStream held;
+        readonly System.Threading.Timer timer;
+        public HeldLink(string path,int ms) {
+            held=System.IO.File.Open(path,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.Read);
+            timer=new System.Threading.Timer(_=>held.Dispose(),null,ms,System.Threading.Timeout.Infinite);
+        }
+        public void Dispose() { timer.Dispose(); held.Dispose(); }
+    }
+    public static IDisposable HoldDeleteFor(string path,int milliseconds) { return new HeldLink(path,milliseconds); }
+
     [StructLayout(LayoutKind.Sequential)]
     struct HashInfo { public uint Size; public int W1,W2,W3,W4; }
     [DllImport("msi.dll", CharSet=CharSet.Unicode)]
@@ -252,13 +263,26 @@ $null = New-ItemProperty -LiteralPath $settings -Name $settingName -Value 'must 
 try {
     # Normal NSIS uninstaller copies itself to temp; wait for observed state,
     # not merely the original process's early exit.
-    Run-Setup (Join-Path $installed 'Uninstall.exe') 'uninstall' 0
+    # Exercise the actual bounded retry: an ordinary reader can momentarily
+    # hold our desktop link without sharing deletion. Release it independently
+    # so we never terminate Explorer or force removal of locked files.
+    $heldDesktop = [RDInstallerHashProbe]::HoldDeleteFor($desktop,1800)
+    try {
+        Run-Setup (Join-Path $installed 'Uninstall.exe') 'uninstall' 0
+        Start-Sleep -Milliseconds 1900
+    } finally { $heldDesktop.Dispose() }
     $deadline=[DateTime]::UtcNow.AddSeconds(60)
     while ([DateTime]::UtcNow -lt $deadline -and ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $installed 'Uninstall.exe')))) {
         Start-Sleep -Milliseconds 500
     }
     foreach ($name in $owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker')) {
-        if (Test-Path -LiteralPath (Join-Path $installed $name)) { throw "Owned file was not removed: $name" }
+        if (Test-Path -LiteralPath (Join-Path $installed $name)) {
+            if (Test-Path -LiteralPath $reg) {
+                $failure=(Get-ItemProperty -LiteralPath $reg).ShortcutCleanupFailure
+                Write-Host "Retained uninstall registration; shortcut diagnostic: $failure"
+            }
+            throw "Owned file was not removed: $name"
+        }
     }
     $state = [ordered]@{
         RegistryAbsent = !(Test-Path -LiteralPath $reg)
@@ -269,6 +293,9 @@ try {
         SettingsPreserved = (Get-ItemPropertyValue -LiteralPath $settings -Name $settingName -ErrorAction SilentlyContinue) -ceq 'must remain'
     }
     Write-Host ("Default uninstall checks: " + ($state | ConvertTo-Json -Compress))
+    if (Test-Path -LiteralPath $reg) {
+        Write-Host ("Shortcut cleanup diagnostic: " + (Get-ItemProperty -LiteralPath $reg).ShortcutCleanupFailure)
+    }
     Show-ShortcutState 'after-default-uninstall' $shortcutEvidence
     if ($state.Values -contains $false) {
         throw 'Uninstall did not preserve unknown files, previous version and settings or left registration.'
