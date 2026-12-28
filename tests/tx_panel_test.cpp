@@ -430,6 +430,8 @@ int main(int argc, char **argv) {
         managed.setWorkspaceBinding("CAN1", true, gen);
         normal.setExternalCanTxAuthorized(true);
         check(!ms->isEnabled() && !marm->isEnabled(), "wrong physical alias never sends even with forged online flag and arm");
+        check(!managed.findChild<QLabel *>("txGateState")->text().contains(QStringLiteral("已授权")),
+              "unavailable endpoint never displays another channel's permission");
         const auto wrongInspector=managed.inspectorBinding();
         check(wrongInspector.channel=="CAN1" && !wrongInspector.sourceAvailable && !wrongInspector.channelAuthorized,
               "Inspector rejects unavailable alias despite unrelated global authorization");
@@ -523,6 +525,9 @@ int main(int argc, char **argv) {
         check(mt->rowCount()==2 && mt->currentRow()==1 && mt->item(1,0)->text().endsWith(QStringLiteral("副本")),
               "copy selects the new saved draft, not the source");
         editSelection->click(); mhex->setText("AA BB"); name->setText("Copy edit");
+        const auto *snapshot=managed.findChild<QLabel *>("txSelectedTask");
+        check(!snapshot->isHidden() && snapshot->text().contains("01 02") && !snapshot->text().contains("AA BB") &&
+              mhex->text()=="AA BB", "saved selection preview is distinct from unsaved editor bytes");
         check(mt->item(1,6)->text()==QStringLiteral("编辑中") && !rowButton(1)->isEnabled() &&
               !mstart->isEnabled() && rowButton(0)->isEnabled() && ms->isEnabled(),
               "edited saved row is marked and cannot transmit stale saved bytes; other rows are unaffected");
@@ -544,6 +549,17 @@ int main(int argc, char **argv) {
         normal.setExternalCanTxAuthorized(true);
         check(!ms->isEnabled() && rowButton(1)->isEnabled() && actual.size()==2,
               "subsequent explicit permission never makes the previous project's unsaved payload sendable");
+        auto rows=nextProject.value("jobs").toArray();
+        const auto valid=rows.at(0).toObject();
+        auto badSequence=valid; badSequence["sequence"]="true";
+        auto badOffset=valid; badOffset["offset"]="40";
+        auto badDbc=valid; badDbc["dbcDraft"]=1;
+        auto lostDbcMarker=valid; lostDbcMarker.remove("dbcDraft"); lostDbcMarker["dbcRevision"]=QString(64,'0');
+        auto legacy=valid; legacy.remove("sequence"); legacy.remove("offset"); legacy.remove("dbcDraft"); legacy.remove("dbcRevision");
+        nextProject["jobs"]=QJsonArray{badSequence,badOffset,badDbc,lostDbcMarker,legacy};
+        managed.applyConfig(nextProject);
+        check(mt->rowCount()==1 && managed.findChild<QLabel *>("txNotice")->text().contains(QStringLiteral("忽略 4 条")) &&
+              !normal.txArmed() && actual.size()==2, "ignore mistyped plan metadata, preserve legitimate legacy rows");
         normal.endExternalCan();
     }
     {

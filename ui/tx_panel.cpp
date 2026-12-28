@@ -390,8 +390,13 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     selection_->setTextFormat(Qt::PlainText);
     selection_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     theme::setRole(selection_, QStringLiteral("muted"));
-    if (demoExamples_) selectedBar->addWidget(selection_, 1);
-    else { selection_->setParent(plan); selection_->hide(); }
+    if (demoExamples_) {
+        selectedBar->addWidget(selection_, 1);
+    } else {
+        // Preview the selected saved row without replacing an unfinished editor draft.
+        planLayout->addWidget(selection_);
+        selection_->setAccessibleName(QStringLiteral("所选报文快照"));
+    }
     selectedStart_ = button(QStringLiteral("发送所选"), QStringLiteral("txStartSelected"), plan);
     selectedStop_ = button(QStringLiteral("停止所选"), QStringLiteral("txStopSelected"), plan);
     selectedEdit_ = button(QStringLiteral("编辑"), QStringLiteral("txEditSelected"), plan);
@@ -1085,7 +1090,14 @@ void TxPanel::applyConfig(const QJsonObject &cfg, const QString &projectDirector
             if (!row.value("name").isString() || !row.value("channel").isString() ||
                 !row.value("id").isString() || !row.value("data").isString() || !row.value("fd").isBool() ||
                 !row.value("extended").isBool() || !row.value("brs").isBool() ||
-                !row.value("periodic").isBool() || !row.value("interval").isDouble()) {
+                !row.value("periodic").isBool() || !row.value("interval").isDouble() ||
+                (row.contains("sequence") && !row.value("sequence").isBool()) ||
+                (row.contains("offset") && !row.value("offset").isDouble()) ||
+                (row.contains("dbcDraft") && !row.value("dbcDraft").isBool()) ||
+                (row.contains("dbcRevision") && !row.value("dbcRevision").isString()) ||
+                (!row.value("dbcDraft").toBool() && !row.value("dbcRevision").toString().isEmpty())) {
+                // Older rows may omit optional fields, but malformed typed values
+                // must not turn a scheduled or DBC-checked row into a raw single.
                 ++rejected;
                 continue;
             }
@@ -1547,7 +1559,10 @@ void TxPanel::refreshGate() {
         : hub_->mockAllowed() ? QStringLiteral("模拟停止") : QStringLiteral("设备离线");
     single_->setText(physical || managedBinding_ ? QStringLiteral("发送一次") : QStringLiteral("仿真单发"));
     trigger_->setToolTip(QStringLiteral("周期和序列仅支持独立仿真，真实 CAN 只支持手动单发。"));
-    gate_->setText(mode + (physical ? (hub_->txArmed() ? QStringLiteral(" · 已授权") : QStringLiteral(" · 锁定，请在设备页授权")) : QString()) + (hub_->recording() ? QStringLiteral(" · 录制中") : QString()));
+    const auto endpoint = inspectorBinding();
+    const QString grant = !physical || !endpoint.sourceAvailable ? QString()
+        : endpoint.channelAuthorized ? QStringLiteral(" · 已授权") : QStringLiteral(" · 锁定，请在设备页授权");
+    gate_->setText(mode + grant + (hub_->recording() ? QStringLiteral(" · 录制中") : QString()));
     gate_->setToolTip(gate_->text());
     theme::setState(gate_, enabled ? QStringLiteral("success") : QStringLiteral("warning"));
     const bool mockControls = !managedBinding_ && !hub_->externalCanActive() && hub_->mockAllowed();
@@ -2062,15 +2077,23 @@ void TxPanel::refreshSummary() {
 void TxPanel::refreshSelection() {
     auto *j = findJob(selectedKey());
     const bool enabled = gateEnabled();
-    selection_->setText(j ? QStringLiteral("%1 · %2/%3 · %4")
-                                .arg(j->name, j->channel, formatId(j->packet.id),
-                                     dbcReady(*j) ? j->status : QStringLiteral("DBC 待复核"))
-                          : QStringLiteral("选择任务后操作"));
-    selection_->setToolTip(
-        j ? selection_->text() + QStringLiteral("\n") +
-                durationText(j->periodic, j->interval, j->sequence, j->offset) +
-                (j->sequence ? QStringLiteral("\n序列任务由全局序列命令统一调度。") : QString())
-          : QString());
+    const QString payload = j && !j->packet.data.isEmpty() ? hexBytes(j->packet.data) : QStringLiteral("（空）");
+    const QString status = !j ? QString() : !dbcReady(*j) ? QStringLiteral("DBC 待复核")
+                          : j->key == editingKey_ ? QStringLiteral("编辑中") : j->status;
+    if (demoExamples_) {
+        selection_->setText(j ? QStringLiteral("%1 · %2/%3 · %4").arg(j->name, j->channel, formatId(j->packet.id), status)
+                              : QStringLiteral("选择任务后操作"));
+    } else {
+        const QString sample = j && j->packet.data.size() > 8
+            ? hexBytes(j->packet.data.left(8)) + QStringLiteral(" …") : payload;
+        selection_->setText(j ? QStringLiteral("所选快照  %1 / %2  ·  %3 B  ·  %4")
+                                    .arg(j->channel, formatId(j->packet.id)).arg(j->packet.data.size()).arg(sample)
+                              : QString());
+        selection_->setVisible(j != nullptr);
+    }
+    selection_->setToolTip(j ? QStringLiteral("<qt>%1<br/>%2 / %3 · %4<br/>%5<br/>%6</qt>")
+        .arg(j->name.toHtmlEscaped(), j->channel, formatId(j->packet.id), frameDescription(j->packet),
+             payload, durationText(j->periodic, j->interval, j->sequence, j->offset)) : QString());
 
     selectedStart_->setEnabled(
         j && j->key != editingKey_ && enabled && canTransmitChannel(j->channel) && !active(*j) && !j->sequence && dbcReady(*j) &&
