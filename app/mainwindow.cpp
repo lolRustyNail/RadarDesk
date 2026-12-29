@@ -1615,7 +1615,7 @@ void MainWindow::activateTreeBookmark(QTreeWidgetItem *item) {
     const quint64 before = sceneGeneration_;
     auto guard = std::make_unique<BookmarkTreeFocusRestore>(this, tree_);
     const auto result = goMarker(seq);
-    if (result == MarkerLocation::Unavailable || guard->cancelled())
+    if ((result != MarkerLocation::Cached && result != MarkerLocation::Sought) || guard->cancelled())
         return;
     const quint64 expectedScene = before + (result == MarkerLocation::Sought ? 1 : 0);
     const auto same = [this, key, seq, ns, replay, archive, file, expectedScene] {
@@ -3062,8 +3062,11 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     return true;
 }
 bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
+    return seekReplayResult(relativeNs, error) == ReplaySeekResult::Applied;
+}
+MainWindow::ReplaySeekResult MainWindow::seekReplayResult(qint64 relativeNs, QString *error) {
     if (!hub_->replayMode() || replaySeeking_ || replayOpening_ || replayFinding_)
-        return false;
+        return ReplaySeekResult::Failed;
     if (replaySeekDebounce_) replaySeekDebounce_->stop();
     pendingReplaySeek_ = -1;
     replaySeeking_ = true;
@@ -3082,11 +3085,11 @@ bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
             hub_->rejectPreparedReplayRead(archive, why);
         if (error) *error = why;
         updateReplayControls();
-        return false;
+        return cancelled ? ReplaySeekResult::Cancelled : ReplaySeekResult::Failed;
     }
     const bool applied = hub_->applyPreparedReplaySeek(prepared, error);
     updateReplayControls();
-    return applied;
+    return applied ? ReplaySeekResult::Applied : ReplaySeekResult::Failed;
 }
 bool MainWindow::updateInstallIdle() const {
     // A cancelled nonmodal CSV operation may already have left replay mode
@@ -4396,9 +4399,17 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
     if (hub_->replayMode() && markerTimes_.contains(seq)) {
         const auto ns = markerTimes_.value(seq) - hub_->replayStartNs();
         if (ns >= 0 && ns <= hub_->replayDurationNs()) {
-            hub_->pauseReplay();
-            QString error;
-            if (seekReplayAt(ns, &error) && find()) {
+            const auto archive = hub_->replayArchive();
+            const quint64 scene = sceneGeneration_;
+            const auto result = seekReplayResult(ns, nullptr);
+            if (result == ReplaySeekResult::Cancelled) {
+                // No prepared data was applied. Do not reopen a view or replace
+                // the operator's actual selection with an unavailable bookmark.
+                if (sceneGeneration_ == scene && hub_->replayArchive() == archive)
+                    statusBar()->showMessage(QStringLiteral("已取消书签定位，保留当前选择"), 3500);
+                return MarkerLocation::Cancelled;
+            }
+            if (result == ReplaySeekResult::Applied && find()) {
                 locate();
                 return MarkerLocation::Sought;
             }

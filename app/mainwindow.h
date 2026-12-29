@@ -448,7 +448,9 @@ class MainWindow final : public QMainWindow {
     void connectTraceSignalLink(TracePanel *);
     void inspectTraceSignals(TracePanel *, quint64 seq, quint64 scene);
     bool addWatchTarget(const QString &channel, quint32 id, bool ext, const QString &name, bool focusWatch);
-    enum class MarkerLocation { Unavailable, Cached, Sought };
+    enum class ReplaySeekResult { Failed, Cancelled, Applied };
+    ReplaySeekResult seekReplayResult(qint64 relativeNs, QString *error);
+    enum class MarkerLocation { Unavailable, Cancelled, Cached, Sought };
     MarkerLocation goMarker(quint64 seq);
     void activateTreeBookmark(QTreeWidgetItem *item);
     void markerStep(int delta);

@@ -31,6 +31,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QWindow>
+#include <QStatusBar>
 
 namespace rd {
 namespace {
@@ -622,7 +623,8 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
     // A real click can also enter the indexed progress dialog and be
     // canceled. Drive its actual Cancel button as soon as that dialog appears,
     // before the worker starts, to avoid racing a short synthetic archive.
-    if (!ok(outside() && focusTree(), "out-of-cache bookmark before explicit seek cancellation"))
+    if (!ok(outside() && traceRow(w, 1) && w.selectedSeq() == 1 && focusTree(),
+            "select another original event before canceling an out-of-cache bookmark seek"))
         return 1;
     class CancelIndexedSeek final : public QObject {
       public:
@@ -639,13 +641,31 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
             return false;
         }
     } cancelSeek;
+    const auto cancelArchive = w.hub()->replayArchive();
+    const auto cancelPosition = w.hub()->replayPositionNs();
     qApp->installEventFilter(&cancelSeek);
     const bool clicked = treeHit(tree, "mark:2");
     qApp->removeEventFilter(&cancelSeek);
     pump(320);
+    const QString cancelNotice = w.statusBar()->currentMessage();
+    auto *cancelPane = w.findChild<QWidget *>("workspacePane_trace");
+    auto *cancelTable = cancelPane ? cancelPane->findChild<QTableView *>("traceTable") : nullptr;
+    const auto selectedRows = cancelTable ? cancelTable->selectionModel()->selectedRows() : QModelIndexList{};
+    const bool priorRowStillSelected = std::any_of(selectedRows.cbegin(), selectedRows.cend(),
+        [](const QModelIndex &idx) { return idx.data(Qt::UserRole + 1).toULongLong() == 1; });
     if (!ok(clicked && cancelSeek.clicked && !raw2(0x311) && item(tree, "mark:2") &&
                 w.saveProject(focusProject, &error) && marks(focusProject).size() == 2,
             "canceled real indexed seek does not pretend the raw event was located or alter bookmarks"))
+        return 1;
+    if (!ok(w.selectedSeq() == 1 && priorRowStillSelected && w.hub()->replayArchive() == cancelArchive &&
+                w.hub()->replayPositionNs() == cancelPosition && !raw2(0x311) && active(w) &&
+                fx::bytes(focusNative) == nativeBytes && fx::bytes(focusAsc) == ascBytes,
+            "canceling bookmark navigation preserves prior selected Trace row, exact event, original bytes and replay position"))
+        return 1;
+    if (!ok(cancelNotice.contains(QStringLiteral("已取消")) && !cancelNotice.contains(QStringLiteral("匹配的原始记录")),
+            "cancel is reported as cancel, not a missing or mismatched archive"))
+        return 1;
+    if (!ok(shot(&w, "canceled-bookmark-keeps-row"), "actual workbench screenshot after canceled bookmark navigation"))
         return 1;
     // New user input must invalidate the pending short native-focus retry.
     // Send the two real mouse events on the bookmark, then the next mouse
