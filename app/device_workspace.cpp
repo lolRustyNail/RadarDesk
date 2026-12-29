@@ -623,7 +623,11 @@ void MainWindow::chooseWorkspaceDevice() {
     form->addRow(QStringLiteral("设备索引"),index);form->addRow(QStringLiteral("串口名称"),port);
     auto *hint=new QLabel(&dialog);hint->setWordWrap(true);theme::setRole(hint,"muted");layout->addWidget(hint);
     const auto update=[&]{
-        const int k=kind->currentIndex();name->setText(k==0?"ZLG 200U":k==1?QStringLiteral("调试串口"):QStringLiteral("Ethernet 接口"));
+        const int k=kind->currentIndex();
+        // A typed display name describes the device, not the chosen transport.
+        // Untouched suggestions (or a cleared name) follow the new type.
+        if(!name->isModified()||name->text().trimmed().isEmpty())
+            name->setText(k==0?QStringLiteral("ZLG 200U"):k==1?QStringLiteral("调试串口"):QStringLiteral("Ethernet 接口"));
         form->setRowVisible(index,k==0);form->setRowVisible(port,k==1);
         hint->setText(k==0?QStringLiteral("创建 CAN0 和 CAN1。连接需启用适配器并安装官方驱动。")
                           :k==1?QStringLiteral("在设备页设置波特率、连接和发送权限。")
@@ -638,7 +642,11 @@ void MainWindow::chooseWorkspaceDevice() {
     QString created;connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
         QString e;const auto k=kind->currentIndex()==0?DeviceKind::Zlg200U:kind->currentIndex()==1?DeviceKind::Serial:DeviceKind::EthernetPlanned;
-        if(addWorkspaceDevice(k,name->text(),k==DeviceKind::Serial?port->text():QString(),index->value(),&created,&e))dialog.accept();
+        // Keep hidden values as dialog drafts only; registry identities must
+        // never contain fields belonging to a different transport.
+        const QString selectedPort=k==DeviceKind::Serial?port->text():QString();
+        const int selectedIndex=k==DeviceKind::Zlg200U?index->value():0;
+        if(addWorkspaceDevice(k,name->text(),selectedPort,selectedIndex,&created,&e))dialog.accept();
         else QMessageBox::warning(&dialog,QStringLiteral("无法添加"),warnText(e));
     });
     if(dialog.exec()==QDialog::Accepted) showWorkspaceDevice(created);

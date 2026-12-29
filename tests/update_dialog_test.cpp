@@ -161,6 +161,51 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
     }
     check(!QFileInfo::exists(written),"cancel cleans the unique temporary download");
     {
+        QAction menu(QStringLiteral("检查更新…"),&app);
+        // A packaged startup query is still pending when the user checks manually.
+        Fake background;background.defer=true;
+        const UpdateMenuCheck older(&menu);
+        background.metadata(app.applicationVersion(),[older](Check result){older.present(result);});
+        auto manual=std::make_unique<Fake>();auto *p=manual.get();int saves=0;
+        UpdateDialog d(nullptr,[]{return true;},[&](QWidget *){++saves;return true;},std::move(manual),false);
+        d.setUpdateMenuAction(&menu);
+        d.show();app.processEvents();
+        auto *query=d.findChild<QPushButton*>("updateCheck"),*cancel=d.findChild<QPushButton*>("updateCancelRequest");
+        auto *download=d.findChild<QPushButton*>("updateDownload"),*install=d.findChild<QPushButton*>("updateInstall");
+        auto *status=d.findChild<QLabel*>("updateStatus");
+        if(!query||!cancel||!download||!install||!status||!background.pending)return 1;
+        query->click();
+        check(menu.text().contains(QStringLiteral("发现"))&&menu.text().contains(p->data.v.text)&&download->isEnabled()&&!install->isEnabled(),
+              "verified manual metadata updates the real Help action without downloading");
+        p->data.metadataBytes="[]";query->click();
+        check(menu.text().contains(QStringLiteral("暂无新版"))&&!menu.text().contains(p->data.v.text)&&
+              status->text().contains(QStringLiteral("没有更高"))&&!download->isEnabled(),
+              "a withdrawn release is cleared from both the Help action and real dialog");
+        auto late=std::move(background.pending);background.pending={};
+        late(select(background.data.metadataBytes,app.applicationVersion()));
+        check(menu.text().contains(QStringLiteral("暂无新版"))&&!menu.text().contains(p->data.v.text),
+              "a delayed older startup result cannot overwrite the manual result");
+        p->restricted=true;query->click();
+        check(menu.text().contains(QStringLiteral("待核验"))&&menu.text().contains(p->data.v.text)&&
+              status->text().contains(QStringLiteral("待核验"))&&!download->isEnabled()&&!install->isEnabled(),
+              "the advisory version stays unverified in the action as well as the dialog");
+        p->restricted=false;p->defer=true;query->click();
+        auto feedOnly=std::move(p->pending);p->pending={};
+        if(!feedOnly)return 1;
+        feedOnly({true,{},{},Advisory{"HTTP 429",{}}});
+        check(menu.text().contains(QStringLiteral("待核验"))&&!menu.text().contains(QStringLiteral("暂无新版"))&&
+              !menu.text().contains(p->data.v.text)&&!download->isEnabled()&&!install->isEnabled(),
+              "an advisory with no newer entry is not reported as a verified no-update");
+        p->defer=false;p->data.metadataBytes="broken metadata";query->click();
+        check(menu.text().contains(QStringLiteral("未能核验"))&&!menu.text().contains(p->data.v.text)&&
+              status->text().contains(QStringLiteral("更新未完成"))&&!download->isEnabled()&&!install->isEnabled(),
+              "failed metadata is distinct from an authoritative no-update in the Help action");
+        p->defer=true;query->click();cancel->click();
+        check(menu.text()==QStringLiteral("检查更新…")&&status->text().contains(QStringLiteral("已取消"))&&
+              !download->isEnabled()&&!install->isEnabled()&&p->downloaded==0&&saves==0&&!d.take()&&!pendingInstall,
+              "cancel keeps a neutral Help entry and does not save, download or arm an install");
+    }
+    {
        auto delayed=std::make_unique<Fake>();auto *pro=delayed.get();pro->defer=true;
        UpdateDialog d(nullptr,[]{return true;},{},std::move(delayed),false);d.show();app.processEvents();
        d.findChild<QPushButton*>("updateCheck")->click();check(pro->busy(),"pending mock request remains cancellable");d.close();check(pro->cancelled&&!pro->busy()&&!pendingInstall,"cancel aborts active request without launch");
@@ -231,6 +276,41 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
        check(saves==0&&handoff&&payload.open(QIODevice::ReadOnly)&&payload.readAll()==wire.payload&&net->manual&&!pendingInstall&&net->queue.isEmpty(),
              "only explicit discard creates validated single-use handoff, no save or executable launch, requests have no credentials");
        payload.close();
+    }
+    {
+        // A second check must not silently discard a verified offline package.
+        auto staged=std::make_unique<Fake>();auto *p=staged.get();
+        UpdateDialog d(nullptr,[]{return true;},{},std::move(staged),false);d.show();app.processEvents();
+        auto *query=d.findChild<QPushButton*>("updateCheck"),*download=d.findChild<QPushButton*>("updateDownload"),*install=d.findChild<QPushButton*>("updateInstall");
+        auto *status=d.findChild<QLabel*>("updateStatus");
+        auto *notes=d.findChild<QPlainTextEdit*>("updateNotes");
+        if(!query||!download||!install||!status||!notes)return 1;
+        query->click();download->click();const QString path=p->saved,state=status->text(),body=notes->toPlainText();
+        p->restricted=true;
+        // Use a scoped timer: on the old implementation the click returns
+        // immediately without a prompt and no leftover timer enters later tests.
+        auto choose=[&](QMessageBox::StandardButton response){
+            bool labelledSafePrompt=false;QTimer timer;timer.setSingleShot(true);
+            QObject::connect(&timer,&QTimer::timeout,&d,[&]{
+                auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                if(!box)return;
+                auto *keep=box->button(QMessageBox::Cancel),*discard=box->button(QMessageBox::Discard);
+                labelledSafePrompt=keep&&discard&&box->defaultButton()==keep&&box->escapeButton()==keep&&box->text().contains(p->data.v.text)
+                    &&keep->text().contains(QStringLiteral("保留"))&&discard->text().contains(QStringLiteral("重新检查"));
+                if(auto *button=box->button(response))button->click();else box->reject();
+            });
+            timer.start(25);query->click();return labelledSafePrompt;
+        };
+        const bool keepPrompt=choose(QMessageBox::Cancel);
+        QFile verified(path);
+        check(keepPrompt&&p->metadataCalls==1&&p->downloaded==1&&install->isEnabled()&&status->text()==state&&notes->toPlainText()==body&&
+              verified.open(QIODevice::ReadOnly)&&verified.readAll()==p->data.payload&&!d.take()&&!pendingInstall,
+              "keeping the verified package is the default: bytes, status and release survive without a new request or handoff");
+        verified.close();
+        const bool discardPrompt=choose(QMessageBox::Discard);
+        check(discardPrompt&&p->metadataCalls==2&&p->downloaded==1&&!QFileInfo::exists(path)&&!download->isEnabled()&&!install->isEnabled()&&
+              notes->toPlainText().contains("403")&&status->text().contains(QStringLiteral("待核验"))&&!d.take()&&!pendingInstall,
+              "explicit discard cleans the staged installer before recheck; advisory cannot revive it or authorize installation");
     }
     // Compile actual transport and exercise rejection of untrusted initial
     // asset before any network connection; no real HTTP in this test.

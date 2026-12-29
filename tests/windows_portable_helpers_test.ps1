@@ -71,6 +71,20 @@ Assert-PortableWorkspaceEvidence $workspace
 Assert-PortableWorkspaceEvidence ((@($records) + 'PASS extra check' + "DEVICE WORKSPACE checks $($records.Count + 1) ALL PASS") -join "`n")
 Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace("checks $($records.Count)","checks 63")) } 'assertion count'
 Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace('PASS same saved profile restores local active draft without opening or authorizing','PASS unrelated check')) } 'Missing native workspace evidence'
+foreach ($newCheck in @(
+    'add form submits only the selected transport fields: zlg200u',
+    'add form submits only the selected transport fields: serial',
+    'add form submits only the selected transport fields: ethernetPlanned',
+    'unchanged device name follows the selected device type',
+    'manually entered device name survives type switch and return',
+    'cleared name resumes the type default on the next switch',
+    'add commits the typed display name without a physical connection or send grant',
+    'a new cancelled add dialog never inherits another profile name')) {
+    $missing = @($records | Where-Object { $_ -cne "PASS $newCheck" })
+    if ($missing.Count -ne ($records.Count - 1)) { throw "Missing required device-form fixture: $newCheck" }
+    Expect-PortableFailure { Assert-PortableWorkspaceEvidence ((@($missing) + "DEVICE WORKSPACE checks $($missing.Count) ALL PASS") -join "`n") } 'assertion count'
+    Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace("PASS $newCheck","PASS unrelated device form check")) } 'Missing native workspace evidence'
+}
 Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace($records[2],$records[1])) } 'assertion count'
 Expect-PortableFailure { Assert-PortableWorkspaceEvidence ("FAIL additional check`n" + $workspace) } 'assertion count'
 Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace + "`n" + $workspace) } 'assertion count'

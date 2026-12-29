@@ -64,6 +64,7 @@
 #include <QPushButton>
 #include <QPointer>
 #include <QLineEdit>
+#include <QInputMethodEvent>
 #include <QTableWidget>
 #include <QListWidget>
 #include <QJsonObject>
@@ -377,18 +378,90 @@ int main(int argc, char **argv) {
             check(!w.hub()->isMockRunning()&&w.hub()->snapshot().isEmpty()&&!w.hub()->txArmed(),"normal Mock ingress disabled");
             check(w.txPanel()->config().value("jobs").toArray().isEmpty()&&!w.txPanel()->databaseForChannel("CAN0"),"no synthetic TX drafts or DBC");
             shot("01-empty");
+            // Drafts for other transports may remain in the form, but they
+            // must not leak through the actual Add button into a new profile.
+            if(auto *action=w.findChild<QAction*>("workspaceAddDevice")){
+                for(int target=0;target<3;++target){
+                    bool draftIntact=false;QString rejected;
+                    QTimer::singleShot(50,&w,[&]{
+                        auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        if(!dialog)return;
+                        auto *kind=dialog->findChild<QComboBox*>("deviceKindPicker");
+                        auto *index=dialog->findChild<QSpinBox*>("addDeviceIndex");
+                        auto *port=dialog->findChild<QLineEdit*>("devicePortName");
+                        auto *button=dialog->findChild<QPushButton*>("confirmAddDevice");
+                        if(!kind||!index||!port||!button){dialog->reject();return;}
+                        kind->setCurrentIndex(0);index->setValue(7);
+                        kind->setCurrentIndex(1);port->setText("COM14");
+                        kind->setCurrentIndex(0);
+                        draftIntact=index->isVisible()&&index->value()==7&&!port->isVisible();
+                        kind->setCurrentIndex(target);
+                        draftIntact=draftIntact&&(index->isVisible()==(target==0))&&
+                                    (port->isVisible()==(target==1))&&port->text()=="COM14";
+                        // If a regression leaves an invalid *hidden* field,
+                        // capture and dismiss the real warning instead of hanging.
+                        QTimer::singleShot(80,dialog,[dialog,&rejected]{
+                            if(auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())){
+                                rejected=box->text();box->reject();dialog->reject();
+                            }
+                        });
+                        button->click();
+                    });
+                    action->trigger();
+                    if(!rejected.isEmpty())qInfo().noquote()<<"Add form refused:"<<rejected;
+                    const auto devices=w.workspaceRegistry().devices();
+                    const auto wanted=target==0?rd::DeviceKind::Zlg200U:target==1?rd::DeviceKind::Serial:rd::DeviceKind::EthernetPlanned;
+                    const bool correct=devices.size()==1&&devices.first().kind==wanted&&
+                        devices.first().canIndex==(target==0?7:0)&&devices.first().port==(target==1?QStringLiteral("COM14"):QString())&&
+                        !w.hub()->externalCanActive()&&!w.hub()->txArmed()&&!w.hub()->externalSerialEpoch("SERIAL:COM14");
+                    check(draftIntact&&rejected.isEmpty()&&correct,
+                          QStringLiteral("add form submits only the selected transport fields: ")+rd::WorkspaceRegistry::deviceKindKey(wanted));
+                    for(const auto &device:devices)w.removeWorkspaceDevice(device.id,&error);
+                }
+            }
+            // Exercise the actual modal form with a committed Chinese IME name.
+            const QString customName=QStringLiteral("左前雷达");
             bool dialogConfirmed=false;
             if(auto *action=w.findChild<QAction*>("workspaceAddDevice")){
                 QTimer::singleShot(50,&w,[&]{
                     if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
                         auto *button=dialog->findChild<QPushButton*>("confirmAddDevice");
-                        dialogConfirmed=button!=nullptr;if(button)button->click();else dialog->reject();
+                        auto *kind=dialog->findChild<QComboBox*>("deviceKindPicker");
+                        auto *name=dialog->findChild<QLineEdit*>("deviceProfileName");
+                        if(kind&&name){
+                            kind->setCurrentIndex(1);
+                            check(name->text()==QStringLiteral("调试串口"),"unchanged device name follows the selected device type");
+                            QInputMethodEvent write;write.setCommitString(customName);
+                            name->selectAll();QApplication::sendEvent(name,&write);
+                            kind->setCurrentIndex(2);const bool keptOnFirstChange=name->text()==customName;
+                            kind->setCurrentIndex(0);
+                            check(keptOnFirstChange&&name->text()==customName,"manually entered device name survives type switch and return");
+                            name->selectAll();QInputMethodEvent spaces;spaces.setCommitString(QStringLiteral("  "));
+                            QApplication::sendEvent(name,&spaces);kind->setCurrentIndex(1);
+                            check(name->text()==QStringLiteral("调试串口"),"cleared name resumes the type default on the next switch");
+                            name->selectAll();QApplication::sendEvent(name,&write);kind->setCurrentIndex(0);
+                        }
+                        dialogConfirmed=button&&kind&&name;if(dialogConfirmed)button->click();else dialog->reject();
                     }
                 });
                 action->trigger();
             }
             check(dialogConfirmed&&w.workspaceRegistry().devices().size()==1,"actual add-device dialog adds disconnected CAN profile");
             if(!w.workspaceRegistry().devices().isEmpty())can=w.workspaceRegistry().devices().first().id;
+            const auto named=w.workspaceRegistry().device(can);
+            check(named&&named->label==customName&&!w.hub()->externalCanActive()&&!w.hub()->txArmed(),
+                  "add commits the typed display name without a physical connection or send grant");
+            if(auto *action=w.findChild<QAction*>("workspaceAddDevice")){
+                bool fresh=false;
+                QTimer::singleShot(50,&w,[&]{
+                    if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                        auto *name=dialog->findChild<QLineEdit*>("deviceProfileName");
+                        fresh=name&&!name->isModified()&&!name->text().isEmpty()&&name->text()!=customName;dialog->reject();
+                    }
+                });
+                action->trigger();
+                check(fresh&&w.workspaceRegistry().devices().size()==1,"a new cancelled add dialog never inherits another profile name");
+            }
             auto *canSettings=w.findChild<rd::drivers::CanDevicePanel*>();
             check(canSettings&&!can.isEmpty()&&!canSettings->isBusy(),"device configuration open with hardware still disconnected");
             const QJsonObject requestedCan{{"schema",1},{"channels",QJsonArray{

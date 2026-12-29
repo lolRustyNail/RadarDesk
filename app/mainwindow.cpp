@@ -3119,11 +3119,12 @@ void MainWindow::addUpdateAction(QMenu *help) {
     const auto idle = [this] { return updateInstallIdle(); };
     auto *action = help->addAction(QStringLiteral("检查更新…"));
     action->setObjectName(QStringLiteral("checkForUpdates"));
-    connect(action, &QAction::triggered, this, [this, idle] {
+    connect(action, &QAction::triggered, this, [this, idle, action] {
         // The stack-child dialog must end before closing its parent.
         std::unique_ptr<updates::PendingInstall> install;
         {
             updates::UpdateDialog dialog(this, idle, [this](QWidget *parent){return chooseSaveProject(false,parent);});
+            dialog.setUpdateMenuAction(action);
             if (dialog.exec() == QDialog::Accepted) install = dialog.take();
         }
         if (!install) return;

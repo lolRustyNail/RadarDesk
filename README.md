@@ -1,3 +1,9 @@
+# RadarDesk 0.10.21-preview — Installer choices, reliable update status and device forms
+
+- The interactive Windows installer suggests the most recent eligible installed preview's local base folder. Previously recorded desktop-shortcut choices are offered again; if unavailable, the checkbox defaults to on. Both choices remain editable. Explicit command-line selections and silent installation retain their behavior; older installations, shortcuts and projects are not overwritten. [Installer](WINDOWS-INSTALL.md)
+- Rechecking an already downloaded and verified update explicitly asks whether to discard the staged package. Keep is the default: no new request, deletion or installation. Check failures and advisory-only results cannot restore a discarded package. The Help menu distinguishes verified new releases, no newer release, pending verification and failure; an older background result cannot overwrite a newer manual check. [Updates](docs/UPDATE_WORKFLOW.md)
+- Adding a device keeps a manually entered display name while changing transport. Untouched names follow the selected type; only fields applicable to that type are saved. Device creation remains offline; no connection or send permission is granted.
+
 # RadarDesk 0.10.20-preview — Bookmark navigation, capture recovery and inline signal details
 
 - Previous/next bookmark starts at the selected event. Cancelling a lookup outside the current cache leaves the replay position and selection unchanged. See [bookmark behavior](docs/BOOKMARK_PROVENANCE.md).

@@ -13,6 +13,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QProcess>
 #include <QPushButton>
@@ -36,6 +37,31 @@ namespace rd::updates {
 struct PendingInstall { std::unique_ptr<QTemporaryDir> folder; Release release; };
 // In-process handoff only: no command-line path, environment or project option.
 inline std::unique_ptr<PendingInstall> pendingInstall;
+
+// Startup and a manual dialog may have metadata queries in flight together.
+class UpdateMenuCheck {
+public:
+    explicit UpdateMenuCheck(QAction *action):action_(action){
+        if(!action_)return;
+        serial_=action_->property("radardeskUpdateMenuQuery").toULongLong()+1;
+        action_->setProperty("radardeskUpdateMenuQuery",QVariant::fromValue(serial_));
+        action_->setText(QStringLiteral("检查更新…"));
+    }
+    bool current() const{return action_&&action_->property("radardeskUpdateMenuQuery").toULongLong()==serial_;}
+    void present(const Check &result) const{
+        if(!current())return;
+        QString label;
+        if(!result.parsed)label=QStringLiteral("检查更新（未能核验）…");
+        else if(result.advisory){
+            label=result.advisory->newer?QStringLiteral("检查更新（公开记录 %1，待核验）…").arg(result.advisory->newer->text)
+                                        :QStringLiteral("检查更新（公开记录待核验）…");
+        }else if(result.release)label=QStringLiteral("检查更新（发现 %1）…").arg(result.release->ver.text);
+        else label=QStringLiteral("检查更新（暂无新版）…");
+        action_->setText(label);
+    }
+private:
+    QPointer<QAction> action_;quint64 serial_=0;
+};
 
 class UpdateDialog final : public QDialog {
 public:
@@ -75,8 +101,9 @@ public:
         });
         connect(close,&QPushButton::clicked,this,&QDialog::reject);
         // Only the user's explicit opening of this dialog starts a manual query.
-        if(autoCheck)QTimer::singleShot(0,this,[this]{if(isVisible())checkNow();});
+        if(autoCheck)QTimer::singleShot(0,this,[this]{if(isVisible()&&!closing_&&!release_&&!ready_)checkNow();});
     }
+    void setUpdateMenuAction(QAction *action){menuAction_=action;}
     ~UpdateDialog() override { closing_=true;fetch_->cancel();folder_.reset(); }
     std::unique_ptr<PendingInstall> take(){
         if(!accepted_||!ready_||!folder_||!release_)return {};
@@ -86,6 +113,7 @@ protected:
     void reject() override { closing_=true;fetch_->cancel();QDialog::reject(); }
 private:
     std::function<bool()> idle_;std::function<bool(QWidget *)> saveProject_;
+    QPointer<QAction> menuAction_;
     std::unique_ptr<Transport> fetch_;QLabel *state_;QPlainTextEdit *notes_;QPushButton *check_,*download_,*install_,*releases_,*cancelRequest_;QProgressBar *progress_;
     std::optional<Release> release_;std::unique_ptr<QTemporaryDir> folder_;bool ready_=false,accepted_=false,closing_=false,cancelledRequest_=false;
     void busy(bool b){
@@ -96,10 +124,21 @@ private:
     void failed(const QString &e){ready_=false;folder_.reset();if(closing_)return;state_->setText(QStringLiteral("更新未完成：%1。当前安装未修改。").arg(e));busy(false);}
     void checkNow(){
         if(fetch_->busy())return;
+        if(ready_&&folder_&&release_){
+            QMessageBox confirm(QMessageBox::Question,QStringLiteral("重新检查更新"),
+                QStringLiteral("%1 的安装包已下载并校验。重新检查会删除这个暂存包；如果仍需此版本，须重新下载。").arg(release_->ver.text),
+                QMessageBox::Discard|QMessageBox::Cancel,this);
+            confirm.button(QMessageBox::Discard)->setText(QStringLiteral("丢弃并重新检查"));
+            confirm.button(QMessageBox::Cancel)->setText(QStringLiteral("保留安装包"));
+            confirm.setDefaultButton(QMessageBox::Cancel);confirm.setEscapeButton(QMessageBox::Cancel);
+            if(confirm.exec()!=QMessageBox::Discard||closing_)return;
+        }
         release_.reset();ready_=false;folder_.reset();notes_->clear();state_->setText(QStringLiteral("正在检查 GitHub RadarDesk 发布…"));busy(true);
         releases_->hide();
-        fetch_->metadata(qApp->applicationVersion(),[this](Check result){
+        const UpdateMenuCheck menuCheck(menuAction_.data());
+        fetch_->metadata(qApp->applicationVersion(),[this,menuCheck](Check result){
             if(closing_)return;
+            if(!cancelledRequest_)menuCheck.present(result);
             if(!result.parsed){if(!cancelledRequest_)releases_->show();failed(result.error);return;}
             if(result.advisory){
                 const auto &notice=*result.advisory;
@@ -237,13 +276,12 @@ inline void addStartupCheck(QAction *entry){
     const qint64 now=QDateTime::currentSecsSinceEpoch();QSettings s(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("RadarDesk"),QStringLiteral("RadarDeskUpdates"));
     const qint64 last=s.value(QStringLiteral("lastAutomaticCheck"),0).toLongLong();if(last>0&&now>=last&&now-last<86400)return;
     qApp->setProperty("radardeskUpdateScheduled",true);
-    QTimer::singleShot(2000,entry,[entry]{
+    const UpdateMenuCheck menuCheck(entry);
+    QTimer::singleShot(2000,entry,[entry,menuCheck]{
+        if(!menuCheck.current())return;
         QSettings(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("RadarDesk"),QStringLiteral("RadarDeskUpdates")).setValue(QStringLiteral("lastAutomaticCheck"),QDateTime::currentSecsSinceEpoch());
-        auto *f=new Fetch(entry);f->metadata(qApp->applicationVersion(),[f,entry](Check result){
-            if(result.parsed&&result.advisory&&result.advisory->newer)
-                entry->setText(QStringLiteral("检查更新（公开记录 %1，待核验）…").arg(result.advisory->newer->text));
-            else if(result.parsed&&!result.advisory&&result.release)
-                entry->setText(QStringLiteral("检查更新（发现 %1）…").arg(result.release->ver.text));
+        auto *f=new Fetch(entry);f->metadata(qApp->applicationVersion(),[f,menuCheck](Check result){
+            menuCheck.present(result);
             f->deleteLater();
         });
     });
