@@ -648,6 +648,8 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
     qApp->removeEventFilter(&cancelSeek);
     pump(320);
     const QString cancelNotice = w.statusBar()->currentMessage();
+    if (!ok(shot(&w, "canceled-bookmark-keeps-row"), "actual workbench screenshot after canceled bookmark navigation"))
+        return 1;
     auto *cancelPane = w.findChild<QWidget *>("workspacePane_trace");
     auto *cancelTable = cancelPane ? cancelPane->findChild<QTableView *>("traceTable") : nullptr;
     const auto selectedRows = cancelTable ? cancelTable->selectionModel()->selectedRows() : QModelIndexList{};
@@ -664,8 +666,6 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
         return 1;
     if (!ok(cancelNotice.contains(QStringLiteral("已取消")) && !cancelNotice.contains(QStringLiteral("匹配的原始记录")),
             "cancel is reported as cancel, not a missing or mismatched archive"))
-        return 1;
-    if (!ok(shot(&w, "canceled-bookmark-keeps-row"), "actual workbench screenshot after canceled bookmark navigation"))
         return 1;
     // New user input must invalidate the pending short native-focus retry.
     // Send the two real mouse events on the bookmark, then the next mouse
@@ -733,6 +733,102 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
     if (!ok(w.saveProject(focusProject, &error) && marks(focusProject).size() == 2 &&
                 fx::bytes(focusNative) == nativeBytes && fx::bytes(focusAsc) == ascBytes && active(w),
             "no selected marker means Delete is harmless; both original archives remain byte-for-byte intact"))
+        return 1;
+    // Bookmark stepping uses the selected original row even when that row
+    // itself is unmarked. Drive the real ribbon menu, not markerStep directly.
+    off();
+    if (!ok(w.openProject(blank, &error) && open(focusNative), "isolated real workbench for directional bookmark navigation"))
+        return 1;
+    const auto addAt = [&](quint64 seq) {
+        if (!traceRow(w, seq)) return false;
+        add->trigger();
+        pump();
+        return item(tree, QStringLiteral("mark:%1").arg(seq)) != nullptr;
+    };
+    const auto bookmarkMenu = [&]() -> QMenu * {
+        auto *bar = w.findChild<QToolBar *>("mainToolbar");
+        auto *btn = bar ? qobject_cast<QToolButton *>(bar->widgetForAction(add)) : nullptr;
+        if (!btn || !btn->isVisible() || !btn->menu()) return nullptr;
+        auto *menu = btn->menu();
+        menu->popup(btn->mapToGlobal(QPoint(0, btn->height())));
+        pump();
+        return menu->isVisible() ? menu : nullptr;
+    };
+    const auto menuAction = [](QMenu *menu, bool next) -> QAction * {
+        if (!menu) return nullptr;
+        const auto title = next ? QStringLiteral("下一个书签") : QStringLiteral("上一个书签");
+        for (auto *action : menu->actions()) if (action->text() == title) return action;
+        return nullptr;
+    };
+    const auto chooseDirection = [&](bool next, bool available = true) {
+        auto *menu = bookmarkMenu();
+        auto *action = menuAction(menu, next);
+        if (!action || action->isEnabled() != available) { if (menu) menu->hide(); return false; }
+        if (available) {
+            menu->setActiveAction(action);
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(menu, &press);
+        } else menu->hide();
+        pump();
+        return true;
+    };
+    if (!ok(addAt(1) && addAt(3) && traceRow(w,2) && !item(tree,"mark:2"), "choose original unmarked middle Trace row between two bookmarks"))
+        return 1;
+    if (!ok(chooseDirection(true) && w.selectedSeq() == 3 && chooseDirection(true,false),
+            "ribbon Next from an unmarked middle row moves forward, never backward past the end"))
+        return 1;
+    if (!ok(traceRow(w,2) && chooseDirection(false) && w.selectedSeq() == 1 && chooseDirection(false,false),
+            "ribbon Previous from an unmarked middle row moves backward, never forward past the start"))
+        return 1;
+    // A second recording reuses the same sequence IDs, but owns none of
+    // these marks. It must not inherit or open either navigation target.
+    if (!ok(open(focusAsc) && traceRow(w,2) && chooseDirection(false,false) && chooseDirection(true,false) &&
+                w.selectedSeq() == 2 && raw2(0x711) && fx::bytes(focusNative) == nativeBytes &&
+                fx::bytes(focusAsc) == ascBytes && active(w),
+            "different archive with colliding raw sequences cannot navigate the first archive's bookmarks"))
+        return 1;
+    if (!ok(addAt(2) && traceRow(w,1) && chooseDirection(false,false) && chooseDirection(true) &&
+                w.selectedSeq() == 2 && traceRow(w,3) && chooseDirection(true,false) && chooseDirection(false) &&
+                w.selectedSeq() == 2, "unmarked rows outside the range reach only the single valid neighbor"))
+        return 1;
+    // Keep an actual old action, switch to a different archive with identical
+    // row IDs and a matching neighbor, then deliver a queued activation.
+    if (!ok(addAt(3) && open(focusNative) && traceRow(w,2), "prepare original native archive menu before switching source"))
+        return 1;
+    auto *oldMenu = bookmarkMenu();
+    QPointer<QAction> staleNext = menuAction(oldMenu, true);
+    if (!ok(oldMenu && staleNext && staleNext->isEnabled(), "actual enabled Next action from the old archive"))
+        return 1;
+    oldMenu->hide();
+    QPointer<QAction> staleCompactNext;
+    auto *more = w.findChild<QToolButton *>("replayMore");
+    if (more && more->isVisible()) {
+        auto *menu = more->menu();
+        menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+        pump();
+        staleCompactNext = menu->findChild<QAction *>("replayNextMarkerMenu");
+        if (!ok(menu->isVisible() && staleCompactNext && staleCompactNext->isEnabled(),
+                "actual compact replay popup exposes the same old forward bookmark")) return 1;
+        menu->hide();
+    }
+    if (!ok(open(focusAsc) && traceRow(w,2) && staleNext && item(tree,"mark:3"), "different record has the same selected sequence and same forward bookmark ID"))
+        return 1;
+    staleNext->trigger();
+    pump();
+    if (!ok(w.selectedSeq() == 2 && raw2(0x711), "stale popup action cannot navigate a new archive"))
+        return 1;
+    if (staleCompactNext) {
+        staleCompactNext->trigger();
+        pump();
+        if (!ok(w.selectedSeq() == 2 && raw2(0x711), "old compact replay menu action cannot navigate a new archive")) return 1;
+    }
+    const auto equalFile = tmp.filePath("equal-times.asc");
+    const auto equalBytes = QByteArray(ascBytes).replace("0.001000000", "0.000000000")
+                                                .replace("0.002000000", "0.000000000");
+    if (!ok(fx::put(equalFile, equalBytes) && open(equalFile) && addAt(1) && addAt(3) && traceRow(w,2) &&
+                chooseDirection(true) && w.selectedSeq() == 3 && traceRow(w,2) && chooseDirection(false) &&
+                w.selectedSeq() == 1 && fx::bytes(equalFile) == equalBytes && active(w),
+            "equal original timestamps use sequence as a stable tie-breaker, not frame contents or nearby archive"))
         return 1;
     // Separate isolated synthetic acceptance workbench. Normal device-first gates are never bypassed.
     MainWindow synthetic(nullptr, true, false);

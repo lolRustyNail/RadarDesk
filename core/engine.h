@@ -152,6 +152,8 @@ class EventHub : public QObject {
     void seedDemo();
     void injectMock(const RawEvent &);
     QVector<RawEvent> snapshot() const;
+    // Read only the time of an exact retained event; no snapshot or archive read.
+    std::optional<qint64> retainedEventTime(quint64 seq) const;
     bool startRecording(const QString &path, QString *error = nullptr);
     bool startRecording(const QString &path, const QJsonObject &config, QString *error = nullptr);
     // Shared upper contract; smaller budgets permit deterministic boundary verification.

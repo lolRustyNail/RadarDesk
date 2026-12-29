@@ -453,6 +453,8 @@ class MainWindow final : public QMainWindow {
     enum class MarkerLocation { Unavailable, Cancelled, Cached, Sought };
     MarkerLocation goMarker(quint64 seq);
     void activateTreeBookmark(QTreeWidgetItem *item);
+    struct BookmarkNeighbors { quint64 previous = 0, next = 0; };
+    BookmarkNeighbors bookmarkNeighbors() const;
     void markerStep(int delta);
     QAction *bookmarkRemovalAction(QMenu *menu, quint64 seq);
     void removeCurrentBookmark(quint64 seq);

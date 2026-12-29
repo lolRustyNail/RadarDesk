@@ -95,6 +95,7 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <utility>
 #include <limits>
 
 namespace rd {
@@ -4135,7 +4136,8 @@ void MainWindow::updateReplayControls() {
                                         : 0);
         transport->setTime(pos, dur);
     }
-    transport->setBookmarksAvailable(!markers_.isEmpty());
+    const auto neighbors = bookmarkNeighbors();
+    transport->setBookmarkTargets(neighbors.previous, neighbors.next, sceneGeneration_, selected_);
     const int n = replaySpeed_->findData(hub_->replaySpeed());
     if (n >= 0) {
         QSignalBlocker b(replaySpeed_);
@@ -4438,13 +4440,32 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
         QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq), 5500);
     return MarkerLocation::Unavailable;
 }
+MainWindow::BookmarkNeighbors MainWindow::bookmarkNeighbors() const {
+    if (markers_.isEmpty() || !openingReplayPath_.isEmpty()) return {};
+    // Only a truly unselected scene starts from either end. Do not substitute
+    // the first/last bookmark for an unmarked row somewhere in the middle.
+    if (!selected_) return {markers_.last(), markers_.first()};
+    auto anchor = selectedUnavailable_ ? std::optional<qint64>{} : hub_->retainedEventTime(selected_);
+    if (!anchor) {
+        const auto it = markerTimes_.constFind(selected_);
+        if (it == markerTimes_.cend()) return {}; // no original time left in this scene
+        anchor = it.value();
+    }
+    // activateBookmarks sorts the active archive only, by (original time, sequence).
+    // Equal timestamps therefore remain independently navigable.
+    const auto key = std::make_pair(*anchor, selected_);
+    const auto first = markers_.cbegin(), end = markers_.cend();
+    auto it = std::lower_bound(first, end, key, [this](quint64 seq, const auto &key) {
+        return std::make_pair(markerTimes_.value(seq), seq) < key;
+    });
+    const auto previous = it == first ? quint64(0) : *(it - 1);
+    if (it != end && *it == selected_ && markerTimes_.value(*it) == *anchor) ++it;
+    return {previous, it == end ? quint64(0) : *it};
+}
 void MainWindow::markerStep(int delta) {
-    if (markers_.isEmpty())
-        return;
-    int index = markers_.indexOf(selected_);
-    index = index < 0 ? (delta > 0 ? 0 : markers_.size() - 1)
-                      : qBound(0, index + delta, int(markers_.size() - 1));
-    goMarker(markers_.at(index));
+    const auto neighbors = bookmarkNeighbors();
+    const auto target = delta < 0 ? neighbors.previous : neighbors.next;
+    if (target) goMarker(target);
 }
 void MainWindow::buildHealthDock() {
     healthDock_ = new QDockWidget(QStringLiteral("健康 · 队列 / 性能"), this);

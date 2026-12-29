@@ -1257,6 +1257,14 @@ QVector<RawEvent> EventHub::snapshot() const {
         out.push_back(e);
     return out;
 }
+std::optional<qint64> EventHub::retainedEventTime(quint64 seq) const {
+    // Live publication and validated replay both append strictly increasing
+    // scene sequences. Eviction removes a prefix, so a binary search is safe.
+    const auto it = std::lower_bound(m_history.cbegin(), m_history.cend(), seq,
+        [](const RawEvent &event, quint64 target) { return event.seq < target; });
+    if (it == m_history.cend() || it->seq != seq) return std::nullopt;
+    return it->monoNs;
+}
 bool EventHub::startRecording(const QString &path, QString *error) {
     return startRecording(path, QJsonObject{}, error);
 }
