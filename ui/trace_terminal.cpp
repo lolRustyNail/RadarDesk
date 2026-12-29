@@ -3827,6 +3827,16 @@ void TerminalPanel::consume(const RawEvent &e) {
         st.firstNs = e.monoNs;
         st.fragments.clear();
     }
+    // When the old buffer exactly fills the segment, a later incoming
+    // fragment may contribute no bytes to the first forced segment. Preserve
+    // its true prior end and refs until we know whether a delimiter wins.
+    bool previousOnly = st.pending.size() == PendingLimit;
+    RawEvent previousEnd;
+    QVector<quint64> previousRefs;
+    if (previousOnly) {
+        previousEnd = st.lastEvent;
+        previousRefs = st.fragments;
+    }
     st.lastSeq = e.seq;
     st.lastArrivalMs = arrivalClock_.elapsed();
     st.lastEvent = e;
@@ -3838,6 +3848,9 @@ void TerminalPanel::consume(const RawEvent &e) {
         int at = st.pending.indexOf(delim);
         if (at < 0)
             break;
+        // The delimiter (including CRLF across two fragments) belongs to
+        // this completed row. Any remainder starts in the current event.
+        previousOnly = false;
         QByteArray line = st.pending.left(at);
         st.pending.remove(0, at + delim.size());
         if (delim == "\n" && line.endsWith('\r'))
@@ -3854,12 +3867,19 @@ void TerminalPanel::consume(const RawEvent &e) {
         st.firstNs = e.monoNs;
     }
     while (st.pending.size() > PendingLimit) {
-        appendLine(e, prefix, st.pending.left(PendingLimit), e.seq, true, st.fragments, QString(),
+        const auto &endEvent = previousOnly ? previousEnd : e;
+        const auto &refs = previousOnly ? previousRefs : st.fragments;
+        appendLine(endEvent, prefix, st.pending.left(PendingLimit), endEvent.seq, true, refs, QString(),
                    st.firstNs);
         st.pending.remove(0, PendingLimit);
+        previousOnly = false;
         st.fragments.clear();
+        // Before this addition the pending buffer was at most PendingLimit.
+        // All remaining bytes therefore come from this incoming event.
         if (!st.pending.isEmpty())
             st.fragments.append(e.seq);
+        st.firstSeq = e.seq;
+        st.firstNs = e.monoNs;
     }
 }
 void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByteArray &b, quint64 seq,
