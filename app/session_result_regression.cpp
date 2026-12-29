@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "app/session_result_regression.h"
 #include "app/mainwindow.h"
+#include "tests/bookmark_identity_fixture.h"
 #include "ui/session_manager.h"
 #include "ui/fault_trigger_panel.h"
+#include <QAction>
 #include <QApplication>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -21,6 +23,7 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTextBrowser>
 #include <QTimer>
 
 namespace rd {
@@ -319,6 +322,80 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
                 check(published == 1 && joined.status == SessionStatus::FooterPresent &&
                           !demo.hub()->recording() && !demo.hub()->txArmed(),
                       "stop recording publishes once, after final footer; TX remains locked");
+            }
+        }
+    }
+    // Normal recorder metadata is user-configurable. An operator's
+    // "recovery" preference or workspace label cannot authenticate its origin.
+    {
+        namespace fx = bookmark_identity_fixture;
+        QTemporaryDir data;
+        const auto out = [&](const char *name) { return data.filePath(QString::fromLatin1(name) + ".jsonl"); };
+        QString reason;
+        auto ordinary = out("kind-ordinary");
+        EventHub writer;
+        const QJsonObject user{{"workspace","CAN diagnostics"},{"kind","recovery-prefix"},
+            {"recovery",QJsonObject{{"retryLimit",3},{"enabled",true}}}};
+        if (!check(data.isValid() && writer.startRecording(ordinary,user,&reason),
+                   "real writer accepts ordinary user metadata with a recovery preference")) return 1;
+        RawEvent row; row.channel="CAN0"; row.can.id=0x321; row.can.data=QByteArray::fromHex("AB");
+        writer.injectMock(row); writer.stopRecording();
+        const auto full = fx::bytes(ordinary);
+        const auto split = full.indexOf('\n');
+        const auto tail = full.mid(split+1);
+        const auto base = QJsonDocument::fromJson(full.left(split)).object();
+        const auto stamped = [&](const QString &path, QJsonObject h) {
+            return fx::put(path,fx::line(h)+tail);
+        };
+        auto vendor=base; vendor["metadataKind"]="vendor-recovery-diagnostics";
+        vendor["config"]=QJsonObject{{"kind","recoverable-power-plots"}};
+        auto declared=base; declared["metadataKind"]="recovered-prefix";
+        declared["config"]=QJsonObject{{"workspace","historical declared prefix"}};
+        auto nested=base; nested.remove("metadataKind");
+        nested["config"]=QJsonObject{{"kind","recovered-prefix"},
+                                     {"recovery",QJsonObject{{"originalLossUnknown",true}}}};
+        const auto incomplete=out("raw-interrupted");
+        const auto truncated=full.left(full.lastIndexOf('\n',full.size()-2)+1);
+        if (!check(stamped(out("kind-vendor"),vendor) && stamped(out("kind-declared"),declared) &&
+                  stamped(out("kind-nested"),nested) && fx::put(incomplete,truncated) &&
+                  EventHub::recoverPrefix(incomplete,out("kind-actual"),nullptr,&reason) &&
+                  fx::bytes(incomplete)==truncated && page->setDirectory(data.path()),
+                  "synthetic explicit historical tags plus an actual recovered prefix; original untouched")) return 1;
+        auto *bar=w.findChild<QWidget *>("replayTransport");
+        auto *banner=w.findChild<QLabel *>("simulationBanner");
+        auto *health=w.findChild<QTextBrowser *>("pipelineHealth");
+        auto *healthAction=w.findChild<QAction *>("workspaceViewAction_healthDock");
+        if (!check(bar && banner && health && healthAction,"normal replay transport, top status and Health controls")) return 1;
+        // The session audit starts with a tabbed layout and no Health instance.
+        // Instantiate the actual user control before activating it by view ID.
+        healthAction->trigger(); settle(100);
+        for (const auto &entry : QList<QPair<QString,bool>>{
+                 {"kind-ordinary",false},{"kind-vendor",false},{"kind-declared",true},
+                 {"kind-nested",true},{"kind-actual",true}}) {
+            const auto name=entry.first; const auto expected=entry.second;
+            const auto file=data.filePath(name+".jsonl");
+            const auto before=fx::sha(file);
+            const bool appears=select(name,101);
+            check(appears==expected,name+": recovered-only filter honors actual file declaration");
+            const bool found=select(name,-1);
+            if (!check(found,name+": select actual session row")) continue;
+            check(displayed().contains(QStringLiteral("恢复前缀"))==expected,
+                  name+": quick status distinguishes user metadata from a derived declaration");
+            if (!check(click(open) && w.hub()->replayMode() && locked(w),name+": actual readonly open")) continue;
+            w.showWorkspaceView("healthDock"); settle(600);
+            const auto loss=w.hub()->replayDeclaredLosses();
+            const bool hp=health->toPlainText().contains(QStringLiteral("恢复前缀"));
+            const bool transport=bar->toolTip().contains(QStringLiteral("恢复前缀"));
+            const bool statusText=banner->toolTip().contains(QStringLiteral("恢复前缀"));
+            check(health->isVisible() && loss.archiveAvailable && loss.recoveredPrefix==expected && hp==expected &&
+                      transport==expected && statusText==expected && fx::sha(file)==before && locked(w),
+                  name+": strict reader, actual health/transport/banner agree; source bytes unchanged");
+            qInfo().noquote()<<"RECOVERY_KIND_OBSERVED"<<name<<"filter"<<appears<<"reader"<<loss.recoveredPrefix
+                             <<"health"<<hp<<"transport"<<transport<<"banner"<<statusText;
+            if (!screens.isEmpty() && (name=="kind-ordinary" || name=="kind-actual")) {
+                QDir().mkpath(screens);
+                check(w.grab().save(QDir(screens).filePath(name+"-health.png")),
+                      name+": capture actual source classification on the workbench");
             }
         }
     }

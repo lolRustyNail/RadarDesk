@@ -1,3 +1,9 @@
+# RadarDesk 0.10.20-preview — Bookmark navigation, capture recovery and inline signal details
+
+- Previous/next bookmark starts at the selected event. Cancelling a lookup outside the current cache leaves the replay position and selection unchanged. See [bookmark behavior](docs/BOOKMARK_PROVENANCE.md).
+- Recover an interrupted recording into a new file from its verified contiguous prefix, without replacing the original or an existing destination. Explicit format metadata identifies recovered prefixes. Fault-window exports distinguish original loss declarations from new write counts; unknown loss is not zero. [Recovery](docs/SESSION_EVIDENCE.md) · [fault windows](docs/FAULT_WINDOW_PROVENANCE.md)
+- Close an expanded receive workspace safely. With large text and a narrow table, six inline DBC signals fit fully and longer lists can scroll. Switching channels or filtering out a message clears the previous signal's hover details.
+
 # RadarDesk 0.10.19-preview — Remember CANFD-200U connection mode
 
 - Remember the last deliberately selected Listen-only or Normal Mode locally for the same saved device profile and index. New profiles, changed indices and unknown settings start in Listen-only. Project files do not contain the local preference or runtime permission.

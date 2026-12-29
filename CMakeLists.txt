@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.19 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.20 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -98,7 +98,8 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
-target_sources(RadarDesk PRIVATE app/replay_csv_audit.cpp app/replay_csv_audit.h)
+target_sources(RadarDesk PRIVATE app/replay_csv_audit.cpp app/replay_csv_audit.h
+                                app/recovery_transaction_audit.cpp app/recovery_transaction_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
 target_sources(RadarDesk PRIVATE app/bookmark_source_review.cpp app/bookmark_identity_audit.cpp app/bookmark_identity_audit.h)
 target_sources(RadarDesk PRIVATE app/tx_draft_exchange_audit.cpp app/tx_draft_exchange_audit.h)
@@ -169,6 +170,8 @@ if(BUILD_TESTING)
     add_executable(font_coverage_tests tests/font_coverage_test.cpp)
     target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
     target_compile_definitions(font_coverage_tests PRIVATE RD_FONT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME recovery_transaction_gui COMMAND RadarDesk --recovery-transaction-audit)
+    set_tests_properties(recovery_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME replay_csv_transaction_gui COMMAND RadarDesk --replay-csv-audit)
     set_tests_properties(replay_csv_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME font_coverage_offscreen COMMAND font_coverage_tests)
@@ -240,6 +243,13 @@ if(BUILD_TESTING)
     endforeach()
 
     set_tests_properties(replay_archive_tests capture_contract_tests PROPERTIES TIMEOUT 180)
+    add_executable(fault_window_provenance_tests tests/fault_window_provenance_test.cpp)
+    target_link_libraries(fault_window_provenance_tests PRIVATE radardesk_core)
+    add_test(NAME fault_window_provenance_tests COMMAND fault_window_provenance_tests)
+    add_executable(recovery_transaction_tests tests/recovery_transaction_test.cpp)
+    target_link_libraries(recovery_transaction_tests PRIVATE radardesk_core)
+    add_test(NAME recovery_transaction_tests COMMAND recovery_transaction_tests)
+    set_tests_properties(recovery_transaction_tests PROPERTIES TIMEOUT 120)
     add_executable(replay_csv_transaction_tests tests/replay_csv_transaction_test.cpp)
     target_link_libraries(replay_csv_transaction_tests PRIVATE radardesk_core)
     add_test(NAME replay_csv_transaction_tests COMMAND replay_csv_transaction_tests)
@@ -271,6 +281,13 @@ if(BUILD_TESTING)
     set_tests_properties(terminal_wrap_cache_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     set_tests_properties(terminal_wrap_cache_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 120)
+
+    add_executable(trace_inline_signal_tests tests/trace_inline_signal_test.cpp)
+    target_link_libraries(trace_inline_signal_tests PRIVATE radardesk_ui)
+    add_test(NAME trace_inline_signal_tests COMMAND trace_inline_signal_tests "${CMAKE_BINARY_DIR}/navigation-captures/trace-inline-light")
+    add_test(NAME trace_inline_signal_hidpi_tests COMMAND trace_inline_signal_tests "${CMAKE_BINARY_DIR}/navigation-captures/trace-inline-dark")
+    set_tests_properties(trace_inline_signal_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    set_tests_properties(trace_inline_signal_hidpi_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5;RADARDESK_EXPECT_HIDPI=1;RADARDESK_INLINE_DARK=1" TIMEOUT 60)
 
     add_test(NAME signal_scope_hidpi_tests COMMAND signal_scope_tests)
     set_tests_properties(signal_scope_hidpi_tests PROPERTIES

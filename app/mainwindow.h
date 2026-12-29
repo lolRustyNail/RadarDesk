@@ -138,7 +138,7 @@ class MainWindow final : public QMainWindow {
     bool startRecordingAt(const QString &path, QString *error = nullptr);
     bool openReplayAt(const QString &path, QString *error = nullptr);
     bool seekReplayAt(qint64 relativeNs, QString *error = nullptr);
-    // Shared read-only installer handoff gate, including pending CSV cleanup.
+    // Shared read-only installer handoff gate, including pending file-transaction cleanup.
     bool updateInstallIdle() const;
     void stopRecording();
     void mark();
@@ -448,7 +448,13 @@ class MainWindow final : public QMainWindow {
     void connectTraceSignalLink(TracePanel *);
     void inspectTraceSignals(TracePanel *, quint64 seq, quint64 scene);
     bool addWatchTarget(const QString &channel, quint32 id, bool ext, const QString &name, bool focusWatch);
-    void goMarker(quint64 seq);
+    enum class ReplaySeekResult { Failed, Cancelled, Applied };
+    ReplaySeekResult seekReplayResult(qint64 relativeNs, QString *error);
+    enum class MarkerLocation { Unavailable, Cancelled, Cached, Sought };
+    MarkerLocation goMarker(quint64 seq);
+    void activateTreeBookmark(QTreeWidgetItem *item);
+    struct BookmarkNeighbors { quint64 previous = 0, next = 0; };
+    BookmarkNeighbors bookmarkNeighbors() const;
     void markerStep(int delta);
     QAction *bookmarkRemovalAction(QMenu *menu, quint64 seq);
     void removeCurrentBookmark(quint64 seq);

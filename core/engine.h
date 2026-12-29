@@ -56,6 +56,12 @@ struct ReplaySources {
     bool uartLimited = false, uartUnselectable = false;
     bool canHintsLimited = false, uartHintsLimited = false;
 };
+// A bounded snapshot of the chosen ordinary source, not an integrity proof.
+struct RecoverySource {
+    QString path;
+    qint64 bytes = 0;
+    QByteArray identity;
+};
 struct RecoveryResult {
     quint64 eventCount = 0;
     qint64 prefixBytes = 0;
@@ -152,6 +158,8 @@ class EventHub : public QObject {
     void seedDemo();
     void injectMock(const RawEvent &);
     QVector<RawEvent> snapshot() const;
+    // Read only the time of an exact retained event; no snapshot or archive read.
+    std::optional<qint64> retainedEventTime(quint64 seq) const;
     bool startRecording(const QString &path, QString *error = nullptr);
     bool startRecording(const QString &path, const QJsonObject &config, QString *error = nullptr);
     // Shared upper contract; smaller budgets permit deterministic boundary verification.
@@ -215,8 +223,11 @@ class EventHub : public QObject {
         bool archiveAvailable = false;
         bool recoveredPrefix = false;
         std::optional<quint64> ingress, display, record, externalCan;
+        bool faultWindow = false; // only when resolving source-session loss on a slice
     };
     ReplayDeclaredLosses replayDeclaredLosses() const;
+    // For fault windows, return source-session evidence, not the slice writer's own count.
+    ReplayDeclaredLosses replaySourceSessionLosses() const;
     // Full original file bytes; cached only after validation. Not publisher authentication.
     static QString replayFilePath(const ReplayArchivePtr &archive);
     static QByteArray replayFileSha256(const ReplayArchivePtr &archive);
@@ -236,6 +247,12 @@ class EventHub : public QObject {
     // Original recording is never modified; unknown original losses are labeled.
     static bool recoverPrefix(const QString &input, const QString &output, RecoveryResult *result = nullptr,
                               QString *error = nullptr);
+    static bool inspectRecoverySource(const QString &, RecoverySource *, QString *error = nullptr);
+    static bool beginRecoveredPrefix(const QString &, QTemporaryFile &, QString *error = nullptr);
+    static bool writeRecoveredPrefix(const RecoverySource &, int borrowedFd, RecoveryResult *,
+                                     QString *error = nullptr, ReplayCancel = {}, ReplayProgress = {});
+    static bool publishRecoveredPrefix(const RecoverySource &, QTemporaryFile &, const QString &,
+                                       QString *error = nullptr);
     void leaveReplay();
     quint64 droppedCount() const;
     quint64 totalCount() const;

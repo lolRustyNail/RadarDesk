@@ -17,6 +17,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QLabel>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <cstdio>
 using namespace rd;
 namespace {
@@ -95,6 +97,31 @@ int main(int argc, char **argv) {
     check(emitted == 1 && chan == "CAN0" && id == 291 && ext && name == "BranchA",
           "explicit watch selects exact extended frame and signal");
     check(detail->text().contains("分支 m1"), "mux information in detail");
+    // Trigger the real tooltip route after changing buses, not just a slot.
+    // The previous definition must be absent from both the details widget
+    // and what hovering actually displays when the new bus has no selection.
+    const auto noStaleDetails = [&] {
+        app.processEvents();
+        const QPoint local = detail->rect().center();
+        QHelpEvent hover(QEvent::ToolTip, local, detail->mapToGlobal(local));
+        QApplication::sendEvent(detail, &hover);
+        app.processEvents();
+        return detail->toolTip().isEmpty() && !QToolTip::text().contains("BranchA") &&
+               !watch->isEnabled() && watch->toolTip().contains("需选择") && emitted == 1;
+    };
+    check(detail->toolTip().contains("BranchA"), "selected field exposes its own complete hover properties");
+    browser.setChannel("CAN1");
+    check(noStaleDetails(), "switching channels drops previous signal hover and enabled-watch hint");
+    browser.setChannel("CAN0");
+    msgs->setCurrentIndex(msgs->model()->index(0, 0));
+    sigs->setCurrentIndex(sigs->model()->index(0, 0));
+    search->setText("NoMatchingSyntheticMessage");
+    check(noStaleDetails(), "filtering away selected message never hovers stale signal properties");
+    search->setText("EXT ExtendedDemo");
+    msgs->setCurrentIndex(msgs->model()->index(0, 0));
+    sigs->setCurrentIndex(sigs->model()->index(0, 0));
+    check(watch->isEnabled() && detail->toolTip().contains("BranchA") && emitted == 1,
+          "explicit reselection restores the current field hint without adding another watch");
     auto *columns = browser.findChild<QToolButton *>("dbcFieldsColumns");
     check(columns && columns->menu() && sigs->isColumnHidden(3) && msgs->isColumnHidden(3),
           "compact fields keep important columns and full details");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "session_catalog.h"
+#include "core/recovery_origin.h"
 #include "core/asc_import.h"
 #include <QDir>
 #include <QDirIterator>
@@ -286,9 +287,7 @@ SessionInfo SessionCatalog::inspect(const QString &input) {
     s.workspace = firstMetadata(config, {"workspace", "workspaceName"});
     if (s.metadataKind.isEmpty())
         s.metadataKind = smallMetadata(config["kind"]);
-    s.recoveredPrefix = config.value("recovery").isObject() ||
-                        s.metadataKind.contains("recover", Qt::CaseInsensitive) ||
-                        smallMetadata(config["kind"]).contains("recover", Qt::CaseInsensitive);
+    s.recoveredPrefix = declaresRecoveredPrefix(h);
     const auto created = h["createdUtc"].toString();
     s.createdUtc = QDateTime::fromString(created, Qt::ISODateWithMs);
     if (!s.createdUtc.isValid())

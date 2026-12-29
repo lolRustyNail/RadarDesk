@@ -24,7 +24,7 @@ class ReplayTransportStrip final : public QWidget {
     QComboBox *speedBox() const { return speed_; }
     QPushButton *exportButton() const { return export_; }
     void setReplayActive(bool active);
-    void setBookmarksAvailable(bool available);
+    void setBookmarkTargets(quint64 previous, quint64 next, quint64 scene = 0, quint64 anchor = 0);
     void setTime(qint64 pos, qint64 duration);
     QSize minimumSizeHint() const override;
 
@@ -46,7 +46,8 @@ class ReplayTransportStrip final : public QWidget {
     QAction *previousAction_ = nullptr, *nextAction_ = nullptr, *exportAction_ = nullptr,
             *timeInfo_ = nullptr;
     Density density_ = Density::Wide;
-    bool active_ = false, bookmarksAvailable_ = false, laidOut_ = false, updating_ = false;
+    bool active_ = false, bookmarkMenuCurrent_ = false, laidOut_ = false, updating_ = false;
+    quint64 previousTarget_ = 0, nextTarget_ = 0, bookmarkScene_ = 0, bookmarkAnchor_ = 0;
     qint64 pos_ = 0, duration_ = 0;
     QString fullTime_, positionTime_;
     int textWidth(const QString &) const;

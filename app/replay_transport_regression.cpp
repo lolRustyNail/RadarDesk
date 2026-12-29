@@ -245,7 +245,7 @@ bool narrowNativeHost(qint64 position,qint64 duration,const QString &screens) {
     layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
     auto *strip=new ReplayTransportStrip(&host);
     layout->addWidget(strip);
-    strip->setTime(position,duration);strip->setReplayActive(true);strip->setBookmarksAvailable(true);
+    strip->setTime(position,duration);strip->setReplayActive(true);strip->setBookmarkTargets(1, 3);
     host.ensurePolished();strip->ensurePolished();
     // Actual native allocation, not a density override. Use the existing
     // independently verified 356px stacked-host size; accommodate a greater
@@ -381,7 +381,7 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
     w.mark();
     QMetaObject::invokeMethod(&w, "chooseEvent", Qt::DirectConnection, Q_ARG(quint64, earlier));
     settle();
-    check(previousAction->isEnabled() && nextAction->isEnabled(), "actual scene bookmarks enable both presentations");
+    check(!previousAction->isEnabled() && nextAction->isEnabled(), "first bookmark enables only the forward direction in both presentations");
     auto selectMarker = [&](bool next) {
         return bar->property("replayTransportDensity") == "wide"
                    ? click(next ? bar->nextMarker() : bar->previousMarker())
@@ -390,6 +390,15 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
     check(selectMarker(true) && w.selectedSeq() == later &&
               selectMarker(false) && w.selectedSeq() == earlier,
           "actual mouse/keyboard navigation locates both exact original bookmarks");
+    const quint64 between = events.at(55).seq;
+    const auto chooseBetween = [&] {
+        QMetaObject::invokeMethod(&w, "chooseEvent", Qt::DirectConnection, Q_ARG(quint64, between));
+        settle();
+        return w.selectedSeq() == between && previousAction->isEnabled() && nextAction->isEnabled();
+    };
+    check(chooseBetween() && selectMarker(true) && w.selectedSeq() == later && !nextAction->isEnabled() &&
+              chooseBetween() && selectMarker(false) && w.selectedSeq() == earlier && !previousAction->isEnabled(),
+          "wide and compact transport use nearest directional bookmarks from an unmarked original row, without wrapping");
     auto *project = w.findChild<QDockWidget *>("projectDock");
     auto *watchDock = w.findChild<QDockWidget *>("watchDock");
     if (narrow) {

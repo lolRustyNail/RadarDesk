@@ -685,6 +685,10 @@ void DbcBrowser::refreshDetails() {
     watch_->setEnabled(m && f && m->decodable && fieldValid(*f));
     if (!m) {
         theme::setRole(details_, "empty");
+        // An empty selection has no field properties, even if the preceding
+        // channel/filter held a valid signal. Never hover the old mapping.
+        details_->setToolTip({});
+        watch_->setToolTip(QStringLiteral("需选择可解码的信号"));
         details_->setText(
             mappings_[currentChannel()].mapped
                 ? QStringLiteral(

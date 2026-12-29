@@ -1236,6 +1236,15 @@ class TraceView final : public QTableView {
             details_->setObjectName("traceInlineSignals");
             details_->setHorizontalHeaderLabels({QStringLiteral("信号（当前 DBC）"),QStringLiteral("物理值"),
                 QStringLiteral("单位"),QStringLiteral("原始值"),QStringLiteral("枚举")});
+            // A long enum makes its section much wider than the viewport.
+            // Keep these two captions readable at the visible leading edge;
+            // do not resize/hide data or alter the rest of the workbench.
+            for (const int col : {0, 4}) {
+                auto *heading = details_->horizontalHeaderItem(col);
+                heading->setData(Qt::TextAlignmentRole, int(Qt::AlignLeft | Qt::AlignVCenter));
+                heading->setToolTip(heading->text());
+            }
+            details_->horizontalHeader()->setTextElideMode(Qt::ElideRight);
             details_->verticalHeader()->hide();
             details_->verticalHeader()->setDefaultSectionSize(verticalHeader()->defaultSectionSize());
             details_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
@@ -1245,6 +1254,8 @@ class TraceView final : public QTableView {
             details_->setEditTriggers(QAbstractItemView::NoEditTriggers);
             details_->setShowGrid(false);
             details_->setAlternatingRowColors(true);
+            details_->viewport()->installEventFilter(this);
+            details_->horizontalHeader()->installEventFilter(this);
         }
         details_->clearSpans();
         details_->setRowCount(0);
@@ -1262,6 +1273,11 @@ class TraceView final : public QTableView {
                 details_->setItem(row,col,item);
             }
         }
+        // For a short list the whole point of inline expansion is that all
+        // rows fit. Never let a transient vertical bar steal horizontal
+        // space and in turn cause an unnecessary horizontal bar.
+        details_->setVerticalScrollBarPolicy(details_->rowCount() <= 6
+                                                ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
         expanded_ = index;
         seq_ = event.seq;
         const int line = verticalHeader()->defaultSectionSize();
@@ -1276,9 +1292,20 @@ class TraceView final : public QTableView {
         positionDetails();
         details_->show();
         details_->raise();
+        scheduleDetailFit();
         viewport()->update();
     }
   protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        // Only measured after Qt finishes laying out the child header,
+        // scroll bars and style frame. Resizes and live font/theme changes
+        // can alter any one of them without re-expanding the frame.
+        if (details_ && (watched == details_->viewport() || watched == details_->horizontalHeader()) &&
+            (event->type() == QEvent::Resize || event->type() == QEvent::Show ||
+             event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange))
+            scheduleDetailFit();
+        return QTableView::eventFilter(watched, event);
+    }
     void resizeEvent(QResizeEvent *e) override {
         QTableView::resizeEvent(e);
         positionDetails();
@@ -1288,6 +1315,23 @@ class TraceView final : public QTableView {
         positionDetails();
     }
   private:
+    void scheduleDetailFit() {
+        if (detailFitPending_ || !expanded_.isValid() || !details_ || details_->isHidden()) return;
+        detailFitPending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            detailFitPending_ = false;
+            if (!expanded_.isValid() || !details_ || !details_->isVisible()) return;
+            // The actual nested viewport excludes headers, frame and any
+            // horizontal scroll bar. Reserve at most six complete data rows.
+            int body = details_->height() - details_->viewport()->height();
+            for (int i = 0; i < qMin(6, details_->rowCount()); ++i)
+                body += details_->rowHeight(i);
+            const int row = expanded_.row();
+            const int height = verticalHeader()->defaultSectionSize() + body;
+            if (rowHeight(row) != height) setRowHeight(row, height);
+            positionDetails();
+        });
+    }
     void positionDetails() {
         if (!expanded_.isValid() || !details_) return;
         const int row = expanded_.row(), line = verticalHeader()->defaultSectionSize();
@@ -1296,6 +1340,7 @@ class TraceView final : public QTableView {
     QPersistentModelIndex expanded_;
     quint64 seq_ = 0;
     QTableWidget *details_ = nullptr;
+    bool detailFitPending_ = false;
 };
 
 class TraceCellDelegate final : public QStyledItemDelegate {
@@ -1879,7 +1924,14 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
 TracePanel::~TracePanel() {
     adaptiveReady_ = false;
     for (const auto &p : adaptiveAncestors_) if (p) p->removeEventFilter(this);
-    if (compactTools_) disconnect(compactTools_, nullptr, this, nullptr);
+    // QWidget's base destructor hides visible descendants. A table header
+    // emits geometriesChanged during that hide, after TracePanel's members
+    // and dynamic type are gone. Disconnect only incoming child callbacks;
+    // the controls/model keep their own internal shutdown connections.
+    for (auto *child : findChildren<QObject *>())
+        disconnect(child, nullptr, this, nullptr);
+    // The shared EventHub can be an older sibling and already gone during
+    // parent teardown. Qt removes its connections when the sender dies.
     if (qApp) disconnect(qApp, nullptr, this, nullptr);
 }
 void TracePanel::filtersChanged() {

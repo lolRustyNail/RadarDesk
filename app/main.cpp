@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/replay_csv_audit.h"
+#include "app/recovery_transaction_audit.h"
 #include <QAction>
 #include <QCheckBox>
 #include "app/mainwindow.h"
@@ -203,6 +204,8 @@ int main(int argc, char **argv) {
     parser.addOption(compactAudit);
     QCommandLineOption replayCsvAudit("replay-csv-audit", "Exercise cancellable, transactional offline CSV export; synthetic files only.");
     parser.addOption(replayCsvAudit);
+    QCommandLineOption recoveryAudit("recovery-transaction-audit", "Exercise cancellable interrupted-capture recovery; synthetic files only.");
+    parser.addOption(recoveryAudit);
     QCommandLineOption terminalDensityAudit("terminal-density-audit","Run compact, data-first terminal viewport and real popup tests; no hardware.");
     parser.addOption(terminalDensityAudit);
     QCommandLineOption txInspectorAudit("tx-inspector-audit", "Test native Inspector text and offline state, including independent Mock. No hardware.");
@@ -247,7 +250,7 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(replayCsvAudit) || parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
+    const bool workspaceAudit = parser.isSet(recoveryAudit) || parser.isSet(replayCsvAudit) || parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
                                 parser.isSet(nativeFrameAudit) || parser.isSet(bookmarkWindow) ||
                                 parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
@@ -338,6 +341,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(projectDbcRecoveryAudit))return rd::runProjectDbcRecoveryAudit(w,parser.value(captures));
     if(parser.isSet(uiAudit))return rd::runUiAuditRegression(w,parser.value(captures));
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
+    if(parser.isSet(recoveryAudit))return rd::runRecoveryTransactionAudit(w);
     if(parser.isSet(replayCsvAudit))return rd::runReplayCsvAudit(w);
     if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));
     if(parser.isSet(compactAudit))return rd::runCompactWorkspaceRegression(w,parser.value(captures));

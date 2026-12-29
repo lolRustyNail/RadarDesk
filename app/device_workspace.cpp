@@ -511,11 +511,19 @@ void MainWindow::buildDeviceMenusAndToolbar() {
         auto *bookmarks=new QMenu(button);
         connect(bookmarks,&QMenu::aboutToShow,this,[this,bookmarks]{
             bookmarks->clear();
-            auto *previous=bookmarks->addAction(QStringLiteral("上一个书签"),this,[this]{markerStep(-1);});
-            auto *next=bookmarks->addAction(QStringLiteral("下一个书签"),this,[this]{markerStep(1);});
-            const int index=markers_.indexOf(selected_);
-            previous->setEnabled(!markers_.isEmpty() && index!=0);
-            next->setEnabled(!markers_.isEmpty() && index+1<markers_.size());
+            const auto neighbors = bookmarkNeighbors();
+            const auto navigate = [this, scene=sceneGeneration_, anchor=selected_](quint64 target, bool forward) {
+                // A visible menu can outlive the archive or the source row it described.
+                if (!target || scene != sceneGeneration_ || anchor != selected_) return;
+                const auto current = bookmarkNeighbors();
+                if (target == (forward ? current.next : current.previous)) goMarker(target);
+            };
+            auto *previous=bookmarks->addAction(QStringLiteral("上一个书签"),this,
+                [navigate, target=neighbors.previous]{ navigate(target, false); });
+            auto *next=bookmarks->addAction(QStringLiteral("下一个书签"),this,
+                [navigate, target=neighbors.next]{ navigate(target, true); });
+            previous->setEnabled(neighbors.previous != 0);
+            next->setEnabled(neighbors.next != 0);
             bookmarks->addSeparator();
             bookmarkRemovalAction(bookmarks,selected_)->setObjectName("removeCurrentBookmark");
             bookmarks->addSeparator();

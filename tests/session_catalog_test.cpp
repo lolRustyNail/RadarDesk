@@ -495,6 +495,41 @@ int main(int argc, char **argv) {
     meta["recovery"] = recovery;
     recoveredHeader["config"] = meta;
     recoveredHeader["metadataKind"] = "recovered-prefix";
+    // Use a separate directory so the session manager above is not disturbed.
+    // Source classification comes from the format, never a filename or arbitrary project metadata.
+    {
+        QTemporaryDir cases;
+        const auto testKind = [&](const QString &name,const QJsonValue &kind,const QJsonObject &cfg,
+                                  bool expected,int schema=2) {
+            auto h=QJsonDocument::fromJson(base.left(headerEnd)).object();
+            h["schema"]=schema; h["config"]=cfg;
+            if (kind.isUndefined()) h.remove("metadataKind");
+            else h["metadataKind"]=kind;
+            const auto p=cases.filePath(name+".jsonl");
+            auto content=base.mid(headerEnd+1);
+            if (schema==1) {
+                h["source"]="mock"; h["canMode"]="mock";
+                content=content.left(content.indexOf('\n')+1); // genuine legacy input, no footer
+            }
+            CHECK(addFile(p,json(h)+content));
+            const auto inspected=SessionCatalog::inspect(p);
+            CHECK(inspected.canAttemptReplay() && inspected.recoveredPrefix==expected);
+            qInfo().noquote()<<"RECOVERY_KIND_CATALOG"<<name<<inspected.recoveredPrefix;
+        };
+        const QJsonObject marker{{"originalLossUnknown",true}};
+        const QJsonObject nested{{"kind","recovered-prefix"},{"recovery",marker}};
+        testKind("keyword-in-name-recovered","user-supplied",{},false);
+        testKind("custom-recover-plot","vendor-recovery-profile",{{"kind","recovery-test-plot"}},false);
+        testKind("ordinary-object","user-supplied",{{"kind","recovery-prefix"},{"recovery",marker}},false);
+        testKind("missing-marker",QJsonValue::Undefined,{{"recovery",marker}},false);
+        testKind("missing-legacy-evidence",QJsonValue::Undefined,{{"kind","recovered-prefix"}},false);
+        testKind("false-legacy-evidence",QJsonValue::Undefined,{{"kind","recovered-prefix"},
+                    {"recovery",QJsonObject{{"originalLossUnknown","true"}}}},false);
+        testKind("explicit-native","recovery-prefix",{},true);
+        testKind("explicit-alternate","recovered-prefix",{},true);
+        testKind("structured-fallback",QJsonValue::Undefined,nested,true);
+        testKind("not-in-schema1","recovery-prefix",nested,false,1);
+    }
     CHECK(addFile(path("recovered.jsonl"), json(recoveredHeader) + base.mid(headerEnd + 1)));
     const auto recovered = SessionCatalog::inspect(path("recovered.jsonl"));
     CHECK(recovered.recoveredPrefix && recovered.status == SessionStatus::FooterPresent &&

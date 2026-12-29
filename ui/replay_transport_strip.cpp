@@ -116,10 +116,12 @@ ReplayTransportStrip::ReplayTransportStrip(QWidget *parent) : QWidget(parent) {
     exportAction_ = menu_->addAction(QStringLiteral("导出完整会话 CSV…"));
     exportAction_->setObjectName("replayExportCsvMenu");
     more_->setMenu(menu_);
+    connect(menu_, &QMenu::aboutToShow, this, [this] { bookmarkMenuCurrent_ = true; });
     // Both presentations call the same native button and the same existing
     // owner slot. A stale menu command cannot operate after leaving replay.
     auto forward = [this](QAction *action, QPushButton *target) {
         connect(action, &QAction::triggered, this, [this, target] {
+            if (target != export_ && !bookmarkMenuCurrent_) return;
             if (active_ && isVisible() && density_ != Density::Wide && target->isEnabled())
                 target->click();
         });
@@ -256,11 +258,11 @@ void ReplayTransportStrip::applyDensity() {
     applyCommandState();
 }
 void ReplayTransportStrip::applyCommandState() {
-    previous_->setEnabled(active_ && bookmarksAvailable_);
-    next_->setEnabled(active_ && bookmarksAvailable_);
+    previous_->setEnabled(active_ && previousTarget_);
+    next_->setEnabled(active_ && nextTarget_);
     export_->setEnabled(active_);
-    previousAction_->setEnabled(active_ && bookmarksAvailable_);
-    nextAction_->setEnabled(active_ && bookmarksAvailable_);
+    previousAction_->setEnabled(active_ && previousTarget_);
+    nextAction_->setEnabled(active_ && nextTarget_);
     exportAction_->setEnabled(active_);
     more_->setEnabled(active_);
 }
@@ -269,15 +271,25 @@ void ReplayTransportStrip::setReplayActive(bool active) {
         return;
     if (!active) {
         closeMenu(false);
-        bookmarksAvailable_ = false;
+        bookmarkMenuCurrent_ = false;
+        previousTarget_ = nextTarget_ = 0;
     }
     active_ = active;
     applyCommandState();
     if (active)
         applyDensity();
 }
-void ReplayTransportStrip::setBookmarksAvailable(bool available) {
-    bookmarksAvailable_ = available;
+void ReplayTransportStrip::setBookmarkTargets(quint64 previous, quint64 next, quint64 scene, quint64 anchor) {
+    if (previousTarget_ == previous && nextTarget_ == next && bookmarkScene_ == scene && bookmarkAnchor_ == anchor)
+        return;
+    // A compact popup might already be closing. An old action still queued
+    // from it must not target another source, even when the row IDs coincide.
+    bookmarkMenuCurrent_ = false;
+    closeMenu(false);
+    previousTarget_ = previous;
+    nextTarget_ = next;
+    bookmarkScene_ = scene;
+    bookmarkAnchor_ = anchor;
     applyCommandState();
 }
 void ReplayTransportStrip::setTime(qint64 pos, qint64 duration) {

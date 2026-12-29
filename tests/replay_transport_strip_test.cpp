@@ -171,7 +171,7 @@ int main(int argc, char **argv) {
     app.setFont(font);
     ReplayTransportStrip strip;
     strip.setReplayActive(true);
-    strip.setBookmarksAvailable(true);
+    strip.setBookmarkTargets(1, 3);
     strip.setTime(2943000000LL, 7123000000LL);
     strip.resize(857, 64);
     strip.show();
@@ -253,11 +253,17 @@ int main(int argc, char **argv) {
     check(selectMenu(more, prior, false) && previous == 2, "native pointer opens menu and selects exact previous action");
     check(selectMenu(more, next, true) && following == 2, "native Return opens menu and selects exact next action");
     check(selectMenu(more, exportCsv, true) && exports == 2, "native keyboard menu export reaches original export button once");
-    strip.setBookmarksAvailable(false);
+    strip.setBookmarkTargets(0, 0);
     check(!prior->isEnabled() && !next->isEnabled() && !strip.previousMarker()->isEnabled() &&
               !strip.nextMarker()->isEnabled() && exportCsv->isEnabled(),
           "both presentations mirror unavailable bookmarks while export remains available");
-    strip.setBookmarksAvailable(true);
+    strip.setBookmarkTargets(1, 0);
+    check(prior->isEnabled() && !next->isEnabled() && strip.previousMarker()->isEnabled() && !strip.nextMarker()->isEnabled(),
+          "last bookmark disables only forward on both presentations");
+    strip.setBookmarkTargets(0, 3);
+    check(!prior->isEnabled() && next->isEnabled() && !strip.previousMarker()->isEnabled() && strip.nextMarker()->isEnabled(),
+          "first bookmark disables only backward on both presentations");
+    strip.setBookmarkTargets(1, 3);
     strip.setTime(std::numeric_limits<qint64>::max() / 2, std::numeric_limits<qint64>::max());
     settle();
     check(paintedLabel(time) && time->toolTip().contains(" / ") && exact->text() == time->toolTip(),
