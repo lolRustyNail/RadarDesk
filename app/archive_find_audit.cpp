@@ -21,6 +21,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSlider>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -290,6 +291,13 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
               "actual verified-block read failure invalidates replay safely, never exposes speculative preview");
         check(readableStatus(d, c.status), "actual wrapped integrity failure and diagnostic are entirely visible");
     }), "damaged archive handled through actual Session menu/dialog");
+    auto *playButton = w.findChild<QPushButton *>("replayPlayPause");
+    auto *positionSlider = w.findChild<QSlider *>("replayPosition");
+    auto *playCommand = w.findChild<QAction *>("playPauseReplayAction");
+    check(playButton && positionSlider && playCommand && !playButton->isEnabled() &&
+              !playCommand->isEnabled() && !positionSlider->isEnabled() &&
+              playButton->text()==QStringLiteral("失效") && !hub->replayPlaying(),
+          "after archive integrity failure both play routes and native slider are disabled with visible invalid state");
     check(!action->isEnabled() && !hub->externalCanActive() && !hub->isMockRunning() && !hub->health().txDepth && !tx &&
           fx::hashFile(mixed) == original, "no hardware/TX and original verified archive bytes remain unchanged across stale and damaged copies");
     qInfo().noquote() << "ARCHIVE FIND GUI checks" << checks << (all ? "ALL PASS" : "FAILED");

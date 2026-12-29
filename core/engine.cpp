@@ -2298,7 +2298,9 @@ void EventHub::seekReplay(qint64 pos) {
     applyPreparedReplaySeek(ready, &error);
 }
 void EventHub::playReplay() {
-    if (!m_replay || m_playing || !m_replayArchive || !m_replayArchive->count)
+    // A valid recording can have one timestamp for every event. Do not
+    // rebuild the retained scene just to discover that time cannot advance.
+    if (!m_replay || m_playing || !m_replayArchive || !m_replayArchive->count || m_duration <= 0)
         return;
     if (m_position >= m_duration)
         seekReplay(0);

@@ -25,6 +25,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSlider>
+#include <QShortcutEvent>
 #include <QStatusBar>
 #include <QStyleOptionSlider>
 #include <QTableWidget>
@@ -466,6 +467,34 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
     }
     auto *slider = bar->positionSlider();
     const auto duration = w.hub()->replayDurationNs();
+    QAction *playCommand = nullptr;
+    for (auto *candidate : w.findChildren<QAction *>()) if (candidate->text() == QStringLiteral("播放 / 暂停回放")) {
+        playCommand = candidate; break;
+    }
+    if (!check(playCommand && playCommand->shortcut()==QKeySequence("Ctrl+Shift+P") &&
+              playCommand->isEnabled() && bar->playPause()->isEnabled(),
+              "native direct play button and original configured shortcut both reachable on valid paused archive")) return 1;
+    slider->setFocus();
+    const auto oldEnd = w.hub()->replayPositionNs();
+    for (auto type : {QEvent::KeyPress,QEvent::KeyRelease}) {
+        QKeyEvent event(type,Qt::Key_Home,Qt::NoModifier);
+        QApplication::sendEvent(slider,&event);
+    }
+    if (!check(slider->value()==0 && w.hub()->replayPositionNs()==oldEnd && !bar->playPause()->isEnabled(),
+              "native Home is pending and transport button is disabled until exact position applies")) return 1;
+    // Route the configured Qt shortcut event to its actual QAction. The menu
+    // and native button must use the same gate, even before the timer fires.
+    const bool blockedMenu = !playCommand->isEnabled();
+    QShortcutEvent shortcut(playCommand->shortcut(),0,false);
+    QApplication::sendEvent(playCommand,&shortcut);
+    if (!check(blockedMenu && !w.hub()->replayPlaying() && w.hub()->replayPositionNs()==oldEnd,
+              "pending seek blocks the real menu shortcut just like the native play button")) return 1;
+    settle(180);
+    if (!check(playCommand->isEnabled() && bar->playPause()->isEnabled() &&
+                w.hub()->replayPositionNs()==0 && !w.hub()->replayPlaying(),
+              "play action and configured shortcut re-enable together after genuine pending seek completes")) return 1;
+    if (!check(w.seekReplayAt(duration,&why), "restore exact archive end before ordinary mouse drag")) return 1;
+    settle();
     QStyleOptionSlider opt;
     opt.initFrom(slider);
     opt.orientation = slider->orientation();
@@ -500,7 +529,10 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
         key(rate, Qt::Key_Down);
     check(rate->currentData().toDouble() == 2.0 && w.hub()->replaySpeed() == 2.0,
           "original replay speed selected via real keyboard controls");
-    check(click(bar->playPause()), "actual native play button accessible");
+    check(playCommand->isEnabled() && bar->playPause()->isEnabled(),
+          "actual native play button and menu shortcut both accessible");
+    QShortcutEvent startShortcut(playCommand->shortcut(),0,false);
+    QApplication::sendEvent(playCommand,&startShortcut);
     settle(100);
     const auto advanced = w.hub()->replayPositionNs();
     check(advanced > 0 && w.hub()->replayPlaying() && click(bar->playPause()), "native playback advances and pauses");

@@ -897,6 +897,33 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
                 w.selectedSeq() == 1 && fx::bytes(equalFile) == equalBytes && active(w),
             "equal original timestamps use sequence as a stable tie-breaker, not frame contents or nearby archive"))
         return 1;
+    if (!ok(traceRow(w,2) && w.hub()->replayDurationNs()==0,
+            "legitimate archived frames at a single timestamp leave the middle real row selected")) return 1;
+    auto *playButton = w.findChild<QPushButton *>("replayPlayPause");
+    if (!ok(playButton && playButton->isVisible(), "native transport remains visible for a static archive")) return 1;
+    const auto singleTimeArchive = w.hub()->replayArchive();
+    const auto singleTimePosition = w.hub()->replayPositionNs();
+    int unexpectedResets = 0;
+    const auto resetWatch = QObject::connect(w.hub(),&EventHub::reset,&w,[&] { ++unexpectedResets; });
+    const auto playPoint=playButton->rect().center();
+    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type,QPointF(playPoint),QPointF(playButton->mapToGlobal(playPoint)),Qt::LeftButton,
+                          type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(playButton,&event);
+    }
+    pump(60);
+    w.hub()->playReplay(); // independent lower layer must guard even non-UI callers
+    pump(60);
+    QObject::disconnect(resetWatch);
+    if (!ok(w.selectedSeq()==2 && unexpectedResets==0 && w.hub()->replayArchive()==singleTimeArchive &&
+                w.hub()->replayPositionNs()==singleTimePosition && active(w) && fx::bytes(equalFile)==equalBytes,
+            "clicking the transport on zero-duration archive cannot rebuild scene or replace selected exact frame")) return 1;
+    auto *action = w.findChild<QAction *>("playPauseReplayAction");
+    if (!ok(playButton && action && !playButton->isEnabled() && !positionSlider->isEnabled() &&
+                !action->isEnabled() && playButton->text()==QStringLiteral("静态") &&
+                playButton->toolTip().contains(QStringLiteral("时标")) &&
+                shot(&w,"static-archive-exact-row") && chooseDirection(true) && w.selectedSeq()==3,
+            "no time to advance: play/slider/menu disabled with honest explanation, bookmarks still usable")) return 1;
     // Separate isolated synthetic acceptance workbench. Normal device-first gates are never bypassed.
     MainWindow synthetic(nullptr, true, false);
     synthetic.show();

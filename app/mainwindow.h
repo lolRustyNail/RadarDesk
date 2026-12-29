@@ -351,7 +351,7 @@ class MainWindow final : public QMainWindow {
     QComboBox *workspaceCombo_ = nullptr;
     QAction *startAction_ = nullptr, *recordAction_ = nullptr, *replayAction_ = nullptr,
             *freezeAction_ = nullptr, *timelineAction_ = nullptr,
-            *archiveSearchAction_ = nullptr;
+            *archiveSearchAction_ = nullptr, *replayPlayAction_ = nullptr;
     QLabel *simLabel_ = nullptr, *healthLabel_ = nullptr, *timeLabel_ = nullptr;
     QVector<QDockWidget *> extraDocks_;
     quint64 selected_ = 0;
@@ -437,6 +437,9 @@ class MainWindow final : public QMainWindow {
     void buildHealthDock();
     void buildWatchDock();
     void buildReplayControls(QVBoxLayout *layout, QWidget *parent);
+    void addReplayPlayAction(QMenu *sessionMenu);
+    bool canToggleReplayPlayback() const;
+    void toggleReplayPlayback();
     void refreshHealth();
     void updateWatches(const QVector<rd::RawEvent> &, int onlyWatch = -1, bool historical = false);
     void refreshDbBrowser(const QString &channel);
