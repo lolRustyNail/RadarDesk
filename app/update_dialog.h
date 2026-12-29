@@ -75,7 +75,7 @@ public:
         });
         connect(close,&QPushButton::clicked,this,&QDialog::reject);
         // Only the user's explicit opening of this dialog starts a manual query.
-        if(autoCheck)QTimer::singleShot(0,this,[this]{if(isVisible())checkNow();});
+        if(autoCheck)QTimer::singleShot(0,this,[this]{if(isVisible()&&!closing_&&!release_&&!ready_)checkNow();});
     }
     ~UpdateDialog() override { closing_=true;fetch_->cancel();folder_.reset(); }
     std::unique_ptr<PendingInstall> take(){
@@ -96,6 +96,15 @@ private:
     void failed(const QString &e){ready_=false;folder_.reset();if(closing_)return;state_->setText(QStringLiteral("更新未完成：%1。当前安装未修改。").arg(e));busy(false);}
     void checkNow(){
         if(fetch_->busy())return;
+        if(ready_&&folder_&&release_){
+            QMessageBox confirm(QMessageBox::Question,QStringLiteral("重新检查更新"),
+                QStringLiteral("%1 的安装包已下载并校验。重新检查会删除这个暂存包；如果仍需此版本，须重新下载。").arg(release_->ver.text),
+                QMessageBox::Discard|QMessageBox::Cancel,this);
+            confirm.button(QMessageBox::Discard)->setText(QStringLiteral("丢弃并重新检查"));
+            confirm.button(QMessageBox::Cancel)->setText(QStringLiteral("保留安装包"));
+            confirm.setDefaultButton(QMessageBox::Cancel);confirm.setEscapeButton(QMessageBox::Cancel);
+            if(confirm.exec()!=QMessageBox::Discard||closing_)return;
+        }
         release_.reset();ready_=false;folder_.reset();notes_->clear();state_->setText(QStringLiteral("正在检查 GitHub RadarDesk 发布…"));busy(true);
         releases_->hide();
         fetch_->metadata(qApp->applicationVersion(),[this](Check result){

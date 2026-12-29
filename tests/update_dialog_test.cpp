@@ -232,6 +232,41 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
              "only explicit discard creates validated single-use handoff, no save or executable launch, requests have no credentials");
        payload.close();
     }
+    {
+        // A second check must not silently discard a verified offline package.
+        auto staged=std::make_unique<Fake>();auto *p=staged.get();
+        UpdateDialog d(nullptr,[]{return true;},{},std::move(staged),false);d.show();app.processEvents();
+        auto *query=d.findChild<QPushButton*>("updateCheck"),*download=d.findChild<QPushButton*>("updateDownload"),*install=d.findChild<QPushButton*>("updateInstall");
+        auto *status=d.findChild<QLabel*>("updateStatus");
+        auto *notes=d.findChild<QPlainTextEdit*>("updateNotes");
+        if(!query||!download||!install||!status||!notes)return 1;
+        query->click();download->click();const QString path=p->saved,state=status->text(),body=notes->toPlainText();
+        p->restricted=true;
+        // Use a scoped timer: on the old implementation the click returns
+        // immediately without a prompt and no leftover timer enters later tests.
+        auto choose=[&](QMessageBox::StandardButton response){
+            bool labelledSafePrompt=false;QTimer timer;timer.setSingleShot(true);
+            QObject::connect(&timer,&QTimer::timeout,&d,[&]{
+                auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+                if(!box)return;
+                auto *keep=box->button(QMessageBox::Cancel),*discard=box->button(QMessageBox::Discard);
+                labelledSafePrompt=keep&&discard&&box->defaultButton()==keep&&box->escapeButton()==keep&&box->text().contains(p->data.v.text)
+                    &&keep->text().contains(QStringLiteral("保留"))&&discard->text().contains(QStringLiteral("重新检查"));
+                if(auto *button=box->button(response))button->click();else box->reject();
+            });
+            timer.start(25);query->click();return labelledSafePrompt;
+        };
+        const bool keepPrompt=choose(QMessageBox::Cancel);
+        QFile verified(path);
+        check(keepPrompt&&p->metadataCalls==1&&p->downloaded==1&&install->isEnabled()&&status->text()==state&&notes->toPlainText()==body&&
+              verified.open(QIODevice::ReadOnly)&&verified.readAll()==p->data.payload&&!d.take()&&!pendingInstall,
+              "keeping the verified package is the default: bytes, status and release survive without a new request or handoff");
+        verified.close();
+        const bool discardPrompt=choose(QMessageBox::Discard);
+        check(discardPrompt&&p->metadataCalls==2&&p->downloaded==1&&!QFileInfo::exists(path)&&!download->isEnabled()&&!install->isEnabled()&&
+              notes->toPlainText().contains("403")&&status->text().contains(QStringLiteral("待核验"))&&!d.take()&&!pendingInstall,
+              "explicit discard cleans the staged installer before recheck; advisory cannot revive it or authorize installation");
+    }
     // Compile actual transport and exercise rejection of untrusted initial
     // asset before any network connection; no real HTTP in this test.
     Fetch real;Fixture fi;Release forged{fi.v,"v"+fi.v.text,{},fi.installer,fi.manifest};forged.installer.url=QUrl("https://example.invalid/invalid.exe");bool rejected=false;
