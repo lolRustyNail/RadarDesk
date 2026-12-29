@@ -1277,7 +1277,7 @@ void MainWindow::buildMenusAndToolbar() {
         QMessageBox::information(
             this, QStringLiteral("RadarDesk %1").arg(qApp->applicationVersion()),
             QStringLiteral("C++17 / Qt Widgets  原生联合调试工作台\n\nMock CAN；可选经校验 Win64 ZLG 200U "
-                           "默认只听；可显式选择隔离台架主动模式并确认单次 TX（真机未验证）。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
+                           "新设备默认只听；隔离台架可手动连接正常模式。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
                            "字典/趋势、被动规则书签、原始会话和恢复前缀。"
                            "\nPC 单调时钟定位，非硬件同步；Windows 和物理设备须独立验证。"));
     });
@@ -1669,7 +1669,7 @@ void MainWindow::updateTree() {
     item(can, QStringLiteral("CAN0 · Mock"), "can0");
     item(can, QStringLiteral("CAN1 · Mock"), "can1");
     if (canDeviceDock_)
-        item(can, QStringLiteral("配置 ZLG 200U · 默认只听"), "dock:canDeviceDock");
+        item(can, QStringLiteral("配置 ZLG 200U"), "dock:canDeviceDock");
     item(devices, QStringLiteral("COM7 · UART mock"), "uart");
 #ifdef RADARDESK_HAVE_SERIALPORT
     if (serialPanel_)
@@ -2253,7 +2253,7 @@ void MainWindow::updateInspector() {
         }
         out += section(QStringLiteral("发送前核对"));
         out += QStringLiteral("<p>① 通道、ID 与帧格式</p><p>② 实际长度、DLC、BRS</p><p>③ DBC 工程量及 HEX</p>"
-                              "<p>④ 核对主动台架、来源及绑定通道</p>");
+                              "<p>④ 核对工作模式、来源及绑定通道</p>");
         out += note(QStringLiteral("未知 CRC / E2E / 计数器不计算。加载工程不会发送。"));
         set(out);
         return;
@@ -2278,7 +2278,7 @@ void MainWindow::updateInspector() {
                 false);
         }
         out += field(QStringLiteral("安全边界"),
-                     QStringLiteral("CAN来源明确分为 Mock、ZLG只听、隔离主动台架；仅主动台架可手动发送，SDK接受不代表线上成功。"));
+                     QStringLiteral("ZLG 只听模式不能发送；正常模式下可手动发送。SDK 接受不代表总线 ACK。"));
         set(out);
         return;
     }
@@ -2609,7 +2609,7 @@ void MainWindow::refreshState() {
             auto *now = *it;
             const auto key = now->data(0, Qt::UserRole).toString();
             if (key == "group:can") {
-                now->setText(0, realGate             ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 200U · 主动台架") : QStringLiteral("ZLG 200U · 只听"))
+                now->setText(0, realGate             ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 200U · 正常模式") : QStringLiteral("ZLG 200U · 只听模式"))
                                 : hub_->replayMode() ? QStringLiteral("CAN · 历史记录")
                                                      : QStringLiteral("CAN 接口 · Mock / ZLG"));
                 now->setToolTip(0, now->text(0));
@@ -4436,8 +4436,8 @@ void MainWindow::refreshHealth() {
                        "style='background:%2;color:%3;padding:6px'>%4 · 主机近期开收 %5 事件/s</p><table "
                        "width='100%' cellspacing='0'>")
             .arg(p.text.name(), p.infoFill.name(), p.infoText.name(),
-                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 主动台架")
-                                                                        : QStringLiteral("ZLG 只听"))
+                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 正常模式")
+                                                                        : QStringLiteral("ZLG 只听模式"))
                  : hub_->isMockRunning()
                      ? QStringLiteral("Mock 目标 %1 帧/s").arg(hub_->mockRate())
                      : (hub_->mockAllowed() ? QStringLiteral("合成工作台 · 未运行 Mock")
@@ -4950,12 +4950,12 @@ void MainWindow::updateModeBanner() {
     } else if (hub_->externalCanActive()) {
         const bool receiving = canDevicePanel_ && canDevicePanel_->isReceiving();
         const bool active = hub_->externalCanTxMode();
-        mode = active ? QStringLiteral("ZLG ACTIVE BENCH") : QStringLiteral("ZLG LISTEN ONLY");
+        mode = active ? QStringLiteral("ZLG NORMAL MODE") : QStringLiteral("ZLG LISTEN-ONLY");
         description = !receiving ? QStringLiteral("真实 CAN 占用/过渡或故障 · 禁止 Mock 与 TX，等待明确关闭")
-                    : active ? QStringLiteral("隔离主动台架 · 手动单发 / Console · SDK 接受不代表送达")
-                             : QStringLiteral("200U 只听接收 · 硬件同步和丢帧情况未知");
+                    : active ? QStringLiteral("正常模式 · 手动单发 / Console · SDK 接受不代表送达")
+                             : QStringLiteral("只听模式 · 硬件同步和丢帧情况未知");
         status = !receiving ? QStringLiteral("ZLG 占用")
-                             : active ? QStringLiteral("ZLG 主动台架") : QStringLiteral("ZLG 只听");
+                             : active ? QStringLiteral("ZLG 正常模式") : QStringLiteral("ZLG 只听模式");
         state = "warning";
     } else if (serialOpen) {
         mode = hub_->isMockRunning() ? QStringLiteral("MOCK CAN / UART") : QStringLiteral("SERIAL");
@@ -4970,7 +4970,7 @@ void MainWindow::updateModeBanner() {
         state = "muted";
     } else if (!acceptanceOnly_ && !hub_->isMockRunning()) {
         mode = QStringLiteral("CAN IDLE");
-        description = QStringLiteral("CAN 未连接 · 选择 Mock 或设备面板手动开启 ZLG（默认只听）");
+        description = QStringLiteral("CAN 未连接 · 在设备面板手动连接 ZLG，或选择 Mock");
         status = QStringLiteral("CAN 离线");
         state = "muted";
     } else {

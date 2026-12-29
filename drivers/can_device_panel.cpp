@@ -23,6 +23,8 @@
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
 #include <QSettings>
+#include <QStringList>
+#include <QToolButton>
 #include <QUuid>
 #include <QVBoxLayout>
 namespace rd::drivers {
@@ -44,9 +46,9 @@ QComboBox* bitrates(QWidget *parent,const QVector<quint32> &values,quint32 selec
 }
 QString terminationName(RxTermination term){
     switch(term){
-    case RxTermination::Preserve:return QStringLiteral("保留，不写入");
-    case RxTermination::Disable:return QStringLiteral("关闭（改变硬件）");
-    case RxTermination::Enable:return QStringLiteral("开启（改变硬件）");
+    case RxTermination::Preserve:return QStringLiteral("保持不变");
+    case RxTermination::Disable:return QStringLiteral("关闭");
+    case RxTermination::Enable:return QStringLiteral("开启");
     }
     return QStringLiteral("无效");
 }
@@ -63,23 +65,23 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     setObjectName("canDevicePanel");setMinimumWidth(350);
     auto *outer=new QVBoxLayout(this);outer->setContentsMargins(6,6,6,6);outer->setSpacing(6);
     auto *top=new QHBoxLayout;auto *title=heading(QStringLiteral("ZLG USBCANFD-200U"),this);theme::setRole(title,"title");top->addWidget(title,1);
-    modeBadge_=textLabel(QStringLiteral("默认监听"),this);modeBadge_->setObjectName("canModeBadge");modeBadge_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);theme::setState(modeBadge_,"info");top->addWidget(modeBadge_);outer->addLayout(top);
+    modeBadge_=textLabel(QString(),this);modeBadge_->setObjectName("canModeBadge");modeBadge_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);theme::setState(modeBadge_,"info");top->addWidget(modeBadge_);outer->addLayout(top);
     auto *scroll=new QScrollArea(this);scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);outer->addWidget(scroll,1);
     auto *body=new QWidget(scroll);scroll->setWidget(body);
     auto *layout=new QVBoxLayout(body);layout->setContentsMargins(0,0,4,0);layout->setSpacing(8);
-    auto *warning=textLabel(QStringLiteral("仅限隔离台架。首次默认监听，记住本机选择，不自动连接或重连。"),body);
-    theme::setState(warning,"warning");layout->addWidget(warning);
     configWidget_=new QWidget(body);auto *cfg=new QVBoxLayout(configWidget_);cfg->setContentsMargins(0,0,0,0);cfg->setSpacing(6);
-    cfg->addWidget(heading(QStringLiteral("接口配置"),configWidget_));
     auto *devRow=new QFormLayout;devRow->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);devRow->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    index_=createCanDeviceIndex(configWidget_,QStringLiteral("canDeviceIndex"));index_->setToolTip(QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
+    index_=createCanDeviceIndex(configWidget_,QStringLiteral("canDeviceIndex"));
     devRow->addRow(QStringLiteral("设备索引"),index_);
     mode_=new QComboBox(configWidget_);mode_->setObjectName("canBusMode");
-    mode_->addItem(QStringLiteral("Listen-only · 只听"),int(CanBusMode::ListenOnly));
-    mode_->addItem(QStringLiteral("Active bench · 隔离台架"),int(CanBusMode::ActiveBench));
-    mode_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);mode_->setMinimumContentsLength(12);
-    devRow->addRow(QStringLiteral("连接模式"),mode_);
+    mode_->addItem(QStringLiteral("只听模式"),int(CanBusMode::ListenOnly));
+    mode_->setItemData(0,QStringLiteral("Listen-only"),Qt::ToolTipRole);
+    mode_->addItem(QStringLiteral("正常模式"),int(CanBusMode::ActiveBench));
+    mode_->setItemData(1,QStringLiteral("Normal Mode"),Qt::ToolTipRole);
+    mode_->setToolTip(QStringLiteral("同一设备配置记住上次选择；连接须手动操作。"));
+    mode_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);mode_->setMinimumContentsLength(8);
+    devRow->addRow(QStringLiteral("工作模式"),mode_);
     cfg->addLayout(devRow);
     modeWarning_=textLabel(QString(),configWidget_);modeWarning_->setObjectName("canModeWarning");cfg->addWidget(modeWarning_);
     for(int n=0;n<2;++n){
@@ -95,17 +97,25 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
         ch.iso=new QComboBox(ch.fields);ch.iso->setObjectName(QStringLiteral("canIso%1").arg(n));ch.iso->addItem(QStringLiteral("ISO"),false);ch.iso->addItem(QStringLiteral("Non-ISO"),true);
         ch.termination=new QComboBox(ch.fields);ch.termination->setObjectName(QStringLiteral("canTermination%1").arg(n));
         for(auto value:{RxTermination::Preserve,RxTermination::Disable,RxTermination::Enable})ch.termination->addItem(terminationName(value),int(value));
+        ch.termination->setToolTip(QStringLiteral("选择开启或关闭后，连接时会写入设备。"));
         f->addRow(QStringLiteral("仲裁速率"),ch.arbitration);f->addRow(QStringLiteral("数据速率"),ch.data);f->addRow(QStringLiteral("FD 协议"),ch.iso);f->addRow(QStringLiteral("终端电阻"),ch.termination);cardLayout->addWidget(ch.fields);cfg->addWidget(card);
         connect(ch.enabled,&QCheckBox::toggled,this,&CanDevicePanel::configurationChanged);
         for(auto *box:{ch.arbitration,ch.data,ch.iso,ch.termination})connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,&CanDevicePanel::configurationChanged);
     }
-    auto *termWarning=textLabel(QStringLiteral("默认保留终端电阻。选择开或关会请求更改硬件配置。"),configWidget_,"muted");cfg->addWidget(termWarning);
+    terminationWarning_=textLabel(QString(),configWidget_,"muted");
+    terminationWarning_->setObjectName("canTerminationWarning");cfg->addWidget(terminationWarning_);
     layout->addWidget(configWidget_);
-    guard_=textLabel(QString(),body);guard_->setObjectName("canStartGuard");layout->addWidget(guard_);
-    layout->addWidget(heading(QStringLiteral("采集状态"),body));
-    detail_=textLabel(QString(),body);detail_->setObjectName("canStateDetail");
-    detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);layout->addWidget(detail_);
-    auto *sdkHelp=new QLabel(QStringLiteral("连接帮助：<a href=\"https://www.zlg.cn/can/down/down/id/223.html\">ZLG 官方设备驱动</a> · <a href=\"https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/\">微软 VC++ 2013 x64 运行库</a>（不自动安装）"),body);
+
+    summary_=textLabel(QString(),body,"mono");summary_->setObjectName("canReceiveSummary");layout->addWidget(summary_);
+    auto *toggle=new QToolButton(body);toggle->setObjectName("canDiagnosticsToggle");
+    toggle->setText(QStringLiteral("诊断信息"));toggle->setCheckable(true);
+    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);toggle->setArrowType(Qt::RightArrow);
+    toggle->setToolTip(QStringLiteral("查看统计、原始错误和驱动下载链接"));layout->addWidget(toggle,0,Qt::AlignLeft);
+    auto *diagnostics=new QWidget(body);diagnostics->setObjectName("canDiagnostics");diagnostics->hide();
+    auto *diag=new QVBoxLayout(diagnostics);diag->setContentsMargins(4,0,0,0);diag->setSpacing(5);
+    detail_=textLabel(QString(),diagnostics);detail_->setObjectName("canStateDetail");
+    detail_->setTextInteractionFlags(Qt::TextSelectableByMouse);diag->addWidget(detail_);
+    auto *sdkHelp=new QLabel(QStringLiteral("<a href=\"https://www.zlg.cn/can/down/down/id/223.html\">ZLG 驱动</a> · <a href=\"https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/\">VC++ 2013 x64 运行库</a>"),diagnostics);
     sdkHelp->setObjectName("canDependencyHelp");sdkHelp->setTextFormat(Qt::RichText);sdkHelp->setWordWrap(true);
     QSizePolicy helpPolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);helpPolicy.setHeightForWidth(true);sdkHelp->setSizePolicy(helpPolicy);
     sdkHelp->setOpenExternalLinks(false);
@@ -113,11 +123,16 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
         if(link==QStringLiteral("https://www.zlg.cn/can/down/down/id/223.html")||link==QStringLiteral("https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/"))
             QDesktopServices::openUrl(QUrl(link));
     });
-    layout->addWidget(sdkHelp);
-    counterLabel_=textLabel(QString(),body);counterLabel_->setObjectName("canCounters");theme::setRole(counterLabel_,"mono");layout->addWidget(counterLabel_);
-    auto *loss=textLabel(QStringLiteral("仅统计软件丢弃和无效记录，无法判断硬件、总线或驱动是否丢帧。设备时标与 PC 不保证同步。"),body,"muted");layout->addWidget(loss);layout->addStretch(1);
-    state_=textLabel(QString(),this);state_->setObjectName("canStateStatus");outer->addWidget(state_);
-    auto *actions=new QHBoxLayout;start_=new QPushButton(theme::icon("connect"),QStringLiteral("确认连接 RX"),this);start_->setObjectName("canStart");theme::setRole(start_,"primary");stop_=new QPushButton(theme::icon("stop"),QStringLiteral("取消 / 停止"),this);stop_->setObjectName("canStop");theme::setRole(stop_,"danger");actions->addWidget(start_,1);actions->addWidget(stop_);outer->addLayout(actions);
+    counterLabel_=textLabel(QString(),diagnostics);counterLabel_->setObjectName("canCounters");theme::setRole(counterLabel_,"mono");diag->addWidget(counterLabel_);
+    diag->addWidget(textLabel(QStringLiteral("统计仅反映软件端；设备与 PC 时钟可能不同步。"),diagnostics,"muted"));
+    diag->addWidget(sdkHelp);layout->addWidget(diagnostics);layout->addStretch(1);
+    connect(toggle,&QToolButton::toggled,this,[toggle,diagnostics](bool open){
+        toggle->setArrowType(open?Qt::DownArrow:Qt::RightArrow);diagnostics->setVisible(open);
+    });
+    guard_=textLabel(QString(),this);guard_->setObjectName("canStartGuard");outer->addWidget(guard_);
+    state_=textLabel(QString(),this);state_->setObjectName("canStateStatus");
+    state_->setTextInteractionFlags(Qt::TextSelectableByMouse);outer->addWidget(state_);
+    auto *actions=new QHBoxLayout;start_=new QPushButton(theme::icon("connect"),QStringLiteral("连接"),this);start_->setObjectName("canStart");theme::setRole(start_,"primary");stop_=new QPushButton(theme::icon("stop"),QStringLiteral("断开"),this);stop_->setObjectName("canStop");theme::setRole(stop_,"danger");actions->addWidget(start_,1);actions->addWidget(stop_);outer->addLayout(actions);
     buildOk_=platformSupportsRealCan()&&zlgBackendBuilt();
     connect(start_,&QPushButton::clicked,this,&CanDevicePanel::startReceive);
     connect(stop_,&QPushButton::clicked,this,&CanDevicePanel::requestStop);
@@ -289,7 +304,6 @@ void CanDevicePanel::changeEvent(QEvent *event){
 }
 QString CanDevicePanel::stateText()const{
     if(!controller_)return QStringLiteral("未连接");
-    if(isActiveBench())return QStringLiteral("主动台架 · 已连接");
     return controller_->stateText();
 }
 void CanDevicePanel::requestStop(){resetSafetyState();}
@@ -325,11 +339,11 @@ void CanDevicePanel::startReceive(){
     clearLocalError();
     QString detail;
     if(!inspectZlgWorkingDirectory(&reason)){
-        localError_=QStringLiteral("设备工作目录不符合要求，请重新启动完整 RadarDesk。");
+        localError_=QStringLiteral("工作目录无效，请重新启动 RadarDesk。");
     }else if(!inspectZlgDeployment(config.sdkLibraryPath,&detail,&reason)){
-        localError_=QStringLiteral("设备文件校验未通过，请查看采集状态中的具体原因。");
+        localError_=QStringLiteral("设备文件校验失败，详见诊断信息。");
     }else if(!inspectZlgSystemRuntime(&reason)){
-        localError_=QStringLiteral("缺少系统运行库，请按连接帮助安装 Microsoft VC++ 2013 x64 后重试。");
+        localError_=QStringLiteral("缺少 VC++ 2013 x64 运行库，下载链接见诊断信息。");
     }
     if(!localError_.isEmpty()){
         localDiagnostic_=reason;
@@ -351,30 +365,37 @@ void CanDevicePanel::refresh(){
     const bool busy=isBusy();configWidget_->setEnabled(!busy);
     mode_->setEnabled(!busy&&!(hub_&&hub_->replayMode()));
     index_->setEnabled(!busy&&!workspaceManaged_);
-    index_->setToolTip(workspaceManaged_?QStringLiteral("设备索引由工作区配置锁定；请在设备管理器修改。"):
-                                          QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
+    index_->setToolTip(workspaceManaged_?QStringLiteral("在设备管理器中修改索引。"):QStringLiteral("200U 设备索引（0–31）"));
     const bool requestedActive=mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
     const bool liveActive=isActiveBench();
-    modeBadge_->setText(liveActive?QStringLiteral("主动台架"):isReceiving()?QStringLiteral("监听中"):busy?QStringLiteral("正在连接"):requestedActive?QStringLiteral("主动配置"):QStringLiteral("只听配置"));
-    theme::setState(modeBadge_,liveActive||requestedActive?"warning":"info");
-    modeWarning_->setText(requestedActive?QStringLiteral("主动台架可手动发送，控制器可能参与 ACK 和错误处理。"):QStringLiteral("只听模式禁止发送。"));
-    theme::setState(modeWarning_,requestedActive?"warning":"muted");
-    start_->setText(requestedActive?QStringLiteral("连接主动台架"):QStringLiteral("连接监听"));
-    theme::setRole(start_,requestedActive?"danger":"primary");refreshTheme();
-    for(auto &ch:channels_)ch.fields->setEnabled(!busy&&ch.enabled->isChecked());
-    const QString reason=connectionBlocker();start_->setEnabled(!busy&&reason.isEmpty());stop_->setEnabled(busy);
-    if(busy){guard_->setText(QStringLiteral("连接期间参数已锁定；需要修改请先停止。"));theme::setState(guard_,"info");}
-    else {guard_->setText(reason);theme::setState(guard_,"muted");}
-    guard_->setVisible(busy||!reason.isEmpty());
     const auto s=controller_->state();
+    modeBadge_->setText(stateText());
+    theme::setState(modeBadge_,s==CanRxState::Fault?"danger":isReceiving()?(liveActive?"warning":"success"):"info");
+    modeWarning_->setText(QStringLiteral("仅限隔离台架；正常模式可能参与 ACK 和错误处理。"));
+    theme::setState(modeWarning_,"warning");modeWarning_->setVisible(requestedActive);
+    start_->setText(requestedActive?QStringLiteral("连接（正常模式）"):QStringLiteral("连接（只听模式）"));
+    stop_->setText(s==CanRxState::Opening?QStringLiteral("取消连接"):QStringLiteral("断开"));
+    theme::setRole(start_,requestedActive?"danger":"primary");refreshTheme();
+    QStringList changedChannels;
+    for(int i=0;i<2;++i){
+        auto &ch=channels_[i];const bool enabled=ch.enabled->isChecked();
+        ch.fields->setEnabled(!busy&&enabled);ch.fields->setVisible(enabled);
+        if(enabled&&ch.termination->currentData().toInt()!=int(RxTermination::Preserve))
+            changedChannels.append(QStringLiteral("CAN%1").arg(i));
+    }
+    terminationWarning_->setText(QStringLiteral("连接时将更改 %1 终端电阻。").arg(changedChannels.join(QStringLiteral("、"))));
+    terminationWarning_->setVisible(!busy&&!changedChannels.isEmpty());
+    const QString reason=connectionBlocker();start_->setEnabled(!busy&&reason.isEmpty());stop_->setEnabled(busy);
+    guard_->setText(!busy?reason:QString());theme::setState(guard_,"muted");
+    guard_->setVisible(!busy&&!reason.isEmpty());
     QString issue=controller_->error();
     if(issue.contains(QStringLiteral("ZCAN_OpenDevice returned invalid handle")))
         issue=QStringLiteral("无法打开设备，请检查 USB 连接、设备索引、驱动及是否被其他程序占用。");
     if(!localError_.isEmpty())issue=localError_;
-    state_->setText(issue.isEmpty()?stateText():issue);
+    state_->setText(issue);state_->setVisible(!issue.isEmpty());
     const QString rawIssue=localError_.isEmpty()?controller_->error():localDiagnostic_;
     state_->setToolTip(rawIssue.isEmpty()?QString():QStringLiteral("<qt>%1</qt>").arg(rawIssue.toHtmlEscaped().replace('\n',QStringLiteral("<br/>"))));
-    theme::setState(state_,!issue.isEmpty()||s==CanRxState::Fault?"danger":s==CanRxState::Receiving?(liveActive?"warning":"success"):(s==CanRxState::Opening||s==CanRxState::Stopping)?"info":"muted");
+    theme::setState(state_,"danger");
     // A failed preflight belongs to this attempt, not the previous RX session.
     QString detail=localDiagnostic_.isEmpty()?controller_->detail():QString();
     if(!rawIssue.isEmpty())detail+=(detail.isEmpty()?QString():QStringLiteral("\n"))+rawIssue;
@@ -384,7 +405,9 @@ void CanDevicePanel::refresh(){
 }
 void CanDevicePanel::refreshCounters(){
     const auto c=controller_->counters();
-    counterLabel_->setText(QStringLiteral("有效帧回读  %1\n入中心事件  %2\n未支持记录  %3    无效记录 %4\n邮箱丢弃    %5    中心拒收 %6\n未发布合计  %7（含不支持/无效）\n邮箱深度    %8    最高 %9\n物理 TX 待处理 %10\nSDK 接受 %11 · 未接受/取消/未知 %12\nSDK 接受不等于上总线、ACK 或送达")
+    summary_->setText(QStringLiteral("已回读 %1 帧 · 软件未发布 %2 条").arg(c.received).arg(c.totalDropped()));
+    summary_->setVisible(isReceiving()||c.received||c.totalDropped());
+    counterLabel_->setText(QStringLiteral("回读 %1 · 已发布 %2\n不支持 %3 · 无效 %4\n队列丢弃 %5 · 中心拒收 %6\n未发布合计 %7\n队列深度 %8 · 峰值 %9\n待发送 %10\nSDK 接受 %11 · 未接受/取消/未知 %12\nSDK 接受不等于总线 ACK 或送达。")
         .arg(c.received).arg(c.published).arg(c.unsupported).arg(c.invalid).arg(c.mailboxDropped).arg(c.hubRejected).arg(c.totalDropped()).arg(c.mailboxDepth).arg(c.mailboxHighWater).arg(controller_->txPending()).arg(c.txAccepted).arg(c.txNotAccepted));
 }
 } // namespace rd::drivers

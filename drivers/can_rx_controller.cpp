@@ -135,11 +135,11 @@ QString CanRxController::stateText() const {
     case CanRxState::Idle:
         return QStringLiteral("未连接");
     case CanRxState::Opening:
-        return QStringLiteral("正在打开");
+        return QStringLiteral("连接中");
     case CanRxState::Receiving:
-        return activeSession() ? QStringLiteral("主动台架模式") : QStringLiteral("只读接收中");
+        return activeSession() ? QStringLiteral("正常模式 · 已连接") : QStringLiteral("只听模式 · 已连接");
     case CanRxState::Stopping:
-        return QStringLiteral("正在关闭");
+        return QStringLiteral("断开中");
     case CanRxState::Fault:
         return QStringLiteral("连接故障");
     }
@@ -187,8 +187,8 @@ bool CanRxController::start(const CanRxConfig &config, QString *error) {
     m_counters = {};
     m_accounted = 0;
     m_error.clear();
-    m_detail = worker->active ? QStringLiteral("物理 CAN · USB-CANFD · Active bench")
-                              : QStringLiteral("物理 CAN · USB-CANFD · RX only");
+    m_detail = worker->active ? QStringLiteral("USBCANFD-200U · 正常模式")
+                              : QStringLiteral("USBCANFD-200U · 只听模式");
     try {
         m_thread = std::thread(&CanRxController::run, worker, m_factory, config);
     } catch (const std::exception &) {

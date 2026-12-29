@@ -54,7 +54,7 @@ class CanDevicePanel final : public QWidget {
     QPushButton *start_=nullptr,*stop_=nullptr;
     QSpinBox* index_;
     QComboBox* mode_=nullptr;
-    QLabel *guard_,*state_,*detail_,*counterLabel_,*modeBadge_,*modeWarning_;
+    QLabel *guard_,*state_,*detail_,*counterLabel_,*modeBadge_,*modeWarning_,*terminationWarning_,*summary_;
     QWidget* configWidget_;
     std::array<Channel,2> channels_;
     bool buildOk_=false,wasBusy_=false,resettingSafety_=false;

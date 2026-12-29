@@ -1,6 +1,6 @@
 # Software verification — RadarDesk v0.10.19-preview candidate
 
-Based on exact v0.10.18-preview `d8bd2d6c14f61ba9e8c0003c3500d0ee72573678`. CAN mode preference regressions exercise an isolated local QSettings store, deliberate keyboard selection, ignored project runtime flags, stable-profile/index scoping, another panel instance, offline disconnect, invalid values and actual synthetic replay entry/exit. The workspace lifecycle audit also reopens the same portable project after a deliberate local choice. They must run on Linux and Windows; no real device or wire traffic is used. CI and package gates remain required before publication.
+Based on exact v0.10.18-preview `d8bd2d6c14f61ba9e8c0003c3500d0ee72573678`. CAN mode preference regressions exercise an isolated local QSettings store, deliberate keyboard selection, ignored project runtime flags, stable-profile/index scoping, another panel instance, offline disconnect, invalid values and actual synthetic replay entry/exit. The workspace lifecycle audit also reopens the same portable project after a deliberate local choice. The 150% offscreen CAN panel case also exercises mode names, conditional warnings, disclosure and channel controls and captures light/dark screenshots. They must run on Linux and Windows; no real device or wire traffic is used. CI and package gates remain required before publication.
 
 # Software verification — RadarDesk v0.10.18-preview candidate
 

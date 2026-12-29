@@ -1,7 +1,8 @@
 # RadarDesk 0.10.19-preview — Remember CANFD-200U connection mode
 
-- Remember the last deliberately selected Listen-only or Active bench mode locally for the same saved device profile and index. New profiles, changed indices and unknown settings start in Listen-only. Project files do not contain the local preference or runtime permission.
-- Reopening the project, restarting and disconnecting restore only the offline selection; no automatic connect, reconnect or submission. Replay remains read-only. Active connection requires an explicit click on an authorized isolated bench; SDK acceptance is not bus ACK.
+- Remember the last deliberately selected Listen-only or Normal Mode locally for the same saved device profile and index. New profiles, changed indices and unknown settings start in Listen-only. Project files do not contain the local preference or runtime permission.
+- Reopening the project, restarting and disconnecting restore only the offline selection; no automatic connect, reconnect or submission. Replay remains read-only. Normal Mode requires an explicit connection click on an authorized isolated bench; SDK acceptance is not bus ACK.
+- Unused channel parameters collapse. Counters, copyable low-level errors and driver links sit under Diagnostics; connection failures remain visible without expanding it.
 
 # RadarDesk 0.10.18-preview — CAN receive and transmit workspaces
 

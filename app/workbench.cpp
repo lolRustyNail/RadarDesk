@@ -437,7 +437,7 @@ void MainWindow::showPreferences() {
         settingLabel(QStringLiteral("Alt+1…6 切换工具 · Ctrl+B 项目 · Ctrl+Shift+I 检查器"), content, "muted"));
     auto *boundary = settingLabel(
         QStringLiteral(
-            "安全边界：真实 CAN 默认只听，主动台架支持手动单发（条件构建）；主题、布局和显示密度不会开启设备或发送报文。"),
+            "更改外观和布局不会连接设备或发送报文。"),
         content, "pill");
     boundary->setObjectName("workbenchSafetyNotice");
     theme::setState(boundary, "warning");

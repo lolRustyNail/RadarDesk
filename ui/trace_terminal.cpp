@@ -4258,8 +4258,8 @@ void TerminalPanel::updateState() {
         send_->setEnabled(allow);
         send_->setText(physical || workspaceManaged_ ? QStringLiteral("发送") : QStringLiteral("仿真发送"));
         const auto fullState = hub_->replayMode()          ? QStringLiteral("回放 · TX 禁止")
-                        : physical                  ? (allow ? QStringLiteral("主动台架 · 回车直接发送")
-                                                             : QStringLiteral("主动台架 · 请检查通道与参数"))
+                        : physical                  ? (allow ? QStringLiteral("正常模式 · 回车发送")
+                                                             : QStringLiteral("正常模式 · 请检查通道与参数"))
                         : hub_->externalCanActive() ? QStringLiteral("ZLG RX-only · TX 禁止")
                         : workspaceManaged_          ? QStringLiteral("CAN 离线 · 仅接收")
                         : allow                     ? QStringLiteral("仿真 · 回车发送")

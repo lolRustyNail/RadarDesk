@@ -55,12 +55,12 @@ inline TxInspectorDescription describeTxInspector(const TxInspectorFacts &f) {
                    QStringLiteral("物理 CAN 只听；主动发送禁止"), {},
                    QStringLiteral("当前仅接收，不存在物理 CAN TX 路径。")};
         } else if (!f.authorized) {
-            out = {Mode::ActiveUnavailable, QStringLiteral("ZLG 主动台架 · 发送不可用"),
+            out = {Mode::ActiveUnavailable, QStringLiteral("ZLG 正常模式 · 发送不可用"),
                    QStringLiteral("当前设备或通道尚未就绪"), {},
                    QStringLiteral("当前发送不可用，草稿仍可编辑。")};
         } else {
-            out = {Mode::ActiveReady, QStringLiteral("ZLG 主动台架 · 手动单发"),
-                   QStringLiteral("连接主动台架，支持手动单发"), {},
+            out = {Mode::ActiveReady, QStringLiteral("ZLG 正常模式 · 手动单发"),
+                   QStringLiteral("已连接正常模式，可手动单发"), {},
                    QStringLiteral("当前通道仍不允许发送。")};
         }
     } else if (f.mockAllowed && f.mockRunning) {

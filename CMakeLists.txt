@@ -313,6 +313,12 @@ if(BUILD_TESTING)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 40)
     endforeach()
+    # Capture the real narrow panel at fractional DPI with a fake backend only.
+    add_test(NAME can_device_panel_copy_hidpi COMMAND can_device_panel_tests
+        ${CMAKE_BINARY_DIR}/navigation-captures/can-device-150)
+    set_tests_properties(can_device_panel_copy_hidpi PROPERTIES
+        ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5;RADARDESK_EXPECT_HIDPI=1"
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
     # The file-only test reads original PE bytes on Linux too; it never executes a vendor binary.
     set_property(TEST zlg_adapter_tests APPEND PROPERTY ENVIRONMENT
         "RD_TEST_ZLG_SDK=${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlg/200u-x64/zlgcan.dll")

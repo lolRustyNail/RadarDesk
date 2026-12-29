@@ -266,7 +266,7 @@ QSpinBox *createCanDeviceIndex(QWidget *parent, const QString &objectName, int v
 }
 QString workbenchTxSummary(bool canArmed, bool uartArmed, bool physicalCan) {
     if (!canArmed) return uartArmed ? QStringLiteral("UART 已授权") : QString();
-    const auto can = physicalCan ? QStringLiteral("CAN 主动台架") : QStringLiteral("仿真已许可");
+    const auto can = physicalCan ? QStringLiteral("CAN 正常模式") : QStringLiteral("仿真已许可");
     return uartArmed ? can + QStringLiteral(" / UART 已授权") : can;
 }
 

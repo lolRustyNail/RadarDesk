@@ -25,6 +25,8 @@
 #include <QSettings>
 #include <QUuid>
 #include <QKeyEvent>
+#include <QToolButton>
+#include <QScrollArea>
 namespace {
 // Exercise the real button and file preflight without ever loading the vendor driver.
 struct ConnectionProbe final : rd::drivers::ICanRxBackend {
@@ -70,7 +72,13 @@ int main(int argc,char **argv){
     auto *armStatus=panel.findChild<QLabel*>("canPhysicalArmStatus");
     auto *modeWarning=panel.findChild<QLabel*>("canModeWarning");
     auto *counters=panel.findChild<QLabel*>("canCounters");
-    check(start&&stop&&guard&&status&&diagnostic&&help&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&modeWarning&&counters,"native CAN device controls");
+    auto *toggle=panel.findChild<QToolButton*>("canDiagnosticsToggle");
+    auto *diag=panel.findChild<QWidget*>("canDiagnostics");
+    auto *termWarning=panel.findChild<QLabel*>("canTerminationWarning");
+    auto *summary=panel.findChild<QLabel*>("canReceiveSummary");
+    auto *badge=panel.findChild<QLabel*>("canModeBadge");
+    auto *scroll=panel.findChild<QScrollArea*>();
+    check(start&&stop&&guard&&status&&diagnostic&&help&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&modeWarning&&counters&&toggle&&diag&&termWarning&&summary&&badge&&scroll,"native CAN device controls");
     if(failures)return 1;
     check(!panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive(),"starts disconnected, no physical access");
     check(!panel.findChild<QWidget*>("canSdkPath")&&!panel.findChild<QWidget*>("canSdkProbe")&&
@@ -84,10 +92,33 @@ int main(int argc,char **argv){
           "compact official driver/VC120 help and copyable diagnostics remain available");
     check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxReady()&&!panel.isActiveBench(),"default Listen-only and physical TX locked");
     check(!arm && !disarm && !armStatus, "no separate CAN TX lock controls");
+    check(mode->itemText(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)))==QStringLiteral("正常模式")&&
+          mode->itemText(mode->findData(int(rd::drivers::CanBusMode::ListenOnly)))==QStringLiteral("只听模式"),
+          "operator-facing mode labels are Normal and Listen-only, not grant or connection status");
+    check(badge->text()==QStringLiteral("未连接")&&!modeWarning->isVisible()&&!termWarning->isVisible()&&
+          !status->isVisible()&&!summary->isVisible()&&!a1->isVisible()&&c1->isVisible()&&a0->isVisible(),
+          "idle panel shows status and enabled-channel parameters without redundant warnings");
+    check(!toggle->isChecked()&&!diag->isVisible()&&!help->isVisible()&&!counters->isVisible(),"diagnostics hidden on first open");
+    if(qEnvironmentVariableIsSet("RADARDESK_EXPECT_HIDPI"))
+        check(panel.devicePixelRatioF()>=1.45,"actual fractional scale panel");
+    if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);
+        check(panel.grab().save(dir+"/can_listen_compact.png"),"actual default listen configuration screenshot");}
+    toggle->click();app.processEvents();
+    check(toggle->isChecked()&&diag->isVisible()&&help->isVisible()&&counters->isVisible()&&
+          !panel.isBusy()&&!hub.externalCanActive()&&opens==0&&sends==0,"expanding diagnostics reveals counters/help without opening hardware");
+    if(argc>1){scroll->ensureWidgetVisible(counters);app.processEvents();
+        check(panel.grab().save(QString::fromLocal8Bit(argv[1])+"/can_diagnostics_expanded.png"),"actual expandable diagnostics screenshot");}
+    toggle->click();app.processEvents();scroll->ensureWidgetVisible(mode);app.processEvents();
+    check(!diag->isVisible()&&!counters->isVisible()&&!help->isVisible(),"diagnostics can be collapsed again");
+    t0->setCurrentIndex(t0->findData(int(rd::drivers::RxTermination::Enable)));app.processEvents();
+    check(termWarning->isVisible()&&termWarning->text().contains("CAN0")&&!termWarning->text().contains("CAN1"),
+          "hardware termination warning names only enabled changed channel");
+    t0->setCurrentIndex(t0->findData(int(rd::drivers::RxTermination::Preserve)));app.processEvents();
+    check(!termWarning->isVisible(),"no repetitive termination warning when keeping hardware unchanged");
     check(counters->text().contains(QStringLiteral("SDK 接受不等于"))&&counters->text().contains(QStringLiteral("ACK")),"SDK accepted is never labeled wire/ACK delivery");
     mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
     app.processEvents();
-    check(modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),"choosing active mode warns electrical participation but does not connect or arm");
+    check(modeWarning->isVisible()&&modeWarning->text().contains(QStringLiteral("隔离台架"))&&modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),"choosing active mode warns electrical participation but does not connect or arm");
     check(modeWarning->hasHeightForWidth()&&modeWarning->height()>=modeWarning->heightForWidth(modeWarning->width()),"active warning wraps without clipping");
     check(!panel.physicalTxReady() && !hub.txArmed(),"active selection alone cannot send or arm");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);check(panel.grab().save(dir+"/can_active_selection_light.png"),"actual unconnected active-mode panel image");}
@@ -101,9 +132,9 @@ int main(int argc,char **argv){
     panel.setLocale(originalLocale);
     check(index->minimum()==0&&index->maximum()==31&&index->value()==0&&index->text()=="0"&&
           index->property("rdRole").toString()=="deviceIndex","numeric zero in the device index field");
-    check(start->text()==QStringLiteral("连接监听"),"listen-only button indicates direct connection");
+    check(start->text()==QStringLiteral("连接（只听模式）"),"listen-only button indicates direct connection");
     check(a0->findData(50000)>=0&&a0->findData(800000)>=0&&a0->findData(10000000)<0&&d0->findData(5000000)>=0&&d0->findData(8000000)<0,"documented exact bitrate options");
-    c1->setChecked(true);c0->setChecked(false);check(!a0->isEnabled()&&a1->isEnabled()&&d1->isEnabled(),"channels independently enabled");
+    c1->setChecked(true);c0->setChecked(false);check(!a0->isEnabled()&&!a0->isVisible()&&a1->isEnabled()&&a1->isVisible()&&d1->isEnabled(),"channels independently enabled");
     c0->setChecked(true);a1->setCurrentIndex(a1->findData(250000));check(a0->currentData().toUInt()==500000&&a1->currentData().toUInt()==250000,"independent bitrate configuration");
     QTemporaryDir tmp;check(tmp.isValid(),"temporary synthetic file directory");
     const QString synthetic=tmp.filePath("zlgcan.dll");
@@ -125,7 +156,7 @@ int main(int argc,char **argv){
             }
         });
         refusal.start(70);start->click();refusal.stop();
-        check(!unexpectedConsent&&diagnostic->text().contains(error)&&status->text().contains(QStringLiteral("目录"))&&
+        check(!unexpectedConsent&&diagnostic->text().contains(error)&&status->isVisible()&&!diag->isVisible()&&status->text().contains(QStringLiteral("目录"))&&
               !panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),
               "actual Connect refuses unsafe working directory before consent or any backend open");
     }
@@ -154,7 +185,7 @@ int main(int argc,char **argv){
             check(waitFor([&]{return panel.isReceiving();}) && prompts==0 && opens==1 && sends==0 &&
                   panel.activeDeviceIndex()==0 && !panel.isActiveBench() && !hub.txArmed() &&
                   !start->isEnabled() && stop->isEnabled() &&
-                  panel.findChild<QLabel*>("canModeBadge")->text()==QStringLiteral("监听中"),
+                  panel.findChild<QLabel*>("canModeBadge")->text()==QStringLiteral("只听模式 · 已连接"),
                   "one listen click opens both channels once, with no confirmation and no TX");
             stop->click();
             check(waitFor([&]{return !panel.isBusy();}) && !hub.externalCanActive() && start->isEnabled(),
@@ -164,14 +195,16 @@ int main(int argc,char **argv){
                   "listen-only still reports failed prerequisites without opening or asking");
         }
         mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
-        check(start->text()==QStringLiteral("连接主动台架") && !panel.isBusy() && !hub.externalCanActive(),
+        check(start->text()==QStringLiteral("连接（正常模式）") && !panel.isBusy() && !hub.externalCanActive(),
               "selecting active mode alone does not open a device");
         start->click();
         if(ready){
             check(waitFor([&]{return panel.isReceiving();}) && prompts==0 && opens==2 && sends==0 &&
                   panel.activeDeviceIndex()==0 && panel.isActiveBench() && panel.physicalTxReady() && !hub.txArmed() &&
+                  panel.stateText()==QStringLiteral("正常模式 · 已连接") &&
+                  panel.findChild<QLabel*>("canModeBadge")->text()==panel.stateText() &&
                   !start->isEnabled() && stop->isEnabled() && hub.health().txDepth==0,
-                  "active device is ready without enabling the backend or sending on connect");
+                  "normal mode shows as connected without arming TX or sending on connect");
             panel.controller()->stopTx();
             check(panel.physicalTxReady() && !hub.txArmed() && sends==0 && panel.controller()->txPending()==0,
                   "cancelling an empty queue does not close the active device or submit anything");

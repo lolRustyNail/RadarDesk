@@ -1084,7 +1084,7 @@ void TxPanel::setWorkspaceBinding(const QString &requested, bool online, quint64
     }
     refreshGate();
     notice_->setText(channel.isEmpty() ? QStringLiteral("未绑定 CAN；只能查看已有草稿")
-                                      : online ? (hub_->externalCanTxMode() ? QStringLiteral("已绑定 %1，主动台架支持手动单发")
+                                      : online ? (hub_->externalCanTxMode() ? QStringLiteral("已绑定 %1，正常模式可手动单发")
                                                                              : QStringLiteral("已绑定 %1，当前只听")).arg(channel)
                                                : QStringLiteral("%1 未连接；可编辑草稿，不能发送").arg(channel));
 }

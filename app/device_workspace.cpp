@@ -74,10 +74,10 @@ struct ExplorerBookmarkItem final : QTreeWidgetItem {
 struct ViewInfo { ViewKind kind; const char *id; const char *name; const char *icon; const char *hint; };
 const ViewInfo views[] = {
     {ViewKind::Trace,"trace","报文接收","trace","按通道监视原始帧或固定 ID；方向可筛选 RX / TX；仅改变显示"},
-    {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，主动台架手动发送"},
+    {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，正常模式下手动发送"},
     {ViewKind::Log,"logDock","CAN Log · 只收日志","log","独立 RX ID；此控件永不发送"},
     {ViewKind::Uart,"uartDock","UART · 串口终端","serial","绑定一个真实串口；收发权限独立"},
-    {ViewKind::Tx,"tx","报文发送","send","原始/DBC 草稿、字节编辑与发送列表；主动台架手动单发"},
+    {ViewKind::Tx,"tx","报文发送","send","原始/DBC 草稿、字节编辑与发送列表"},
     {ViewKind::Scope,"scope","信号趋势 / 示波器","scope","工程级 DBC 信号曲线和时间关联"},
     {ViewKind::Dbc,"dbc","DBC 字典","database","工程级 CAN0/CAN1 数据库映射"},
     {ViewKind::Statistics,"stats","测量统计","stats","工程级主机观测，非物理总线负载率"},
@@ -414,8 +414,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     help->addAction(QStringLiteral("关于 RadarDesk"),this,[this]{
         QMessageBox::information(this,QStringLiteral("RadarDesk %1").arg(qApp->applicationVersion()),
               QStringLiteral("真实设备 / 独立控件工作台\n\n设备先配置、控件独立绑定。不自动连接、合成数据或授权。"
-              "\n可选 ZLG 200U（Win64 SDK）、Qt SerialPort；网口仅项目占位，尚无 Ethernet 接收。"
-              "\n物理 CAN 默认只听；真实台架单次发送仍须明确确认。Mock 在独立示例窗口中。"));
+              "\n支持 ZLG 200U（Windows x64）和串口；以太网尚不支持采集。"));
     });
     // The menu and command bar share actions, shortcuts and enabled state.
     const auto decorateCommand=[](QAction *a,const QString &icon){
@@ -1299,8 +1298,8 @@ void MainWindow::refreshWorkspaceBindings() {
             status=!online?QStringLiteral("串口离线"):armed?QStringLiteral("串口 · 可发送"):QStringLiteral("串口 · 只收");
             if(online)tone=armed?"warning":"success";
         }else if(online){
-            status=armed?QStringLiteral("主动台架"):QStringLiteral("已连接 · 只收");
-            tone=armed?"warning":"success";
+            status=canDevicePanel_?canDevicePanel_->stateText():QStringLiteral("已连接");
+            tone=canDevicePanel_&&canDevicePanel_->isActiveBench()?"warning":"success";
         }else status=QStringLiteral("设备离线");
         if(p.kind==ViewKind::Log)status=channel.isEmpty()?QStringLiteral("未绑定 · 只收"):useReplay?QStringLiteral("回放 · 只收"):online?QStringLiteral("已连接 · 只收"):QStringLiteral("离线 · 只收");
         if(replayReader&&!useReplay){
