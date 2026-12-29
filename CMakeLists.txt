@@ -303,6 +303,13 @@ if(BUILD_TESTING)
     set_tests_properties(terminal_wrap_cache_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 120)
 
+    add_executable(trace_source_identity_tests tests/trace_source_identity_test.cpp)
+    target_link_libraries(trace_source_identity_tests PRIVATE radardesk_ui)
+    add_test(NAME trace_source_identity_gui COMMAND trace_source_identity_tests --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-source-light")
+    add_test(NAME trace_source_identity_hidpi COMMAND trace_source_identity_tests --dark --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-source-dark")
+    set_tests_properties(trace_source_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 45)
+    set_tests_properties(trace_source_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 45)
+
     add_executable(trace_inline_signal_tests tests/trace_inline_signal_test.cpp)
     target_link_libraries(trace_inline_signal_tests PRIVATE radardesk_ui)
     add_test(NAME trace_inline_signal_tests COMMAND trace_inline_signal_tests "${CMAKE_BINARY_DIR}/navigation-captures/trace-inline-light")
