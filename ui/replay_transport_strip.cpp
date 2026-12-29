@@ -26,6 +26,34 @@ constexpr int Gap = 4, Margin = 4, SliderWidth = 96;
 QString seconds(qint64 ns) {
     return QString::number(double(ns) / 1e9, 'f', 3);
 }
+// Positive ordinary sessions retain their familiar millisecond display.
+// The precise detail and short-session display must not lose nanoseconds
+// to binary floating conversion, including at the signed 64-bit boundary.
+QString exactDecimal(qint64 ns, quint64 factor, int digits, int minDigits) {
+    const quint64 n = ns < 0 ? quint64(-(ns + 1)) + 1 : quint64(ns);
+    auto fraction = QString::number(n % factor).rightJustified(digits, QLatin1Char('0'));
+    while (fraction.size() > minDigits && fraction.endsWith(QLatin1Char('0')))
+        fraction.chop(1);
+    return (ns < 0 ? QStringLiteral("-") : QString()) + QString::number(n / factor) +
+           QLatin1Char('.') + fraction;
+}
+QString exactSeconds(qint64 ns) { return exactDecimal(ns, 1000000000, 9, 3); }
+bool shortDuration(qint64 duration) { return duration > 0 && duration < 1000000; }
+QString displayUnit(qint64 duration) {
+    if (!shortDuration(duration)) return QStringLiteral("s");
+    return duration < 1000 ? QStringLiteral("ns") : QStringLiteral("µs");
+}
+QString displayNumber(qint64 ns, qint64 duration) {
+    if (!shortDuration(duration)) return seconds(ns);
+    // Choose the unit from the whole session, never from a changing cursor.
+    return duration < 1000 ? QString::number(ns) : exactDecimal(ns, 1000, 3, 3);
+}
+QString displayPosition(qint64 pos,qint64 duration) {
+    return displayNumber(pos,duration) + QLatin1Char(' ') + displayUnit(duration);
+}
+QString displayPair(qint64 pos,qint64 duration) {
+    return displayNumber(pos,duration) + QStringLiteral(" / ") + displayPosition(duration,duration);
+}
 QString badgeText(bool compact) {
     return compact ? QStringLiteral("只读") : QStringLiteral("REPLAY · 只读");
 }
@@ -157,10 +185,13 @@ int ReplayTransportStrip::playWidth() const {
     return preferredWidth(play_) + delta;
 }
 int ReplayTransportStrip::fullTimeWidth() const {
-    return textWidth(seconds(duration_) + " / " + seconds(duration_) + " s");
+    return textWidth(displayPair(duration_,duration_));
 }
 int ReplayTransportStrip::compactTimeWidth() const {
-    return std::max(64, textWidth(seconds(0) + " s"));
+    // Retain the actual short unit and full cursor digits even in the
+    // smallest responsive row; do not widen normal session geometry.
+    const qint64 example = shortDuration(duration_) ? duration_ : 0;
+    return std::max(64, textWidth(displayPosition(example,duration_)));
 }
 int ReplayTransportStrip::wideRequirement() const {
     return 2 * Margin + 7 * Gap + badgeWidth(false) + playWidth() + preferredWidth(previous_) +
@@ -296,15 +327,16 @@ void ReplayTransportStrip::setTime(qint64 pos, qint64 duration) {
     const bool durationChanged = duration_ != duration;
     duration_ = duration;
     pos_ = pos;
-    fullTime_ = seconds(pos) + " / " + seconds(duration) + " s";
-    positionTime_ = seconds(pos) + " s";
+    fullTime_ = displayPair(pos,duration);
+    positionTime_ = displayPosition(pos,duration);
     if (!laidOut_ || durationChanged)
         applyDensity();
     else
         updateTimeText();
 }
 void ReplayTransportStrip::updateTimeText() {
-    const auto full = QStringLiteral("当前位置 / 总时长：") + fullTime_;
+    const auto full = QStringLiteral("当前位置 / 总时长：") + exactSeconds(pos_) +
+                      QStringLiteral(" / ") + exactSeconds(duration_) + QStringLiteral(" s");
     if (time_->toolTip() != full) {
         time_->setToolTip(full);
         time_->setAccessibleName(full);
