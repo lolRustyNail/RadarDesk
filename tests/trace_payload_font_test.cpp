@@ -63,7 +63,9 @@ int main(int argc,char **argv) {
               "real maximum payload and changed-byte endpoints"))return 1;
     auto *header=table->horizontalHeader();
     header->moveSection(header->visualIndex(3),header->visualIndex(1));
-    table->setColumnWidth(3,153);table->setColumnWidth(8,437);app.processEvents();
+    table->setColumnWidth(3,153);table->setColumnWidth(8,437);
+    table->setRowHeight(0,31);app.processEvents();
+    const int customRowHeight=table->rowHeight(0);
     const auto custom=panel.config().value("columns");
     const auto rawHash=dataDigest(m);
     ResolvedItem probe;
@@ -98,7 +100,13 @@ int main(int argc,char **argv) {
             resolvedEvidence.append(evidence);qInfo().noquote()<<evidence;
         }
         headers &= header->font().pointSize()==pt && header->height()>=header->fontMetrics().height();
-        check(table->font().pointSize()==pt&&headers,QStringLiteral("real controls/header inherit %1pt").arg(pt));
+        const auto controls=QStringList{QStringLiteral("TRACE CONTROL POINTS"),QString::number(pt),
+            QStringLiteral("table"),QString::number(table->font().pointSizeF()),
+            QStringLiteral("viewport"),QString::number(table->viewport()->font().pointSizeF()),
+            QStringLiteral("header"),QString::number(header->font().pointSizeF())}.join(' ');
+        resolvedEvidence.append(controls);qInfo().noquote()<<controls;
+        check(table->font().pointSize()==pt&&table->viewport()->font().pointSize()==pt&&headers,
+              QStringLiteral("real controls/header inherit %1pt").arg(pt));
         check(sizes,QStringLiteral("%1 cells' resolved time/ID/HEX/count fonts all inherit %2pt").arg(
             aggregate?QStringLiteral("fixed-ID"):QStringLiteral("raw")).arg(pt));
         check(rowsFit&&mono,QStringLiteral("monospace glyph metrics fit actual %1pt rows").arg(pt));
@@ -121,6 +129,8 @@ int main(int argc,char **argv) {
           "actual fixed-font payload glyph width and height grow with selected typography");
     check(panel.config().value("columns")==custom&&dataDigest(m)==rawHash,
           "font changes preserve data, sort, custom column widths/order/visibility");
+    check(customRowHeight==31&&table->rowHeight(0)==customRowHeight&&table->rowHeight(1)==23,
+          "live typography preserves explicit custom row height and the original default row height");
     panel.showAggregate(true);app.processEvents();const auto groupHash=dataDigest(m);
     const auto groupedColumns=panel.config().value("columns");
     if(!check(m->rowCount()==1&&m->index(0,9).data().toInt()==2&&m->index(0,10).data().toULongLong()==2,

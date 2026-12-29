@@ -151,6 +151,29 @@ QFont traceFixedFont() {
     cache = {interfaceFont, chosen, true};
     return cache.chosen;
 }
+// Native qwindows may keep class-specific widget defaults even after
+// QApplication::setFont and a stylesheet refresh. Trace's ordinary cells and
+// header must follow the same user size as its fixed-width numeric cells.
+void syncTraceTableTextSize(QTableView *table) {
+    const QFont requested = QApplication::font();
+    const auto match = [&](QWidget *widget) {
+        if (!widget) return;
+        QFont current = widget->font();
+        if (requested.pointSizeF() > 0 && current.pointSizeF() != requested.pointSizeF()) {
+            current.setPointSizeF(requested.pointSizeF());
+            widget->setFont(current);
+        } else if (requested.pointSizeF() <= 0 && requested.pixelSize() > 0 &&
+                   current.pixelSize() != requested.pixelSize()) {
+            current.setPixelSize(requested.pixelSize());
+            widget->setFont(current);
+        }
+    };
+    // Retain each actual family's style and all existing row/column geometry.
+    match(table);
+    match(table->viewport());
+    match(table->horizontalHeader());
+    match(table->horizontalHeader()->viewport());
+}
 QString frameId(quint32 id) {
     return formatId(id);
 }
@@ -1829,6 +1852,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     table_->setObjectName("traceTable");
     auto *traceHeader = new TraceHeader(table_);
     table_->setHorizontalHeader(traceHeader);
+    syncTraceTableTextSize(table_);
     table_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     table_->setShowGrid(false);
     table_->setModel(proxy_);
@@ -2116,6 +2140,7 @@ void TracePanel::refreshStatus() {
     refreshCompactSummary(cursor);
 }
 void TracePanel::refreshTheme() {
+    syncTraceTableTextSize(table_);
     refreshToolIcons(this);
     statusTone(filterStatus_, !proxy_->error().isEmpty());
     statusTone(status_, !proxy_->error().isEmpty());
