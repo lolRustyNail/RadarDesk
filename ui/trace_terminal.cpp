@@ -1879,7 +1879,13 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
 TracePanel::~TracePanel() {
     adaptiveReady_ = false;
     for (const auto &p : adaptiveAncestors_) if (p) p->removeEventFilter(this);
-    if (compactTools_) disconnect(compactTools_, nullptr, this, nullptr);
+    // QWidget's base destructor hides visible descendants. A table header
+    // emits geometriesChanged during that hide, after TracePanel's members
+    // and dynamic type are gone. Disconnect only incoming child callbacks;
+    // the controls/model keep their own internal shutdown connections.
+    for (auto *child : findChildren<QObject *>())
+        disconnect(child, nullptr, this, nullptr);
+    if (hub_) disconnect(hub_, nullptr, this, nullptr);
     if (qApp) disconnect(qApp, nullptr, this, nullptr);
 }
 void TracePanel::filtersChanged() {

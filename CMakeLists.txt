@@ -272,6 +272,11 @@ if(BUILD_TESTING)
     set_tests_properties(terminal_wrap_cache_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 120)
 
+    add_executable(trace_inline_signal_tests tests/trace_inline_signal_test.cpp)
+    target_link_libraries(trace_inline_signal_tests PRIVATE radardesk_ui)
+    add_test(NAME trace_inline_signal_tests COMMAND trace_inline_signal_tests)
+    set_tests_properties(trace_inline_signal_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+
     add_test(NAME signal_scope_hidpi_tests COMMAND signal_scope_tests)
     set_tests_properties(signal_scope_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
