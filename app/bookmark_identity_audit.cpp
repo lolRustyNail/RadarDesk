@@ -12,9 +12,11 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEventLoop>
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -28,6 +30,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QWindow>
 
 namespace rd {
 namespace {
@@ -556,6 +559,161 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
                 "both originals unchanged, no device / recording / physical TX"))
             return 1;
     }
+    // Exact, colliding sequence/time across formats; focus restoration after
+    // the real application-modal indexed seek must not alter persistent identity.
+    off();
+    const auto focusNative = tmp.filePath("focus-native.jsonl"), focusAsc = tmp.filePath("focus-asc.asc"),
+               focusProject = tmp.filePath("focus.rdp");
+    const auto nativeBytes = fx::sample(false, false), ascBytes = fx::sample(true, true);
+    if (!ok(fx::put(focusNative, nativeBytes) && fx::put(focusAsc, ascBytes) &&
+                w.openProject(blank, &error) && open(focusNative) && add2() && open(focusAsc) &&
+                !item(tree, "mark:2") && add2() && w.saveProject(focusProject, &error) &&
+                marks(focusProject).size() == 2 && open(focusNative),
+            "native / ASC same sequence and time have independent persisted bookmarks"))
+        return 1;
+    const auto focusTree = [&] {
+        w.activateWindow();
+        tree->setFocus(Qt::OtherFocusReason);
+        pump(50);
+        return tree->hasFocus();
+    };
+    const auto outside = [&] {
+        if (!w.seekReplayAt(0, &error))
+            return false;
+        return !raw2(0x311) && item(tree, "mark:2");
+    };
+    const auto restoredFocus = [&] {
+        QElapsedTimer wait;
+        wait.start();
+        while (!tree->hasFocus() && wait.elapsed() < 250)
+            pump(5);
+        return tree->hasFocus();
+    };
+    // Same real tree mouse activation path, without an extra test click or
+    // manual re-focus after the modal seek. Delete must be tree-scoped again.
+    if (!ok(outside() && focusTree() && treeHit(tree, "mark:2"), "actual mouse click on out-of-cache bookmark"))
+        return 1;
+    if (!ok(restoredFocus() && item(tree, "mark:2") && item(tree, "mark:2")->isSelected() &&
+                w.selectedSeq() == 2 && raw2(0x311),
+            "successful indexed seek restores project-tree keyboard focus and exact original event"))
+        return 1;
+    del(tree);
+    if (!ok(!item(tree, "mark:2") && w.saveProject(focusProject, &error) && marks(focusProject).size() == 1 &&
+                marks(focusProject)[0].toObject()["recordSha256"].toString().toLatin1() ==
+                    fx::sha(focusAsc).toHex(),
+            "immediate tree Delete removes only explicit native bookmark, not colliding ASC mark"))
+        return 1;
+    if (!ok(add2() && outside() && focusTree(), "fresh exact bookmark for native keyboard activation"))
+        return 1;
+    {
+        // Select the current tree item without invoking the mouse route; the
+        // real Return key then activates the out-of-cache marker.
+        auto *it = item(tree, "mark:2");
+        tree->setCurrentItem(it, 0, QItemSelectionModel::ClearAndSelect);
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier),
+            release(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(tree, &press);
+        QApplication::sendEvent(tree, &release);
+        if (!ok(restoredFocus() && item(tree, "mark:2") && item(tree, "mark:2")->isSelected() &&
+                    w.selectedSeq() == 2 && raw2(0x311),
+                "native keyboard activation follows the same successful seek focus rule"))
+            return 1;
+    }
+    // A real click can also enter the indexed progress dialog and be
+    // canceled. Drive its actual Cancel button as soon as that dialog appears,
+    // before the worker starts, to avoid racing a short synthetic archive.
+    if (!ok(outside() && focusTree(), "out-of-cache bookmark before explicit seek cancellation"))
+        return 1;
+    class CancelIndexedSeek final : public QObject {
+      public:
+        bool clicked = false;
+        bool eventFilter(QObject *object, QEvent *event) override {
+            auto *dialog = qobject_cast<QDialog *>(object);
+            if (!clicked && event->type() == QEvent::Show && dialog &&
+                dialog->objectName() == "indexedReplayProgress") {
+                if (auto *button = dialog->findChild<QPushButton *>("cancelIndexedReplay")) {
+                    clicked = true;
+                    button->click();
+                }
+            }
+            return false;
+        }
+    } cancelSeek;
+    qApp->installEventFilter(&cancelSeek);
+    const bool clicked = treeHit(tree, "mark:2");
+    qApp->removeEventFilter(&cancelSeek);
+    pump(320);
+    if (!ok(clicked && cancelSeek.clicked && !raw2(0x311) && item(tree, "mark:2") &&
+                w.saveProject(focusProject, &error) && marks(focusProject).size() == 2,
+            "canceled real indexed seek does not pretend the raw event was located or alter bookmarks"))
+        return 1;
+    // New user input must invalidate the pending short native-focus retry.
+    // Send the two real mouse events on the bookmark, then the next mouse
+    // click after native activation but within the bounded restoration period.
+    // Do not invoke a shortcut globally or redirect Delete from a text editor.
+    if (!ok(outside() && focusTree(), "second out-of-cache seek for focus interruption"))
+        return 1;
+    auto *search = w.findChild<QLineEdit *>("projectSearch");
+    {
+        auto *it = item(tree, "mark:2");
+        for (auto *p = it->parent(); p; p = p->parent()) p->setExpanded(true);
+        tree->scrollToItem(it);
+        pump();
+        it = item(tree, "mark:2");
+        const auto rect = tree->visualItemRect(it).intersected(tree->viewport()->rect());
+        if (!ok(search && search->isVisible() && rect.isValid(), "valid independent Explorer text editor target"))
+            return 1;
+        const auto sendClick = [](QWidget *target, const QPoint &pos) {
+            for (auto t : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent e(t, QPointF(pos), QPointF(target->mapToGlobal(pos)), Qt::LeftButton,
+                              t == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(target, &e);
+            }
+        };
+        sendClick(tree->viewport(), rect.center()); // actual modal navigation
+        // A physical second click can arrive only after the native window
+        // has reactivated. Keep it inside the short focus restoration period.
+        w.activateWindow();
+        pump(30);
+        if (!ok(QApplication::activeWindow() == &w, "workbench active before subsequent real click"))
+            return 1;
+        const QPoint global = search->mapToGlobal(search->rect().center());
+        const QPoint local = w.windowHandle()->mapFromGlobal(global);
+        for (auto t : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent e(t, QPointF(local), QPointF(global), Qt::LeftButton,
+                          t == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(w.windowHandle(), &e); // native widget-window input routing
+        }
+        if (!ok(search->hasFocus(), "subsequent native mouse click actually acquires text editor focus"))
+            return 1;
+        pump(380);
+        if (!ok(search->hasFocus() && w.selectedSeq() == 2 && raw2(0x311),
+                "later real click in text editor cancels all pending tree focus restoration"))
+            return 1;
+        for (auto t : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            QKeyEvent e(t, Qt::Key_Delete, Qt::NoModifier);
+            QApplication::sendEvent(search, &e);
+        }
+        pump(30);
+        if (!ok(w.saveProject(focusProject, &error) && marks(focusProject).size() == 2,
+                "Delete in the subsequent text editor is not intercepted and cannot remove any bookmark"))
+            return 1;
+    }
+    // Opening another record changes the scene and archive owner; the old
+    // focus retry cannot reselect a colliding marker in that other record.
+    if (!ok(outside() && focusTree() && treeHit(tree, "mark:2") && open(focusAsc),
+            "switch to different archive during the bounded restoration interval"))
+        return 1;
+    pump(320);
+    if (!ok(item(tree, "mark:2") && tree->selectedItems().isEmpty() && raw2(0x711) &&
+                focusTree(),
+            "colliding ASC bookmark does not inherit native tree selection"))
+        return 1;
+    del(tree);
+    if (!ok(w.saveProject(focusProject, &error) && marks(focusProject).size() == 2 &&
+                fx::bytes(focusNative) == nativeBytes && fx::bytes(focusAsc) == ascBytes && active(w),
+            "no selected marker means Delete is harmless; both original archives remain byte-for-byte intact"))
+        return 1;
     // Separate isolated synthetic acceptance workbench. Normal device-first gates are never bypassed.
     MainWindow synthetic(nullptr, true, false);
     synthetic.show();

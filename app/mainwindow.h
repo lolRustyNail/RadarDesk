@@ -448,7 +448,9 @@ class MainWindow final : public QMainWindow {
     void connectTraceSignalLink(TracePanel *);
     void inspectTraceSignals(TracePanel *, quint64 seq, quint64 scene);
     bool addWatchTarget(const QString &channel, quint32 id, bool ext, const QString &name, bool focusWatch);
-    void goMarker(quint64 seq);
+    enum class MarkerLocation { Unavailable, Cached, Sought };
+    MarkerLocation goMarker(quint64 seq);
+    void activateTreeBookmark(QTreeWidgetItem *item);
     void markerStep(int delta);
     QAction *bookmarkRemovalAction(QMenu *menu, quint64 seq);
     void removeCurrentBookmark(quint64 seq);
