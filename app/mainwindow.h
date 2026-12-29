@@ -320,6 +320,9 @@ class MainWindow final : public QMainWindow {
     QSlider *replaySlider_ = nullptr;
     QTimer *replaySeekDebounce_ = nullptr;
     qint64 pendingReplaySeek_ = -1;
+    // Explicit replay navigation lease: a deferred Curve cursor or indexed
+    // worker must not overtake a later user request in the same scene.
+    quint64 replayNavigationIntent_ = 0;
     bool replaySeeking_ = false, replayOpening_ = false, replayFinding_ = false;
     QComboBox *replaySpeed_ = nullptr;
     QElapsedTimer healthClock_;
@@ -453,8 +456,9 @@ class MainWindow final : public QMainWindow {
     void connectTraceSignalLink(TracePanel *);
     void inspectTraceSignals(TracePanel *, quint64 seq, quint64 scene);
     bool addWatchTarget(const QString &channel, quint32 id, bool ext, const QString &name, bool focusWatch);
-    enum class ReplaySeekResult { Failed, Cancelled, Applied };
+    enum class ReplaySeekResult { Failed, Missing, Cancelled, Stale, Applied };
     ReplaySeekResult seekReplayResult(qint64 relativeNs, QString *error);
+    ReplaySeekResult seekExactReplayResult(quint64 seq, qint64 monoNs, QString *error);
     enum class MarkerLocation { Unavailable, Cancelled, Cached, Sought };
     void cancelPendingReplaySeek();
     MarkerLocation goMarker(quint64 seq);

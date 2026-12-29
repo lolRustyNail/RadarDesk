@@ -1,3 +1,9 @@
+# RadarDesk 0.10.23-preview — Exact replay navigation and device-owned diagnostics
+
+- A bookmark or Curve sample locates the verified original event by sequence and nanosecond timestamp, including dense equal-time groups beyond the bounded raw history. Cancellation, a newer source/selection and missing identities never select a substitute frame. Ordinary inclusive time seeks and subsequent playback preserve their semantics. [Bookmark provenance](docs/BOOKMARK_PROVENANCE.md)
+- Short non-static replay timelines display fixed ns/µs units; full precision remains in time tooltips and accessible text. No fabricated duration or change to recorded timestamps. [Replay transport](docs/REPLAY_TRANSPORT.md)
+- Completed CANFD diagnostics stay with the owning device profile and index. Disconnect retains the same profile's history; replacing it clears released diagnostics. An unreleased cleanup failure still blocks connection, project load, replay and update handoff. Mode preferences remain offline drafts.
+
 # RadarDesk 0.10.22-preview — Safer exports, consistent replay and Trace updates
 
 - Fault-window JSONL and bounded live CSV use private staging and no-replace publication. A competing destination is never overwritten, a cancelled or failed write is not published, and originals remain read-only. [Fault-window export](docs/FAULT_WINDOW_PROVENANCE.md) · [capture evidence](docs/SESSION_EVIDENCE.md)

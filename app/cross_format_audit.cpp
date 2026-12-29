@@ -26,6 +26,9 @@
 #include <QThread>
 #include <QTimer>
 #include <QDebug>
+#include <QUuid>
+#include <atomic>
+#include <memory>
 
 namespace rd {
 namespace fx = bookmark_identity_fixture;
@@ -307,6 +310,82 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
     ck(fx::bytes(native)==original&&fx::bytes(interrupted)==header+events&&fx::sha(firstSlice)==firstDigest&&
        fx::sha(secondSlice)==secondDigest&&fx::sha(recovered)==recoveredDigest&&
        fx::sha(recoveredSlice)==recoveredSliceDigest&&fx::sha(asc)==ascDigest&&privateStages().isEmpty()&&offlineNormal(),"all source bytes unchanged, no partial artifacts or TX");
+    // The preceding cross-format audit proved ordinary replay/device draft
+    // isolation. Finish with a deliberately retained *synthetic* physical
+    // reservation on the real MainWindow hub. This separate probe has only
+    // an injected in-memory backend; never click the actual vendor panel.
+    hub->setMockAllowed(false);
+    hub->stopMock();
+    if(!ck(wait([&]{return w.updateInstallIdle();}) && offlineNormal(),
+           "actual workbench update handoff is idle before the isolated device probe"))return 1;
+    struct CleanupProbe final : drivers::ICanRxBackend {
+        CleanupProbe(std::atomic<int> &o,std::atomic<int> &t):opens(o),sends(t){}
+        bool open(const drivers::CanRxConfig &,drivers::CanRxOpenInfo *info,QString *) override {
+            ++opens;info->deviceDescription=QStringLiteral("synthetic shared-hub cleanup probe");return true;
+        }
+        drivers::CanRxReadBatch readBatch(int) override{return {};}
+        drivers::CanTxResult transmit(int,const CanPacket &) override{++sends;return {};}
+        bool close(QString *error) override{
+            *error=QStringLiteral("synthetic shared-hub close failure");return false;
+        }
+        std::atomic<int> &opens,&sends;
+    };
+    std::atomic<int> probeOpens{0},probeSends{0};
+    int physicalRequests=0;
+    QObject probeLifetime;
+    QObject::connect(hub,&EventHub::physicalCanTxRequested,&probeLifetime,
+                     [&](quint64,const QString &,const CanPacket &){++physicalRequests;});
+    auto *realConnect=can->findChild<QPushButton *>("canStart");
+    const auto projectBefore=fx::bytes(project);
+    {
+        drivers::CanDevicePanel probe(hub,nullptr,[&]{
+            return std::make_unique<CleanupProbe>(probeOpens,probeSends);
+        });
+        const auto probeOwner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto replacementOwner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+        probe.setWorkspaceDevice(0,probeOwner);
+        drivers::CanRxConfig fakeConfig;
+        fakeConfig.sdkLibraryPath=QDir(qApp->applicationDirPath()).filePath("zlgcan.dll");
+        fakeConfig.channels.append(drivers::CanRxChannelConfig{});
+        if(!ck(realConnect && !projectBefore.isEmpty() &&
+               probe.controller()->start(fakeConfig,&error) &&
+               wait([&]{return probe.isReceiving();}) &&
+               hub->externalCanActive() && !w.updateInstallIdle() &&
+               !realConnect->isEnabled() && !can->isBusy() && !can->physicalTxReady() &&
+               !probe.physicalTxReady() && !hub->txArmed(),
+               "injected fake reservation blocks the actual workbench Connect and update gate; no vendor open"))return 1;
+        probe.requestStop();
+        if(!ck(wait([&]{return probe.controller()->state()==drivers::CanRxState::Fault;}) &&
+               hub->externalCanActive() && !probe.isBusy() &&
+               probe.controller()->error().contains(QStringLiteral("synthetic shared-hub close failure")),
+               "completed fake worker with failed cleanup retains reservation and visible diagnostic"))return 1;
+        probe.setWorkspaceDevice(7,replacementOwner);
+        qApp->processEvents();
+        QString projectRefusal,replayRefusal,removeRefusal;
+        const bool noProject=w.openProject(project,&projectRefusal)==false;
+        const bool noReplay=w.openReplayAt(native,&replayRefusal)==false;
+        const bool noRemove=w.removeWorkspaceDevice(profile,&removeRefusal)==false;
+        ck(noProject&&!projectRefusal.isEmpty() && noReplay&&!replayRefusal.isEmpty() &&
+           noRemove&&!removeRefusal.isEmpty() && w.workspaceRegistry().device(profile).has_value() &&
+           !probe.controller()->clearCompletedSessionDiagnostics() &&
+           probe.controller()->state()==drivers::CanRxState::Fault &&
+           probe.controller()->error().contains(QStringLiteral("synthetic shared-hub close failure")) &&
+           hub->externalCanActive() && !hub->replayMode() && !w.updateInstallIdle() &&
+           !realConnect->isEnabled() && !can->physicalTxReady() && !hub->txArmed() &&
+           !hub->health().txDepth && !probe.controller()->txPending() &&
+           probeOpens==1 && probeSends==0 && physicalRequests==0 &&
+           fx::bytes(project)==projectBefore && fx::bytes(native)==original,
+           "new diagnostic owner cannot hide cleanup failure, release real workbench gates, alter originals or submit TX");
+        // Let the injected panel/controller destruct normally. It is not allowed
+        // to discard the retained reservation simply because the probe goes away.
+    }
+    qApp->processEvents();
+    ck(hub->externalCanActive() && !w.updateInstallIdle() && !realConnect->isEnabled() &&
+       !can->physicalTxReady() && !hub->txArmed() && probeOpens==1 && probeSends==0 &&
+       physicalRequests==0 && fx::bytes(project)==projectBefore && fx::bytes(native)==original,
+       "normal fake-panel destruction does not release the failed-cleanup hub reservation or alter originals");
+    // Intentionally do not call endExternalCan(): the simulated unreleased
+    // ownership lives until this isolated application is destroyed.
     qInfo()<<"CROSS_FORMAT"<<checks<<"checks"<<failures<<"failures";
     return failures?1:0;
 }

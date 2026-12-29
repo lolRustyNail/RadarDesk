@@ -4,4 +4,5 @@
 namespace rd {
 class MainWindow;
 int runBookmarkIdentityAudit(MainWindow &, const QString &screens);
+int runDenseBookmarkBoundaryProbe(MainWindow &, const QString &screens);
 } // namespace rd

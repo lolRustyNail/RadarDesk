@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include <atomic>
+#include <memory>
 #include <QPixmap>
 #include <QFile>
 #include <QLabel>
@@ -45,6 +46,51 @@ struct ConnectionProbe final : rd::drivers::ICanRxBackend {
     bool close(QString *) override { return true; }
     std::atomic<int> &opens_, &sends_;
     bool active_ = false;
+};
+// This probe exercises the GUI's ownership of completed-session diagnostics on
+// Linux and Windows. It never invokes a vendor library, sends or opens hardware.
+enum class DiagnosticBehavior { FailedOpen, CountedReads, BlockedClose, FailedCleanup };
+struct DiagnosticProbeState {
+    explicit DiagnosticProbeState(DiagnosticBehavior b) : behavior(b) {}
+    const DiagnosticBehavior behavior;
+    std::atomic<int> opens{0}, sends{0};
+    std::atomic<bool> closeEntered{false}, releaseClose{false};
+};
+struct DiagnosticProbe final : rd::drivers::ICanRxBackend {
+    explicit DiagnosticProbe(std::shared_ptr<DiagnosticProbeState> s): state(std::move(s)) {}
+    bool open(const rd::drivers::CanRxConfig &, rd::drivers::CanRxOpenInfo *info, QString *error) override {
+        ++state->opens;
+        if(state->behavior==DiagnosticBehavior::FailedOpen){
+            *error=QStringLiteral("OLD PROFILE: simulated open failure");
+            return false;
+        }
+        info->deviceDescription=QStringLiteral("OLD PROFILE: isolated receive probe");
+        return true;
+    }
+    rd::drivers::CanRxReadBatch readBatch(int) override {
+        rd::drivers::CanRxReadBatch result;
+        if(!counted){
+            counted=true;result.unsupportedFrames=5;result.invalidFrames=2;
+        }
+        return result;
+    }
+    rd::drivers::CanTxResult transmit(int,const rd::CanPacket &) override {
+        ++state->sends;return {};
+    }
+    bool close(QString *error) override {
+        state->closeEntered=true;
+        if(state->behavior==DiagnosticBehavior::BlockedClose){
+            QElapsedTimer timer;timer.start();
+            while(!state->releaseClose&&timer.elapsed()<3000)QThread::msleep(2);
+        }
+        if(state->behavior==DiagnosticBehavior::FailedCleanup){
+            *error=QStringLiteral("OLD PROFILE: simulated close failure");
+            return false;
+        }
+        return true;
+    }
+    std::shared_ptr<DiagnosticProbeState> state;
+    bool counted=false;
 };
 int failures=0;
 void check(bool ok,const char *name){if(ok)qInfo()<<"PASS"<<name;else{qCritical()<<"FAIL"<<name;++failures;}}
@@ -367,5 +413,134 @@ int main(int argc,char **argv){
         check(selected(reopened)->currentData().toInt()==passive&&!reopened.physicalTxReady(),"unknown settings value falls back to listen-only");
     }
     check(opens==oldOpens&&sends==oldSends,"all preference tests performed zero extra backend opens and sends");
+    // Exercise real visible labels using only an injected in-memory backend.
+    // The controller entry point bypasses the Windows-only vendor preflight;
+    // no real device opening is attempted on either platform.
+    using rd::drivers::CanRxState;
+    using rd::drivers::CanRxConfig;
+    using rd::drivers::CanRxChannelConfig;
+    const QString diagnosticOwner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString replacementOwner=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    CanRxConfig diagnosticConfig;
+    diagnosticConfig.sdkLibraryPath=QDir(QCoreApplication::applicationDirPath()).filePath("zlgcan.dll");
+    diagnosticConfig.channels.append(CanRxChannelConfig{});
+    auto awaitPanel=[&](auto condition){
+        QElapsedTimer timer;timer.start();
+        while(!condition()&&timer.elapsed()<2500){app.processEvents();QThread::msleep(3);}
+        app.processEvents();return condition();
+    };
+    auto noOldLabels=[](rd::drivers::CanDevicePanel &p){
+        auto *badge=p.findChild<QLabel*>("canModeBadge");
+        auto *issue=p.findChild<QLabel*>("canStateStatus");
+        auto *raw=p.findChild<QLabel*>("canStateDetail");
+        auto *summary=p.findChild<QLabel*>("canReceiveSummary");
+        return badge&&issue&&raw&&summary&&badge->text()==QStringLiteral("未连接")&&
+               issue->text().isEmpty()&&!issue->isVisible()&&raw->text().isEmpty()&&
+               !summary->isVisible()&&p.controller()->error().isEmpty()&&p.controller()->detail().isEmpty()&&
+               p.controller()->counters().received==0&&p.controller()->counters().totalDropped()==0;
+    };
+    auto oldFault=[](rd::drivers::CanDevicePanel &p,const QString &reason){
+        auto *badge=p.findChild<QLabel*>("canModeBadge");
+        auto *issue=p.findChild<QLabel*>("canStateStatus");
+        auto *raw=p.findChild<QLabel*>("canStateDetail");
+        return badge&&issue&&raw&&badge->text()==QStringLiteral("连接故障")&&
+               issue->isVisible()&&issue->text().contains(reason)&&raw->text().contains(reason)&&
+               p.controller()->error().contains(reason);
+    };
+    {
+        rd::EventHub diagnosticHub;
+        auto stats=std::make_shared<DiagnosticProbeState>(DiagnosticBehavior::FailedOpen);
+        rd::drivers::CanDevicePanel p(&diagnosticHub,nullptr,[stats]{return std::make_unique<DiagnosticProbe>(stats);});
+        p.resize(375,630);p.show();p.setWorkspaceDevice(0,diagnosticOwner);
+        check(p.controller()->start(diagnosticConfig,&configError)&&
+              awaitPanel([&]{return p.controller()->state()==CanRxState::Fault;})&&
+              oldFault(p,QStringLiteral("simulated open failure"))&&!diagnosticHub.externalCanActive(),
+              "completed failure is shown on its original profile only");
+        p.setWorkspaceDevice(0,diagnosticOwner);
+        check(p.applyWorkspaceConfig({}),"same idle profile can reload its safe timing draft");
+        app.processEvents();
+        check(oldFault(p,QStringLiteral("simulated open failure")),"same idle profile keeps last fault diagnostics");
+        if(argc>1)check(p.grab().save(QString::fromLocal8Bit(argv[1])+"/can_prior_profile_fault.png"),
+                        "actual previous profile with visible synthetic failure");
+        p.setWorkspaceDevice(0,replacementOwner);app.processEvents();
+        check(noOldLabels(p)&&!diagnosticHub.externalCanActive()&&!p.physicalTxReady(),
+              "new UUID at identical index hides old profile failure and raw diagnostics");
+        if(argc>1)check(p.grab().save(QString::fromLocal8Bit(argv[1])+"/can_replacement_profile_clear.png"),
+                        "actual new profile without unrelated old failure");
+        check(p.controller()->start(diagnosticConfig,&configError)&&
+              awaitPanel([&]{return p.controller()->state()==CanRxState::Fault;}),
+              "replacement profile has its own completed failure");
+        p.setWorkspaceDevice(7,replacementOwner);app.processEvents();
+        check(noOldLabels(p)&&p.workspaceDeviceIndex()==7&&!diagnosticHub.externalCanActive()&&stats->sends==0,
+              "same UUID changed index clears its previous fault without sending");
+        auto anotherConfig=diagnosticConfig;anotherConfig.deviceIndex=7;
+        check(p.controller()->start(anotherConfig,&configError)&&
+              awaitPanel([&]{return p.controller()->state()==CanRxState::Fault;}),
+              "different physical index can acquire its own completed fault");
+        p.setWorkspaceDevice(-1);app.processEvents();
+        const bool removedClean=noOldLabels(p);
+        p.setWorkspaceDevice(7,diagnosticOwner);app.processEvents();
+        check(removedClean&&noOldLabels(p)&&stats->sends==0,
+              "remove and readd profile never inherit the previous fault");
+    }
+    {
+        rd::EventHub diagnosticHub;
+        auto stats=std::make_shared<DiagnosticProbeState>(DiagnosticBehavior::CountedReads);
+        rd::drivers::CanDevicePanel p(&diagnosticHub,nullptr,[stats]{return std::make_unique<DiagnosticProbe>(stats);});
+        p.resize(375,630);p.show();p.setWorkspaceDevice(0,diagnosticOwner);
+        check(p.controller()->start(diagnosticConfig,&configError)&&awaitPanel([&]{
+                  return p.isReceiving()&&p.controller()->counters().received==7;
+              }),"software-only receives update the current profile's diagnostic counters");
+        check(!p.controller()->clearCompletedSessionDiagnostics()&&diagnosticHub.externalCanActive()&&
+              p.controller()->counters().received==7,
+              "controller cannot clear a live worker's diagnostics");
+        p.requestStop();
+        check(awaitPanel([&]{return !p.isBusy()&&!diagnosticHub.externalCanActive();})&&
+              p.findChild<QLabel*>("canReceiveSummary")->isVisible()&&p.controller()->counters().received==7,
+              "disconnect retains completed counters on the same profile");
+        const auto lifetimeDrops=diagnosticHub.health().externalCanDropped;
+        p.setWorkspaceDevice(0,replacementOwner);app.processEvents();
+        check(noOldLabels(p)&&lifetimeDrops==7&&diagnosticHub.health().externalCanDropped==lifetimeDrops&&stats->sends==0,
+              "replace profile clears local counts without erasing hub-wide accounting");
+    }
+    {
+        rd::EventHub diagnosticHub;
+        auto stats=std::make_shared<DiagnosticProbeState>(DiagnosticBehavior::BlockedClose);
+        rd::drivers::CanDevicePanel p(&diagnosticHub,nullptr,[stats]{return std::make_unique<DiagnosticProbe>(stats);});
+        p.resize(375,630);p.show();p.setWorkspaceDevice(0,diagnosticOwner);
+        check(p.controller()->start(diagnosticConfig,&configError)&&awaitPanel([&]{
+                  return p.isReceiving()&&p.controller()->counters().received==7;
+              }),"prepared fake receive mode for asynchronous identity switch");
+        p.setWorkspaceDevice(7,replacementOwner);
+        check(awaitPanel([&]{return stats->closeEntered.load();})&&p.isBusy()&&diagnosticHub.externalCanActive()&&
+              !p.controller()->clearCompletedSessionDiagnostics()&&p.controller()->counters().received==7&&
+              p.controller()->state()==CanRxState::Stopping,
+              "in-flight cleanup retains current diagnostics and reservation until actual release");
+        stats->releaseClose=true;
+        check(awaitPanel([&]{return !p.isBusy()&&!diagnosticHub.externalCanActive();})&&
+              noOldLabels(p)&&p.workspaceDeviceIndex()==7&&stats->sends==0,
+              "asynchronous identity switch clears completed diagnostics after real release");
+    }
+    {
+        rd::EventHub diagnosticHub;
+        auto stats=std::make_shared<DiagnosticProbeState>(DiagnosticBehavior::FailedCleanup);
+        rd::drivers::CanDevicePanel p(&diagnosticHub,nullptr,[stats]{return std::make_unique<DiagnosticProbe>(stats);});
+        p.resize(375,630);p.show();p.setWorkspaceDevice(0,diagnosticOwner);
+        check(p.controller()->start(diagnosticConfig,&configError)&&awaitPanel([&]{
+                  return p.isReceiving()&&p.controller()->counters().received==7;
+              }),"prepared isolated failure-to-release probe");
+        p.requestStop();
+        check(awaitPanel([&]{return p.controller()->state()==CanRxState::Fault;})&&diagnosticHub.externalCanActive()&&
+              oldFault(p,QStringLiteral("simulated close failure")),
+              "failed cleanup retains real reservation and original diagnostic");
+        check(!p.controller()->clearCompletedSessionDiagnostics(),
+              "controller explicitly refuses to clear a retained cleanup fault");
+        p.setWorkspaceDevice(7,replacementOwner);app.processEvents();
+        check(diagnosticHub.externalCanActive()&&oldFault(p,QStringLiteral("simulated close failure"))&&
+              p.controller()->counters().received==7&&!p.physicalTxReady()&&
+              !p.findChild<QPushButton*>("canStart")->isEnabled()&&
+              !p.controller()->start(diagnosticConfig,&configError)&&stats->opens==1&&stats->sends==0,
+              "identity switch cannot erase cleanup safety reservation or admit another open");
+    }
     return failures?1:0;
 }

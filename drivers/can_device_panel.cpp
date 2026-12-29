@@ -143,17 +143,22 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     connect(mode_,qOverload<int>(&QComboBox::activated),this,[this](int){rememberSelectedMode();});
     connect(controller_,&CanRxController::stateChanged,this,[this]{
         const bool busy=isBusy();
-        if(wasBusy_&&!busy){
+        const bool finished=wasBusy_&&!busy;
+        // The completed-session reset below may itself emit stateChanged.
+        // Record the transition first so the nested notification is not
+        // mistaken for another disconnect.
+        wasBusy_=busy;
+        if(finished){
             ++sessionGeneration_;activeConfig_=CanRxConfig{};restoreSelectedMode();
             if(workspaceManaged_){
                 {QSignalBlocker b(index_);index_->setValue(qMax(0,workspaceDeviceIndex_));}
                 if(workspaceResetPending_){
                     workspaceResetPending_=false;
+                    controller_->clearCompletedSessionDiagnostics();
                     applyWorkspaceConfig({});
                 }
             }
         }
-        wasBusy_=busy;
         refresh();refreshCounters();emit stateChanged();
     });
     connect(controller_,&CanRxController::countersChanged,this,&CanDevicePanel::refreshCounters);
@@ -202,6 +207,10 @@ void CanDevicePanel::setWorkspaceDevice(int index,const QString &profileId){
     if(!isBusy()){
         {QSignalBlocker b(index_);index_->setValue(qMax(0,index));}
         workspaceResetPending_=false;
+        // Only replacing the owning profile discards a completed session's
+        // diagnostics. An ordinary stop or reopening the same profile keeps
+        // its history, and an unreleased cleanup fault remains authoritative.
+        controller_->clearCompletedSessionDiagnostics();
         // Identity/index changes must never inherit another profile's timing,
         // mode preference or a pending resistor change. MainWindow may then
         // apply the saved safe config for this stable device ID.

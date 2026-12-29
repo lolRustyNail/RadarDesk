@@ -84,6 +84,31 @@ static bool selectMenu(QToolButton *button, QAction *action, bool keyboard) {
     guard.stop();
     return visibleHit && activated && !menu->isVisible();
 }
+// The exact time information row is intentionally not executable. Open
+// the real compact native menu by keyboard and inspect its displayed geometry.
+static bool visibleExactInfo(QToolButton *button, QAction *info, const QString &expected) {
+    auto *menu = button ? button->menu() : nullptr;
+    if (!menu || !info || !button->isVisible()) return false;
+    QTimer probe, guard;
+    bool observed = false;
+    guard.setSingleShot(true);
+    QObject::connect(&guard, &QTimer::timeout, menu, &QMenu::hide);
+    QObject::connect(&probe, &QTimer::timeout, menu, [&] {
+        if (!menu->isVisible()) return;
+        probe.stop();
+        const auto area = menu->actionGeometry(info);
+        observed = info->isVisible() && !info->isEnabled() && info->text() == expected &&
+                   area.isValid() && menu->rect().contains(area) &&
+                   menu->fontMetrics().horizontalAdvance(info->text()) <= area.width();
+        key(menu, Qt::Key_Escape);
+    });
+    probe.start(35);
+    guard.start(1800);
+    button->setFocus();
+    key(button, Qt::Key_Return);
+    probe.stop();guard.stop();settle();
+    return observed && !menu->isVisible();
+}
 static bool paintedLabel(QLabel *label) {
     return label && label->fontMetrics().horizontalAdvance(label->text()) <= label->contentsRect().width();
 }
@@ -315,6 +340,62 @@ int main(int argc, char **argv) {
     check(sliderChanges==beforeBoundarySlider&&speedChanges==beforeBoundarySpeed&&previous==beforeBoundaryPrevious&&
               following==beforeBoundaryNext&&exports==beforeBoundaryExports,
           "native boundary sweep does not seek, select speed or trigger any replay command");
+    // Real native time controls must distinguish tiny positive durations
+    // from zero static time and keep full integer-nanosecond information.
+    // Exercise both sides of the unit boundaries, ordinary display, and
+    // the signed 64-bit positive range without using a floating expectation.
+    struct TimeCase { qint64 pos, duration; const char *wide, *precise, *position; };
+    const QVector<TimeCase> timeCases{
+        {0,1,"0 / 1 ns","0.000 / 0.000000001 s","0 ns"},
+        {1,999,"1 / 999 ns","0.000000001 / 0.000000999 s","1 ns"},
+        {1,1000,"0.001 / 1.000 \xC2\xB5s","0.000000001 / 0.000001 s","0.001 \xC2\xB5s"},
+        {123456,999999,"123.456 / 999.999 \xC2\xB5s","0.000123456 / 0.000999999 s","123.456 \xC2\xB5s"},
+        {999999,1000000,"0.001 / 0.001 s","0.000999999 / 0.001 s","0.001 s"},
+        {0,0,"0.000 / 0.000 s","0.000 / 0.000 s","0.000 s"},
+        {std::numeric_limits<qint64>::max()/2,std::numeric_limits<qint64>::max(),
+          "4611686018.427 / 9223372036.855 s","4611686018.427387903 / 9223372036.854775807 s","4611686018.427 s"}
+    };
+    const auto detailPrefix=QStringLiteral("当前位置 / 总时长：");
+    const auto preservedSlider=slider->value();const auto preservedSpeed=speed->currentData();
+    const int timeSliderEvents=sliderChanges,timeSpeedEvents=speedChanges,timePlays=plays;
+    for (const auto &v:timeCases) {
+        const QString wide=QString::fromUtf8(v.wide), precise=detailPrefix+QString::fromUtf8(v.precise),
+                      position=QString::fromUtf8(v.position);
+        const bool shortTime=v.duration>0&&v.duration<1000000;
+        strip.setTime(v.pos,v.duration);
+        strip.resize(1200,96);settle();strip.resize(1200,strip.sizeHint().height());settle();
+        qInfo()<<"Native actual time case ns"<<v.pos<<v.duration<<time->text()<<time->toolTip();
+        // Keep the existing honest compact representation contract for an
+        // unusually long value; the exact detail below is still mandatory.
+        const bool longFallback=v.duration==std::numeric_limits<qint64>::max()&&
+            (time->text()==position||time->text()==position+QStringLiteral(" / …")||
+             (time->text().startsWith(QStringLiteral("≈"))&&time->text().endsWith(QLatin1Char('%'))));
+        check(strip.property("replayTransportDensity")=="wide"&&completeBoundary(strip)&&
+                  (time->text()==wide||longFallback),
+              "wide true sub-ms time units, ordinary display and no false zero-duration at unit/overflow boundaries");
+        check(time->toolTip()==precise&&time->accessibleName()==precise&&exact->text()==precise,
+              "wide exact detail presents every original nanosecond without binary-double rounding");
+        const QRect beforeTimeTick=slider->geometry();
+        strip.setTime(v.duration,v.duration);settle();
+        check(slider->geometry()==beforeTimeTick&&completeBoundary(strip),
+              "same-duration time advance keeps native transport geometry and unit stable");
+        strip.setTime(v.pos,v.duration);settle();
+        for (const int width:{456,qMax(310,strip.minimumSizeHint().width()+8)}) {
+            strip.resize(width,120);settle();strip.resize(width,strip.sizeHint().height());settle();
+            const bool tinyVisible=!shortTime||time->text()==wide||time->text()==position||
+                                   time->text()==position+QStringLiteral(" / …");
+            check(strip.property("replayTransportDensity")!="wide"&&completeBoundary(strip)&&tinyVisible,
+                  "compact/stacked native tiny-time label preserves exact visible position/unit or full pair without clipping");
+            check(time->toolTip()==precise&&time->accessibleName()==precise&&exact->text()==precise,
+                  "compact and stacked precise detail remains an exact shared value at all boundaries");
+        }
+        if (v.duration==1000)
+            check(visibleExactInfo(more,exact,precise),"native keyboard More menu displays complete exact sub-ms information row");
+    }
+    check(slider->value()==preservedSlider&&speed->currentData()==preservedSpeed&&sliderChanges==timeSliderEvents&&
+              speedChanges==timeSpeedEvents&&plays==timePlays,
+          "time precision displays never perform a seek, playback, or speed change");
+    strip.setTime(2943000000LL,7123000000LL);strip.resize(456,64);settle();
     strip.setReplayActive(false);
     check(!more->isEnabled() && !prior->isEnabled() && !next->isEnabled() && !exportCsv->isEnabled(),
           "leaving replay invalidates every menu command");

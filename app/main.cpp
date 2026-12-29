@@ -196,6 +196,8 @@ int main(int argc, char **argv) {
         "bookmark-identity-audit",
         "Test persistent archive bookmark identity and explicit migration; offline only.");
     parser.addOption(bookmarkIdentityAudit);
+    QCommandLineOption denseBookmarkProbe("bookmark-dense-boundary-probe", "Isolated software probe for exact bookmark navigation with 30000 equal-time original records.");
+    parser.addOption(denseBookmarkProbe);
     QCommandLineOption endpointAudit("endpoint-navigation-audit", "Verify exact physical endpoint navigation in the offline workbench.");
     parser.addOption(endpointAudit);
     QCommandLineOption freeWorkspaceRegression("free-workspace-regression", "Run native free canvas gesture, geometry and persistence regression; no hardware.");
@@ -263,7 +265,7 @@ int main(int argc, char **argv) {
                                 parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(replayInvalidNoticeAudit) ||
                                 parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) ||
                                 parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) ||
-                                parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(txDraftExchangeAudit) || parser.isSet(replayHealthUiAudit) || parser.isSet(rxFlagProvenanceAudit);
+                                parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(denseBookmarkProbe) || parser.isSet(txDraftExchangeAudit) || parser.isSet(replayHealthUiAudit) || parser.isSet(rxFlagProvenanceAudit);
     const bool testMode = parser.isSet(smoke) || parser.isSet(captures) || parser.isSet(acceptanceDir) ||
                           parser.isSet(acceptanceSmoke) || parser.isSet(settingsSmoke) ||
                           parser.isSet(bookmarkSmoke) || parser.isSet(canDeviceSmoke) || parser.isSet(replayFileSmoke) ||
@@ -333,6 +335,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
     if(parser.isSet(replayInvalidNoticeAudit))return rd::runReplayInvalidationNoticeAudit(w,parser.value(captures));
     if(parser.isSet(endpointAudit))return rd::runEndpointNavigationAudit(w,parser.value(captures));
+    if(parser.isSet(denseBookmarkProbe))return rd::runDenseBookmarkBoundaryProbe(w,parser.value(captures));
     if (parser.isSet(bookmarkIdentityAudit))
         return rd::runBookmarkIdentityAudit(w, parser.value(captures));
     if (parser.isSet(rxFlagProvenanceAudit))

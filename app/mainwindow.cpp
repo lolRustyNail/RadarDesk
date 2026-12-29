@@ -835,32 +835,36 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     if (deviceFirst_) initializeDeviceWorkspace();
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int) { updateFocus(); });
     connect(scope_, &SignalScope::sampleSelected, this, [this](quint64 seq, qint64 monoNs) {
-        auto events = hub_->snapshot();
-        const auto found = [&] {
-            return std::any_of(events.cbegin(), events.cend(),
-                               [&](const RawEvent &e) { return e.seq == seq && e.monoNs == monoNs; });
-        };
-        if (!found() && hub_->replayMode()) {
+        if (replaySeeking_ || replayOpening_ || replayFinding_) return;
+        const auto intent = ++replayNavigationIntent_;
+        cancelPendingReplaySeek();
+        const bool found = hub_->retainedEventTime(seq) == monoNs;
+        if (!found && hub_->replayMode()) {
+            const auto archive = hub_->replayArchive();
             const qint64 relative = monoNs - hub_->replayStartNs();
-            if (relative >= 0 && relative <= hub_->replayDurationNs()) {
-                // Defer seeking until the scope cursor callback is finished; the
-                // reset signal may clear its retained series/cursor.
+            if (archive && relative >= 0 && relative <= hub_->replayDurationNs()) {
+                // Defer until the scope cursor callback finishes: the exact
+                // seek resets its retained samples. A later explicit request,
+                // selection or source switch makes this callback stale.
                 const auto scene = sceneGeneration_;
-                const auto path = recordPath_;
-                QTimer::singleShot(0, this, [this, seq, relative, scene, path] {
-                    if (!hub_->replayMode() || sceneGeneration_ != scene || recordPath_ != path)
-                        return;
-                    hub_->pauseReplay();
+                const auto priorSelection = selected_;
+                QTimer::singleShot(0, this, [this, seq, monoNs, scene, intent, archive, priorSelection] {
+                    if (!hub_->replayMode() || sceneGeneration_ != scene ||
+                            replayNavigationIntent_ != intent || hub_->replayArchive() != archive ||
+                            selected_ != priorSelection) return;
                     QString error;
-                    if (seekReplayAt(relative, &error))
+                    const auto result = seekExactReplayResult(seq, monoNs, &error);
+                    if (result == ReplaySeekResult::Applied && hub_->retainedEventTime(seq) == monoNs)
                         chooseEvent(seq);
-                    else
+                    else if (result != ReplaySeekResult::Stale) {
+                        if(error.isEmpty())error=QStringLiteral("未确认精确原始序号与时标，未选择替代事件。");
                         statusBar()->showMessage(replaySeekNotice(hub_, error), 6000);
+                    }
                 });
                 return;
             }
         }
-        if (found())
+        if (found)
             chooseEvent(seq);
         else
             statusBar()->showMessage(
@@ -3027,6 +3031,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
         return false;
     }
     const auto normalized = QFileInfo(path).absoluteFilePath();
+    ++replayNavigationIntent_;
     if (replaySeekDebounce_) replaySeekDebounce_->stop();
     pendingReplaySeek_ = -1;
     stopTx();
@@ -3090,6 +3095,7 @@ bool MainWindow::seekReplayAt(qint64 relativeNs, QString *error) {
 MainWindow::ReplaySeekResult MainWindow::seekReplayResult(qint64 relativeNs, QString *error) {
     if (!hub_->replayMode() || replaySeeking_ || replayOpening_ || replayFinding_)
         return ReplaySeekResult::Failed;
+    ++replayNavigationIntent_;
     if (replaySeekDebounce_) replaySeekDebounce_->stop();
     pendingReplaySeek_ = -1;
     replaySeeking_ = true;
@@ -3114,6 +3120,57 @@ MainWindow::ReplaySeekResult MainWindow::seekReplayResult(qint64 relativeNs, QSt
     const bool applied = hub_->applyPreparedReplaySeek(prepared, error);
     updateReplayControls();
     return applied ? ReplaySeekResult::Applied : ReplaySeekResult::Failed;
+}
+MainWindow::ReplaySeekResult MainWindow::seekExactReplayResult(quint64 seq,qint64 monoNs,QString *error) {
+    using Status = EventHub::ExactSeekStatus;
+    const auto archive=hub_->replayArchive();
+    if (!hub_->replayMode() || !archive || replaySeeking_ || replayOpening_ || replayFinding_)
+        return ReplaySeekResult::Stale;
+    const auto scene=sceneGeneration_;
+    const auto intent=replayNavigationIntent_;
+    if(replaySeekDebounce_)replaySeekDebounce_->stop();
+    pendingReplaySeek_=-1;
+    replaySeeking_=true;
+    hub_->pauseReplay();
+    updateReplayControls();
+    Status outcome=Status::Missing;
+    QString why,rawReason;
+    bool cancelled=false;
+    auto prepared=runReplayWork<EventHub::PreparedSeekPtr>(
+        this,QStringLiteral("核对原始序号、纳秒时标并读取有界历史…"),
+        [archive,seq,monoNs,&outcome,&rawReason](QString *problem,EventHub::ReplayCancel cancel,
+                                               EventHub::ReplayProgress progress) {
+            auto result=EventHub::prepareExactReplaySeek(archive,seq,monoNs,&outcome,&rawReason,
+                                                         std::move(cancel),std::move(progress));
+            if(problem)*problem=rawReason;
+            return result;
+        },&why,&cancelled);
+    replaySeeking_=false;
+    const bool stale=sceneGeneration_!=scene || replayNavigationIntent_!=intent ||
+                     !hub_->replayMode() || hub_->replayArchive()!=archive;
+    // A verified block read failure belongs to that exact archive even if
+    // cancellation raced it. The existing rejection gate cannot affect a
+    // replacement archive. Missing identity is not archive corruption.
+    if(outcome==Status::ReadFailure) {
+        hub_->rejectPreparedReplayRead(archive,rawReason);
+        if(error)*error=rawReason;
+        updateReplayControls();
+        return stale?ReplaySeekResult::Stale:ReplaySeekResult::Failed;
+    }
+    if(stale) { updateReplayControls();return ReplaySeekResult::Stale; }
+    if(cancelled||outcome==Status::Cancelled){
+        if(error)*error=why.isEmpty()?rawReason:why;
+        updateReplayControls();
+        return ReplaySeekResult::Cancelled;
+    }
+    if(outcome==Status::Missing || !prepared) {
+        if(error)*error=rawReason;
+        updateReplayControls();
+        return ReplaySeekResult::Missing;
+    }
+    const bool applied=hub_->applyPreparedReplaySeek(prepared,error);
+    updateReplayControls();
+    return applied?ReplaySeekResult::Applied:ReplaySeekResult::Failed;
 }
 bool MainWindow::updateInstallIdle() const {
     // A cancelled file task may already have left its scene but still own a
@@ -4184,7 +4241,10 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
             return;
         const qint64 pos = pendingReplaySeek_;
         pendingReplaySeek_ = -1;
-        if (pos != hub_->replayPositionNs()) {
+        if (pos != hub_->replayPositionNs() || !hub_->replayCursorIndexConfirmed()) {
+            // Exact ordinal navigation may intentionally stop within this
+            // displayed time. An explicit ordinary time request still means
+            // the complete inclusive time prefix, even at the same value.
             QString error;
             if (!seekReplayAt(pos, &error))
                 statusBar()->showMessage(replaySeekNotice(hub_, error), 6000);
@@ -4196,7 +4256,8 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
     replaySeekDebounce_->setInterval(85);
     connect(replaySeekDebounce_, &QTimer::timeout, this, seek);
     connect(replaySlider_, &QSlider::sliderPressed, this, [this] {
-        if (hub_->replayMode()) {
+        if (hub_->replayMode() && !replaySeeking_ && !replayOpening_ && !replayFinding_) {
+            ++replayNavigationIntent_;
             replaySeekDebounce_->stop();
             pendingReplaySeek_ = -1;
             hub_->pauseReplay();
@@ -4210,9 +4271,10 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
         pendingReplaySeek_ = target(replaySlider_->value());
         seek();
     });
-    connect(replaySlider_, &QSlider::valueChanged, this, [this, target, transport](int v) {
+    const auto requestPosition = [this, target, transport](int v) {
         if (!hub_->replayMode() || !hub_->replayArchive() || hub_->replayDurationNs()<=0 ||
                 replaySeeking_ || replayOpening_ || replayFinding_) return;
+        ++replayNavigationIntent_;
         const qint64 pos = target(v);
         transport->setTime(pos, hub_->replayDurationNs());
         if (!replaySlider_->isSliderDown()) {
@@ -4223,6 +4285,16 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
             updateReplayControls();
             replaySeekDebounce_->start();
         }
+    };
+    connect(replaySlider_, &QSlider::valueChanged, this, requestPosition);
+    connect(replaySlider_, &QSlider::actionTriggered, this, [this, requestPosition](int action) {
+        // Home/End at an unchanged numeric endpoint normally needs no work.
+        // With a deliberately incomplete same-time ordinal prefix, the
+        // unchanged explicit time command is still meaningful.
+        if ((action==QAbstractSlider::SliderToMinimum || action==QAbstractSlider::SliderToMaximum) &&
+                !replaySlider_->isSliderDown() && replaySlider_->sliderPosition()==replaySlider_->value() &&
+                hub_->replayMode() && !hub_->replayCursorIndexConfirmed())
+            requestPosition(replaySlider_->value());
     });
     connect(previousMarker_, &QPushButton::clicked, this, [this] { markerStep(-1); });
     connect(nextMarker_, &QPushButton::clicked, this, [this] { markerStep(1); });
@@ -4514,8 +4586,9 @@ void MainWindow::cancelPendingReplaySeek() {
 }
 MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
     if (replaySeeking_ || replayOpening_ || replayFinding_) return MarkerLocation::Cancelled;
-    // Any earlier debounce request belongs to the previous gesture. In-cache
-    // navigation must supersede it just like an indexed seek would.
+    // Any earlier debounce or deferred curve request belongs to the previous
+    // gesture, even when this bookmark is already in the raw cache.
+    ++replayNavigationIntent_;
     cancelPendingReplaySeek();
     QString origin;
     bool originRemoved = false;
@@ -4550,21 +4623,23 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
         }
     };
     const auto find = [this, seq] {
-        const auto es = hub_->snapshot();
-        return std::any_of(es.cbegin(), es.cend(), [this, seq](const RawEvent &e) {
-            return e.seq == seq && (!markerTimes_.contains(seq) || markerTimes_.value(seq) == e.monoNs);
-        });
+        const auto time=hub_->retainedEventTime(seq);
+        return time && (!markerTimes_.contains(seq)||markerTimes_.value(seq)==*time);
     };
     if (find()) {
         locate();
         return MarkerLocation::Cached;
     }
+    QString exactFailure;
     if (hub_->replayMode() && markerTimes_.contains(seq)) {
-        const auto ns = markerTimes_.value(seq) - hub_->replayStartNs();
-        if (ns >= 0 && ns <= hub_->replayDurationNs()) {
+        const auto originalTime=markerTimes_.value(seq);
+        const auto ns = originalTime - hub_->replayStartNs();
+        if (hub_->replayArchive() && ns >= 0 && ns <= hub_->replayDurationNs()) {
             const auto archive = hub_->replayArchive();
             const quint64 scene = sceneGeneration_;
-            const auto result = seekReplayResult(ns, nullptr);
+            QString why;
+            const auto result = seekExactReplayResult(seq, originalTime, &why);
+            if(result==ReplaySeekResult::Missing) exactFailure=why;
             if (result == ReplaySeekResult::Cancelled) {
                 // No prepared data was applied. Do not reopen a view or replace
                 // the operator's actual selection with an unavailable bookmark.
@@ -4572,6 +4647,9 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
                     statusBar()->showMessage(QStringLiteral("已取消书签定位，保留当前选择"), 3500);
                 return MarkerLocation::Cancelled;
             }
+            if(result==ReplaySeekResult::Stale) return MarkerLocation::Cancelled;
+            if(result==ReplaySeekResult::Failed && hub_->replayArchive()!=archive)
+                return MarkerLocation::Unavailable; // a real integrity failure already cleared the invalid scene
             if (result == ReplaySeekResult::Applied && find()) {
                 locate();
                 return MarkerLocation::Sought;
@@ -4597,8 +4675,10 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
     updateInspector();
     updateTimeline();
     refreshState();
-    statusBar()->showMessage(
-        replaySeekNotice(hub_, QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq)), 5500);
+    const auto message=exactFailure.isEmpty()
+        ? QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq)
+        : QStringLiteral("书签 #%1：%2；未选择替代帧").arg(seq).arg(exactFailure);
+    statusBar()->showMessage(replaySeekNotice(hub_,message), 5500);
     return MarkerLocation::Unavailable;
 }
 MainWindow::BookmarkNeighbors MainWindow::bookmarkNeighbors() const {
