@@ -143,6 +143,14 @@ QString localFileIdentity(const QString &path) {
     }
     return lexical;
 }
+QString replayInvalidationHint() {
+    return QStringLiteral("回放记录已失效，请重新打开校验（详情见健康与诊断）");
+}
+QString replaySeekNotice(const EventHub *hub,const QString &detail) {
+    // Only an actual unavailable replay source gets the short action hint;
+    // cancellation and other failures retain their specific original message.
+    return hub && hub->replayMode() && !hub->replayArchive()?replayInvalidationHint():detail;
+}
 bool sameLocalFile(const QString &a,const QString &b) {
     if (!localPathShape(a) || !localPathShape(b)) return false;
     const auto first = localFileIdentity(a), second = localFileIdentity(b);
@@ -843,7 +851,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
                     if (seekReplayAt(relative, &error))
                         chooseEvent(seq);
                     else
-                        statusBar()->showMessage(error, 6000);
+                        statusBar()->showMessage(replaySeekNotice(hub_, error), 6000);
                 });
                 return;
             }
@@ -948,6 +956,19 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     connect(hub_, &EventHub::notice, this, [this](const QString &s) {
         statusBar()->showMessage(s, 5500);
         appendDiagnostic(s);
+    });
+    connect(hub_, &EventHub::stateChanged, this, [this, wasVerified=false]() mutable {
+        const bool replay = hub_->replayMode();
+        const bool verified = replay && bool(hub_->replayArchive());
+        // The original notice remains untouched in the diagnostic log.
+        // This transition is meaningful without matching translated or
+        // implementation-specific error strings: the verified archive is gone
+        // but replay is still in its read-only failure state.
+        if (wasVerified && replay && !verified)
+            statusBar()->showMessage(replayInvalidationHint(),6500);
+        else if ((!replay || verified) && statusBar()->currentMessage()==replayInvalidationHint())
+            statusBar()->clearMessage();
+        wasVerified = verified;
     });
     connect(hub_, &EventHub::replayPositionChanged, this, [this](qint64, qint64) { updateReplayControls(); });
     healthClock_.start();
@@ -4083,7 +4104,7 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
         if (pos != hub_->replayPositionNs()) {
             QString error;
             if (!seekReplayAt(pos, &error))
-                statusBar()->showMessage(error, 6000);
+                statusBar()->showMessage(replaySeekNotice(hub_, error), 6000);
         }
         updateReplayControls();
     };
@@ -4486,7 +4507,7 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
     updateTimeline();
     refreshState();
     statusBar()->showMessage(
-        QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq), 5500);
+        replaySeekNotice(hub_, QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq)), 5500);
     return MarkerLocation::Unavailable;
 }
 MainWindow::BookmarkNeighbors MainWindow::bookmarkNeighbors() const {

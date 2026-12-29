@@ -166,6 +166,8 @@ int main(int argc, char **argv) {
     parser.addOption(replaySourcesAudit);
     QCommandLineOption archiveFindAudit("archive-find-audit", "Verify native whole-archive CAN match preview and unchanged workbench state; no hardware.");
     parser.addOption(archiveFindAudit);
+    QCommandLineOption replayInvalidNoticeAudit("replay-invalid-notice-audit", "Verify Chinese invalid replay action hints and retained technical diagnostics through real offline find, slider and scope controls.");
+    parser.addOption(replayInvalidNoticeAudit);
     QCommandLineOption projectDbcRecoveryAudit("project-dbc-recovery-audit", "Verify actual offline project DBC recovery and Save As without activating missing mappings.");
     parser.addOption(projectDbcRecoveryAudit);
     QCommandLineOption dbcChannelUiAudit("dbc-channel-ui-audit", "Check channel-context DBC imports in the native offline workbench.");
@@ -251,7 +253,7 @@ int main(int argc, char **argv) {
                                 parser.isSet(nativeFrameAudit) || parser.isSet(bookmarkWindow) ||
                                 parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
-                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) ||
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(replayInvalidNoticeAudit) ||
                                 parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) ||
                                 parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) ||
                                 parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(txDraftExchangeAudit) || parser.isSet(replayHealthUiAudit) || parser.isSet(rxFlagProvenanceAudit);
@@ -322,6 +324,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
     if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
+    if(parser.isSet(replayInvalidNoticeAudit))return rd::runReplayInvalidationNoticeAudit(w,parser.value(captures));
     if(parser.isSet(endpointAudit))return rd::runEndpointNavigationAudit(w,parser.value(captures));
     if (parser.isSet(bookmarkIdentityAudit))
         return rd::runBookmarkIdentityAudit(w, parser.value(captures));

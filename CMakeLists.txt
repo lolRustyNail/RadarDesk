@@ -399,6 +399,10 @@ if(BUILD_TESTING)
     set_tests_properties(archive_find_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME archive_find_hidpi COMMAND RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(archive_find_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
+    add_test(NAME replay_invalid_notice_gui COMMAND RadarDesk --replay-invalid-notice-audit --window-size 1366x768 --theme light)
+    set_tests_properties(replay_invalid_notice_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 75)
+    add_test(NAME replay_invalid_notice_hidpi COMMAND RadarDesk --replay-invalid-notice-audit --window-size 900x520 --theme dark --font-size 11)
+    set_tests_properties(replay_invalid_notice_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME endpoint_navigation_gui COMMAND RadarDesk --endpoint-navigation-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/endpoint-light")
     add_test(NAME endpoint_navigation_hidpi COMMAND RadarDesk --endpoint-navigation-audit --theme dark --window-size 900x520 --font-size 11
