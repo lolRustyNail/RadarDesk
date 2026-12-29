@@ -592,8 +592,17 @@ class TraceModel : public QAbstractTableModel {
         if (role == GapRole)
             return r.gap;
         if (role == Qt::FontRole) {
-            if (c == 0 || c == 3 || c == 8 || (c >= 10 && c <= 20))
-                return QFontDatabase::systemFont(QFontDatabase::FixedFont);
+            if (c == 0 || c == 3 || c == 8 || (c >= 10 && c <= 20)) {
+                // Preserve the platform's fixed-width family, but do not let
+                // its default point size override the workbench text setting.
+                QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+                const QFont interfaceFont = QApplication::font();
+                if (interfaceFont.pointSizeF() > 0)
+                    mono.setPointSizeF(interfaceFont.pointSizeF());
+                else if (interfaceFont.pixelSize() > 0)
+                    mono.setPixelSize(interfaceFont.pixelSize());
+                return mono;
+            }
             return {};
         }
         if (role == Qt::ForegroundRole) {
