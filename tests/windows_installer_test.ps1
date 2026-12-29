@@ -666,6 +666,12 @@ public static class RDSetupFixture {
     IntPtr result;
     if (Write(h,0x000c,IntPtr.Zero,path,2,2000,out result)==IntPtr.Zero || result==IntPtr.Zero) throw new Exception("Wizard edit failed");
   }
+  public static string Text(IntPtr h) { return Label(h); }
+  public static void SetChecked(IntPtr h,bool checkedValue) {
+    IntPtr result;
+    if (Query(h,0x00f1,(IntPtr)(checkedValue?1:0),IntPtr.Zero,2,2000,out result)==IntPtr.Zero ||
+        Checked(h)!=checkedValue) throw new Exception("Wizard checkbox selection failed");
+  }
   public static bool Checked(IntPtr h) {
     IntPtr result;
     return Query(h,0x00f0,IntPtr.Zero,IntPtr.Zero,2,2000,out result)!=IntPtr.Zero && result==(IntPtr)1;
@@ -764,7 +770,9 @@ try {
     $wizard.Dispose()
 }
 $target = Join-Path $uiInstall 'RadarDesk.exe'
-if ((Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
+if ((Get-ItemPropertyValue -LiteralPath $reg -Name OptionsPreferenceSchema) -ne 1 -or
+    (Get-ItemPropertyValue -LiteralPath $reg -Name DesktopShortcutPreference) -ne 1 -or
+    (Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
     [RDWideShortcut]::Read($desktop).TargetPath -ine $target -or
     [RDWideShortcut]::Read($desktop).WorkingDirectory -ine $uiInstall -or
     [RDWideShortcut]::Read($shortcut).TargetPath -ine $target -or
@@ -780,6 +788,365 @@ if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $desktop) -or (Tes
     throw 'Interactive install did not remove its own version shortcuts or registration.'
 }
 Write-Host 'PASS: non-silent wizard changed directory, showed final path, defaulted desktop shortcut on and installed both valid links.'
+
+# The next fixture is compiled on this disposable runner from the production
+# installer recipe, with an older version identity and a minimal set of
+# known, already-verified payload files. It is not an official old release
+# or an authenticity test. It creates real old HKCU registration, a real
+# marker, PE files and a Start menu link. Nothing is fetched or executed from
+# a registry-supplied command, and no app/driver is launched by these probes.
+$priorNumeric = [version]($version -replace '-preview$','')
+if ($priorNumeric.Build -gt 0) {
+    $priorNumeric = '{0}.{1}.{2}' -f $priorNumeric.Major,$priorNumeric.Minor,($priorNumeric.Build-1)
+} elseif ($priorNumeric.Minor -gt 0) {
+    $priorNumeric = '{0}.{1}.65535' -f $priorNumeric.Major,($priorNumeric.Minor-1)
+} elseif ($priorNumeric.Major -gt 0) {
+    $priorNumeric = '{0}.65535.65535' -f ($priorNumeric.Major-1)
+} else { throw 'No older canonical fixture version exists.' }
+$priorVersion="$priorNumeric-preview"
+$regRoot='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+$priorReg=Join-Path $regRoot "RadarDesk-$priorVersion"
+$priorBase=Join-Path $Scratch 'Previous Choice 旧安装目录'
+$priorInstall=Join-Path (Join-Path $priorBase 'RadarDesk') $priorVersion
+$priorNew=Join-Path (Join-Path $priorBase 'RadarDesk') $version
+$priorStart=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) "RadarDesk/RadarDesk $priorVersion.lnk"
+$priorDesktop=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) "RadarDesk $priorVersion.lnk"
+$fixtureBuild=Join-Path $Scratch 'prior-setup-source-fixture'
+if (@($priorReg,$priorBase,$priorStart,$priorDesktop,$fixtureBuild | Where-Object { Test-Path -LiteralPath $_ }).Count) {
+    throw 'Previous-version test requires fresh fixture paths and registration.'
+}
+$null=New-Item -ItemType Directory -Path $fixtureBuild
+$fixtureInstall=Join-Path $fixtureBuild 'install.nsh'
+$fixtureRemove=Join-Path $fixtureBuild 'remove.nsh'
+$fixtureCheck=Join-Path $fixtureBuild 'check.nsh'
+$fixtureSetup=Join-Path $fixtureBuild 'PriorFixture.exe'
+$sourceLines=[Collections.Generic.List[string]]::new()
+$deleteLines=[Collections.Generic.List[string]]::new()
+# Match the production generator for the root-only fixture. Both helpers
+# participate in the real install/uninstall path; /WX must stay enabled.
+$sourceLines.Add('  Push "$INSTDIR"')
+$sourceLines.Add('  Call CheckOrdinaryParent')
+$sourceLines.Add('  SetOutPath "$INSTDIR"')
+foreach ($name in @('RadarDesk.exe','SHA256SUMS.txt')) {
+    $source=Join-Path $Package $name
+    if ($source -match '["\r\n]') { throw 'Unsafe local fixture payload path.' }
+    $sourceLines.Add('  ClearErrors')
+    $sourceLines.Add('  File "' + $source.Replace('$','$$') + '"')
+    $sourceLines.Add('  IfErrors payload_failed')
+    $deleteLines.Add('  ClearErrors')
+    $deleteLines.Add('  Delete "$INSTDIR\' + $name + '"')
+    $deleteLines.Add('  IfErrors uninstall_failed')
+}
+$utf8=[Text.UTF8Encoding]::new($true)
+[IO.File]::WriteAllLines($fixtureInstall,$sourceLines,$utf8)
+[IO.File]::WriteAllLines($fixtureRemove,$deleteLines,$utf8)
+[IO.File]::WriteAllLines($fixtureCheck,[string[]]@('  Push "$INSTDIR"','  Call un.CheckOrdinaryParent'),$utf8)
+# PowerShell needs braces around the environment name containing parentheses.
+$compiler=Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+if (!(Test-Path -LiteralPath $compiler -PathType Leaf) -or
+    ((& $compiler /VERSION | Out-String).Trim() -notmatch '^v?3\.10(?:\b|$)')) {
+    throw 'Real previous-version fixture requires the same official runner compiler.'
+}
+& $compiler /V3 /WX /INPUTCHARSET UTF8 '/DMAX_BASE_CHARS=180' "/DPRODUCT_VERSION=$priorVersion" "/DPRODUCT_VERSION_NUM=$priorNumeric" "/DSETUP_FILE=$fixtureSetup" '/DESTIMATED_KIB=4096' "/DINSTALL_INCLUDE=$fixtureInstall" "/DUNINSTALL_INCLUDE=$fixtureRemove" "/DUNINSTALL_CHECK_INCLUDE=$fixtureCheck" "/DPORTABLE_NOTICE=$(Join-Path $Package 'PORTABLE-THIRD-PARTY-NOTICES.md')" (Join-Path $repo 'installer/RadarDesk.nsi')
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $fixtureSetup -PathType Leaf)) { throw 'Previous fixture compilation failed.' }
+Run-Setup $fixtureSetup 'prior-real-setup' 0 ('/S /NODESKTOP /D=' + $priorBase)
+$oldEntry=Get-ItemProperty -LiteralPath $priorReg
+if ($oldEntry.InstallLocation -ine $priorInstall -or $oldEntry.DisplayVersion -cne $priorVersion -or
+    $oldEntry.OptionsPreferenceSchema -ne 1 -or $oldEntry.DesktopShortcutPreference -ne 0 -or
+    (Get-Item -LiteralPath $priorReg).GetValueKind('DesktopShortcutPreference') -ne [Microsoft.Win32.RegistryValueKind]::DWord -or
+    !(Test-Path -LiteralPath $priorStart -PathType Leaf) -or (Test-Path -LiteralPath $priorDesktop)) {
+    throw 'Actual previous fixture did not write expected per-version registration or desktop choice.'
+}
+$priorFiles=@{}
+foreach ($name in @('RadarDesk.exe','SHA256SUMS.txt','Uninstall.exe','installed.marker')) {
+    $priorFiles[$name]=Get-PortableHash (Join-Path $priorInstall $name)
+}
+$priorStartHash=Get-PortableHash $priorStart
+$priorProject=Join-Path $priorBase 'preserve-project-fixture.txt'
+[IO.File]::WriteAllText($priorProject,'synthetic project must stay unchanged')
+$priorFields=@('DisplayName','DisplayVersion','Publisher','InstallLocation','DisplayIcon','UninstallString','NoModify','NoRepair','StartShortcutPath','StartShortcutHash','OptionsPreferenceSchema','DesktopShortcutPreference')
+$priorSnapshot=@{}
+foreach ($name in $priorFields) { $priorSnapshot[$name]=Get-ItemPropertyValue -LiteralPath $priorReg -Name $name }
+function Assert-PriorPreserved {
+    foreach ($name in $priorFiles.Keys) {
+        if ((Get-PortableHash (Join-Path $priorInstall $name)) -cne $priorFiles[$name]) { throw "Old fixture changed: $name" }
+    }
+    foreach ($name in $priorFields) {
+        if ((Get-ItemPropertyValue -LiteralPath $priorReg -Name $name) -cne $priorSnapshot[$name]) { throw "Old registration changed: $name" }
+    }
+    if ((Get-PortableHash $priorStart) -cne $priorStartHash -or (Test-Path -LiteralPath $priorDesktop) -or
+        [IO.File]::ReadAllText($priorProject) -cne 'synthetic project must stay unchanged') {
+        throw 'Old shortcut or project fixture was changed.'
+    }
+}
+function Set-PriorLocation([string]$Loc) {
+    Set-ItemProperty -LiteralPath $priorReg -Name InstallLocation -Value $Loc
+    Set-ItemProperty -LiteralPath $priorReg -Name DisplayIcon -Value ($Loc+'\RadarDesk.exe')
+    Set-ItemProperty -LiteralPath $priorReg -Name UninstallString -Value ('"'+$Loc+'\Uninstall.exe"')
+}
+function Open-PreferenceWizard([string]$Label,[string]$ExpectedBase,[bool]$ExpectedDesktop,[string]$ExpectedSource='',[bool]$Unknown=$false,[string]$SetupArgs='', [bool]$Commit=$false) {
+    $target=Join-Path (Join-Path $ExpectedBase 'RadarDesk') $version
+    $beforeTarget=Test-Path -LiteralPath $target
+    $beforeShortcut=Test-Path -LiteralPath $shortcut
+    $beforeDesktop=Test-Path -LiteralPath $desktop
+    $p=Start-Probe $setup $SetupArgs "preference-$Label" $false
+    try {
+        [RDSetupFixture]::Click($p,(Get-WizardControl $p 'Button' '(?i)Next|下一步'))
+        [RDSetupFixture]::Click($p,(Get-WizardControl $p 'Button' '(?i)I Agree|我同意|同意|接受'))
+        $box=Get-WizardControl $p 'Button' '(?i)desktop shortcut|桌面快捷方式'
+        $edit=Get-WizardControl $p 'Edit' '.*'
+        $actual=[RDSetupFixture]::Text($edit)
+        if ($actual -ine $ExpectedBase -or [RDSetupFixture]::Checked($box) -ne $ExpectedDesktop) {
+            Write-Host ([RDSetupFixture]::Snapshot($p))
+            throw "Wizard $Label defaults base=[$actual], desktop=$([RDSetupFixture]::Checked($box)); expected [$ExpectedBase], $ExpectedDesktop."
+        }
+        $null=Get-WizardControl $p 'Static' ([regex]::Escape($target))
+        $snapshot=[RDSetupFixture]::Snapshot($p)
+        if ($ExpectedSource) {
+            $sourcePattern='(?i)(Suggested folder from|参考).*'+[regex]::Escape($ExpectedSource)
+            $null=Get-WizardControl $p 'Static' $sourcePattern
+            $snapshot=[RDSetupFixture]::Snapshot($p)
+            if (($snapshot -match '(?i)not recorded|未记录') -ne $Unknown) { throw "Wizard $Label did not explain desktop-choice confidence." }
+        } elseif ($snapshot -match '(?i)Suggested folder from|参考.*安装目录') { throw "Wizard $Label claimed unverified preferences." }
+        Write-Host "PASS: actual wizard $Label defaults [$ExpectedBase], desktop=$ExpectedDesktop, source=[$ExpectedSource]."
+        if (!$Commit) {
+            [RDSetupFixture]::Click($p,(Get-WizardControl $p 'Button' '(?i)^(Cancel|取消)$'))
+            if (!$p.WaitForExit(650)) {
+                [RDSetupFixture]::Click($p,(Get-WizardControl $p 'Button' '(?i)^(Yes|是|确定)(\s*\(Y\))?$'))
+            }
+            if (!$p.WaitForExit(10000)) { throw "Wizard $Label did not cancel." }
+            if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $target) -ne $beforeTarget -or
+                (Test-Path -LiteralPath $shortcut) -ne $beforeShortcut -or (Test-Path -LiteralPath $desktop) -ne $beforeDesktop) {
+                throw "Cancelled wizard $Label wrote a version folder, shortcut or registration."
+            }
+            return
+        }
+        # Exercise both editable defaults before accepting the original
+        # values. Never silently accept the previous path or desktop state.
+        $other=Join-Path $Scratch 'Alternative Editable 修改选择'
+        [RDSetupFixture]::Edit($edit,$other)
+        $null=Get-WizardControl $p 'Static' ([regex]::Escape((Join-Path (Join-Path $other 'RadarDesk') $version)))
+        [RDSetupFixture]::SetChecked($box,!$ExpectedDesktop)
+        if ([RDSetupFixture]::Checked($box) -eq $ExpectedDesktop) { throw 'Desktop inherited value could not be changed.' }
+        [RDSetupFixture]::Edit($edit,$ExpectedBase)
+        $null=Get-WizardControl $p 'Static' ([regex]::Escape($target))
+        [RDSetupFixture]::SetChecked($box,$ExpectedDesktop)
+        [RDSetupFixture]::Click($p,(Get-WizardControl $p 'Button' '(?i)^(Install|安装|Next\s*>?|下一步.*)$'))
+        $deadline=[DateTime]::UtcNow.AddSeconds(90)
+        do {
+            $committed=(Test-Path -LiteralPath $reg) -and (Test-Path -LiteralPath (Join-Path $target 'installed.marker') -PathType Leaf)
+            if ($committed -or $p.HasExited) { break }
+            Start-Sleep -Milliseconds 200
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$committed -or (Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $target) {
+            Write-Host ([RDSetupFixture]::Snapshot($p))
+            throw 'Inherited editable wizard did not commit its explicitly confirmed new version folder.'
+        }
+        $deadline=[DateTime]::UtcNow.AddSeconds(30)
+        $last=''
+        $actions=0
+        while (!$p.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+            $action=[RDSetupFixture]::Find($p,'Button','(?i)^(Finish|Close|完成|关闭|Next\s*>?|下一步.*)$')
+            if ($action -ne [IntPtr]::Zero) {
+                $state="$action|$([RDSetupFixture]::Snapshot($p))"
+                if ($state -ceq $last) { Start-Sleep -Milliseconds 180; continue }
+                $last=$state
+                if (++$actions -gt 4) { break }
+                [RDSetupFixture]::Click($p,$action)
+                Start-Sleep -Milliseconds 600
+            } else { Start-Sleep -Milliseconds 150 }
+        }
+        if (!$p.HasExited -or $p.ExitCode -ne 0) {
+            Write-Host ([RDSetupFixture]::Snapshot($p))
+            throw 'Inherited wizard did not finish normally.'
+        }
+    } finally {
+        if (!$p.HasExited) { $p.Kill(); $null=$p.WaitForExit(5000) }
+        $p.Dispose()
+    }
+}
+
+$freshBase=Split-Path $base -Parent
+# Legacy registrations lack an explicit desktop-choice field: do not infer
+# opt-out from a missing desktop shortcut.
+Remove-ItemProperty -LiteralPath $priorReg -Name 'OptionsPreferenceSchema','DesktopShortcutPreference'
+try {
+    Open-PreferenceWizard 'legacy-no-desktop-field' $priorBase $true $priorVersion $true
+} finally {
+    $null=New-ItemProperty -LiteralPath $priorReg -Name OptionsPreferenceSchema -PropertyType DWord -Value 1
+    $null=New-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -PropertyType DWord -Value 0
+}
+Open-PreferenceWizard 'known-opt-out' $priorBase $false $priorVersion
+# Wrong-type or out-of-domain preferences don't establish a user choice.
+Remove-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference
+try {
+    $null=New-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -PropertyType String -Value '0'
+    Open-PreferenceWizard 'wrong-pref-type' $priorBase $true $priorVersion $true
+    Remove-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference
+    $null=New-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -PropertyType DWord -Value 2
+    Open-PreferenceWizard 'wrong-pref-value' $priorBase $true $priorVersion $true
+} finally {
+    Remove-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -ErrorAction SilentlyContinue
+    $null=New-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -PropertyType DWord -Value 0
+}
+# Explicit CLI selection always wins, and quiet installs never inherit.
+$explicit=Join-Path $Scratch 'Explicit command directory'
+Open-PreferenceWizard 'explicit-base' $explicit $true '' $false ('/D='+$explicit)
+try {
+    Set-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -Value 1
+    Open-PreferenceWizard 'known-opt-in' $priorBase $true $priorVersion
+    Open-PreferenceWizard 'explicit-opt-out' $priorBase $false $priorVersion $false '/NODESKTOP'
+} finally { Set-ItemProperty -LiteralPath $priorReg -Name DesktopShortcutPreference -Value 0 }
+# A missing required registration field, inconsistent command string, wrong
+# text type, absent local folder, or network-looking path must fall back.
+Remove-ItemProperty -LiteralPath $priorReg -Name DisplayName
+try {
+    Open-PreferenceWizard 'missing-registration-field' $freshBase $true
+} finally {
+    $null=New-ItemProperty -LiteralPath $priorReg -Name DisplayName -PropertyType String -Value $priorSnapshot.DisplayName
+}
+try {
+    Set-ItemProperty -LiteralPath $priorReg -Name UninstallString -Value '"C:\NotARealFixture\never-execute.exe" /unexpected'
+    Open-PreferenceWizard 'untrusted-command' $freshBase $true
+} finally { Set-ItemProperty -LiteralPath $priorReg -Name UninstallString -Value $priorSnapshot.UninstallString }
+Remove-ItemProperty -LiteralPath $priorReg -Name InstallLocation
+try {
+    $null=New-ItemProperty -LiteralPath $priorReg -Name InstallLocation -PropertyType ExpandString -Value $priorInstall
+    Open-PreferenceWizard 'untrusted-expand-string' $freshBase $true
+} finally {
+    Remove-ItemProperty -LiteralPath $priorReg -Name InstallLocation
+    $null=New-ItemProperty -LiteralPath $priorReg -Name InstallLocation -PropertyType String -Value $priorInstall
+}
+try {
+    Set-PriorLocation (Join-Path (Join-Path (Join-Path $Scratch 'Never existed') 'RadarDesk') $priorVersion)
+    Open-PreferenceWizard 'stale-folder' $freshBase $true
+    Set-PriorLocation ("\\localhost\RadarDeskProbeShare\RadarDesk\$priorVersion")
+    Open-PreferenceWizard 'network-path' $freshBase $true
+    $inheritedJunction=Join-Path $Scratch 'prior-junction'
+    $null=New-Item -ItemType Junction -Path $inheritedJunction -Target $priorBase
+    Set-PriorLocation (Join-Path (Join-Path $inheritedJunction 'RadarDesk') $priorVersion)
+    Open-PreferenceWizard 'reparse-ancestor' $freshBase $true
+} finally { Set-PriorLocation $priorInstall }
+# Wrong marker, missing PE and occupied destination are distinct refusals.
+$priorMarker=Join-Path $priorInstall 'installed.marker'
+$markerBytes=[IO.File]::ReadAllBytes($priorMarker)
+try {
+    [IO.File]::WriteAllText($priorMarker,'not a RadarDesk installation')
+    Open-PreferenceWizard 'wrong-marker' $freshBase $true
+} finally { [IO.File]::WriteAllBytes($priorMarker,$markerBytes) }
+$oldExe=Join-Path $priorInstall 'RadarDesk.exe'
+$heldExe=Join-Path $fixtureBuild 'temporarily-held.exe'
+[IO.File]::Move($oldExe,$heldExe)
+try {
+    Open-PreferenceWizard 'missing-old-exe' $freshBase $true
+} finally { [IO.File]::Move($heldExe,$oldExe) }
+$null=New-Item -ItemType Directory -Path $priorNew
+$occupiedPrior=Join-Path $priorNew 'old-canary.txt'
+[IO.File]::WriteAllText($occupiedPrior,'occupied new target')
+try {
+    Open-PreferenceWizard 'occupied-new-target' $freshBase $true
+    if ([IO.File]::ReadAllText($occupiedPrior) -cne 'occupied new target') { throw 'Occupied destination changed.' }
+} finally {
+    Remove-Item -LiteralPath $occupiedPrior
+    [IO.Directory]::Delete($priorNew,$false)
+}
+# Structural attack fixtures: known local PE/marker bytes, but independently
+# crafted metadata. This deliberately does not claim old binary authenticity.
+# All malformed/future names must be rejected even if their folders exist.
+function New-StructuralPreferenceFixture([string]$Ver,[string]$Name) {
+    $key=Join-Path $regRoot "RadarDesk-$Ver"
+    $folder=Join-Path $Scratch $Name
+    $loc=Join-Path (Join-Path $folder 'RadarDesk') $Ver
+    if (Test-Path -LiteralPath $key) { throw "Unexpected structural-key collision: $key" }
+    $null=New-Item -ItemType Directory -Path $loc -Force
+    foreach ($name in $priorFiles.Keys) { [IO.File]::Copy((Join-Path $priorInstall $name),(Join-Path $loc $name),$false) }
+    $null=New-Item -Path $key
+    $values=@{
+        DisplayName="RadarDesk $Ver"; DisplayVersion=$Ver; Publisher='RadarDesk contributors';
+        InstallLocation=$loc; DisplayIcon=($loc+'\RadarDesk.exe'); UninstallString=('"'+$loc+'\Uninstall.exe"')
+    }
+    foreach ($name in $values.Keys) { $null=New-ItemProperty -LiteralPath $key -Name $name -PropertyType String -Value $values[$name] }
+    foreach ($name in @('NoModify','NoRepair','OptionsPreferenceSchema','DesktopShortcutPreference')) {
+        $null=New-ItemProperty -LiteralPath $key -Name $name -PropertyType DWord -Value 1
+    }
+    return @{ Key=$key; Base=$folder; Location=$loc; Version=$Ver }
+}
+$vObj=[version]($version -replace '-preview$','')
+if ($vObj.Build -gt 1) {
+    $lowerVer='{0}.{1}.{2}-preview' -f $vObj.Major,$vObj.Minor,($vObj.Build-2)
+    $lower=New-StructuralPreferenceFixture $lowerVer 'Older valid structural fixture'
+    try {
+        Open-PreferenceWizard 'highest-valid-older' $priorBase $false $priorVersion
+        Remove-ItemProperty -LiteralPath $priorReg -Name DisplayName
+        try {
+            Open-PreferenceWizard 'fallback-to-lower-valid' $lower.Base $true $lower.Version
+        } finally { $null=New-ItemProperty -LiteralPath $priorReg -Name DisplayName -PropertyType String -Value $priorSnapshot.DisplayName }
+        foreach ($name in $priorFiles.Keys) {
+            if ((Get-PortableHash (Join-Path $lower.Location $name)) -cne $priorFiles[$name]) { throw 'Lower version fixture changed.' }
+        }
+    } finally { Remove-Item -LiteralPath $lower.Key }
+}
+$badFixtures=[Collections.Generic.List[object]]::new()
+try {
+    $badFixtures.Add((New-StructuralPreferenceFixture '0.01.1-preview' 'Noncanonical leading-zero key'))
+    $badFixtures.Add((New-StructuralPreferenceFixture '0.0.65536-preview' 'Out-of-range key'))
+    $badFixtures.Add((New-StructuralPreferenceFixture '65535.65535.65535-preview' 'Future key'))
+    Remove-ItemProperty -LiteralPath $priorReg -Name DisplayName
+    try {
+        Open-PreferenceWizard 'malformed-and-future-keys' $freshBase $true
+    } finally { $null=New-ItemProperty -LiteralPath $priorReg -Name DisplayName -PropertyType String -Value $priorSnapshot.DisplayName }
+} finally { foreach ($item in $badFixtures) { Remove-Item -LiteralPath $item.Key } }
+
+# Too many plausible older version names must not yield an incomplete
+# arbitrary suggestion. All fixture keys are verified absent before creation.
+$many=[Collections.Generic.List[string]]::new()
+try {
+    foreach ($n in 1..65) {
+        $key=Join-Path $regRoot "RadarDesk-0.0.$n-preview"
+        if (Test-Path -LiteralPath $key) { throw "Registry bound fixture collision: $key" }
+        $null=New-Item -Path $key
+        $many.Add($key)
+    }
+    Open-PreferenceWizard 'registry-candidate-bound' $freshBase $true
+} finally { foreach ($key in $many) { Remove-Item -LiteralPath $key } }
+Assert-PriorPreserved
+# Deployment /S uses its original default path even with a good prior version.
+Run-Setup $setup 'silent-with-valid-prior' 0
+$silentEntry=Get-ItemProperty -LiteralPath $reg
+if ($silentEntry.InstallLocation -ine $installed -or
+    $silentEntry.PSObject.Properties.Name -contains 'OptionsPreferenceSchema' -or
+    (Test-Path -LiteralPath $priorNew)) { throw 'Silent installation unexpectedly inherited preferences.' }
+Run-Setup (Join-Path $installed 'Uninstall.exe') 'silent-prior-cleanup' 0
+$deadline=[DateTime]::UtcNow.AddSeconds(45)
+while ((Test-Path -LiteralPath $reg) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
+if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop)) { throw 'Silent fixture did not clean its own registration and links.' }
+Assert-PriorPreserved
+# Actual new-version installation from visible options, explicitly confirmed.
+Open-PreferenceWizard 'commit-inherited' $priorBase $false $priorVersion $false '' $true
+$nextEntry=Get-ItemProperty -LiteralPath $reg
+if ($nextEntry.InstallLocation -ine $priorNew -or
+    $nextEntry.OptionsPreferenceSchema -ne 1 -or $nextEntry.DesktopShortcutPreference -ne 0 -or
+    (Get-Item -LiteralPath $reg).GetValueKind('DesktopShortcutPreference') -ne [Microsoft.Win32.RegistryValueKind]::DWord -or
+    (Test-Path -LiteralPath $desktop) -or
+    [RDWideShortcut]::Read($shortcut).TargetPath -ine (Join-Path $priorNew 'RadarDesk.exe')) {
+    throw 'Actual inherited installation did not preserve editable path/desktop selection.'
+}
+Assert-PortableFileSet $priorNew ($owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker'))
+Assert-PriorPreserved
+Run-Setup (Join-Path $priorNew 'Uninstall.exe') 'new-version-separate-cleanup' 0
+$deadline=[DateTime]::UtcNow.AddSeconds(45)
+while ((Test-Path -LiteralPath $reg) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
+if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop)) { throw 'New version cleanup affected its own registry/links.' }
+Assert-PriorPreserved
+Write-Host 'PASS: actual prior setup, legacy/typed desktop preferences, Unicode editable inherited folder, malformed/absent/network/reparse/occupied/bounded registry fallback, CLI priority; new version install/uninstall preserved old files, old registration, old shortcut and project.'
+# Explicitly clean only the synthetic prior fixture, after preservation proof.
+Run-Setup (Join-Path $priorInstall 'Uninstall.exe') 'prior-fixture-only-cleanup' 0
+$deadline=[DateTime]::UtcNow.AddSeconds(45)
+while ((Test-Path -LiteralPath $priorReg) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
+if ((Test-Path -LiteralPath $priorReg) -or (Test-Path -LiteralPath $priorStart) -or
+    [IO.File]::ReadAllText($priorProject) -cne 'synthetic project must stay unchanged') { throw 'Prior fixture cleanup did not preserve the project.' }
+
+
 
 Assert-PortableContents $Package
 Write-Host 'PASS: source portable distribution remained unchanged.'
