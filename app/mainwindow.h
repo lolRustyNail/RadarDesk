@@ -386,6 +386,8 @@ class MainWindow final : public QMainWindow {
     bool sessionUiRecording_ = false;
     QByteArray appliedRecordingIdentity_;
     bool faultExportPending_ = false;
+    quint64 faultWindowRequest_ = 0;
+    QAction *cancelFaultWindow_ = nullptr;
     quint64 sceneGeneration_ = 1;
     int logCount_ = 1, consoleCount_ = 1;
     QString projectPath_, dbcPath_, recordPath_, workspaceName_ = "daily";
@@ -454,6 +456,8 @@ class MainWindow final : public QMainWindow {
     void removeCurrentBookmark(quint64 seq);
     void exportSession();
     void exportFaultWindow();
+    void exportReplayFaultWindow(qint64 center);
+    void addFaultCancelAction(QMenu *);
     void chooseRecoverTrace();
     void syncSessionUi(const SessionInfo *validatedReplay = nullptr);
     void activateBookmarks();

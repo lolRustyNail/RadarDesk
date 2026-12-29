@@ -97,6 +97,7 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/bookmark_window_regression.cpp app/bookmark_window_regression.h
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
+target_sources(RadarDesk PRIVATE app/fault_window_async_audit.cpp app/fault_window_async_audit.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/replay_csv_audit.cpp app/replay_csv_audit.h
                                 app/recovery_transaction_audit.cpp app/recovery_transaction_audit.h)
@@ -170,6 +171,8 @@ if(BUILD_TESTING)
     add_executable(font_coverage_tests tests/font_coverage_test.cpp)
     target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
     target_compile_definitions(font_coverage_tests PRIVATE RD_FONT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME fault_window_responsive_gui COMMAND RadarDesk --fault-window-async-audit --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fault-window-responsive")
+    set_tests_properties(fault_window_responsive_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
     add_test(NAME recovery_transaction_gui COMMAND RadarDesk --recovery-transaction-audit)
     set_tests_properties(recovery_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME replay_csv_transaction_gui COMMAND RadarDesk --replay-csv-audit)

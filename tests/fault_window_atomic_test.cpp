@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QThread>
 #include <cstdio>
 #include <limits>
@@ -75,6 +76,41 @@ int main(int argc, char **argv) {
         require(!snapshot(name,{},{}) && fx::sha(out)==saved && parts().isEmpty(),
                 "existing destination is never replaced");
     }
+    // Reopen the named input immediately before the GUI-only publication:
+    // its immutable worker result may have been queued while the source changed.
+    for (const bool replaceFile : {false, true}) {
+        const auto copy = dir.filePath(replaceFile ? "identity-source.jsonl" : "revision-source.jsonl");
+        const auto dest = dir.filePath(replaceFile ? "reject-identity.jsonl" : "reject-revision.jsonl");
+        const auto kept = copy + ".original";
+        QString why;
+        require(QFile::copy(src, copy) && hub.loadReplay(copy, &why), "open synthetic post-worker revision source");
+        const auto frozen = hub.captureReplayFaultWindowSource(&why);
+        bool prepared = false, changed = false, rejected = false;
+        {
+            QTemporaryFile stage;
+            prepared = frozen && EventHub::beginFaultWindow(dest, stage, &why) &&
+                EventHub::writeFaultWindowStage(frozen, stage.handle(), af::StartNs, 0, 500000000LL, &why) &&
+                !QFileInfo::exists(dest);
+            const auto stamp = QFileInfo(copy).lastModified();
+            if (replaceFile) {
+                // Same bytes/size/mtime and name; the opened file identity differs.
+                changed = QFile::rename(copy, kept) && QFile::copy(kept, copy);
+                QFile replacement(copy);
+                changed = changed && replacement.open(QIODevice::ReadWrite) &&
+                          replacement.setFileTime(stamp, QFileDevice::FileModificationTime);
+                replacement.close();
+            } else {
+                changed = af::corruptFirstBlock(copy); // same size/mtime; file change time differs
+            }
+            changed = changed && QFileInfo(copy).lastModified() == stamp && QFileInfo(copy).size() == QFileInfo(src).size();
+            rejected = prepared && changed && !EventHub::publishFaultWindow(frozen, stage, dest, &why);
+        }
+        require(prepared && changed && rejected && !why.isEmpty() && !QFileInfo::exists(dest) &&
+                parts().isEmpty() && fx::sha(src)==original, replaceFile ?
+                "same-path byte-identical replacement between finished worker and commit rejected" :
+                "same-size/mtime body-only edit between finished worker and commit rejected");
+    }
+    require(hub.loadReplay(src,&error),"restore original fixture after isolated revision probes");
     for (const QString when : {"before","middle","final"}) {
         const auto name="cancel-"+when+".jsonl";
         bool cancel=when=="before"; int ticks=0;

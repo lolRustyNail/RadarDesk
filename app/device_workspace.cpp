@@ -401,6 +401,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *recover= session->addAction(QStringLiteral("恢复中断记录…"),this,&MainWindow::chooseRecoverTrace);
     auto *exportCsv=session->addAction(QStringLiteral("导出 CSV…"),this,&MainWindow::exportSession);
     session->addAction(QStringLiteral("故障片段…"),this,&MainWindow::exportFaultWindow)->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    addFaultCancelAction(session);
     session->addAction(QStringLiteral("播放 / 暂停回放"),this,[this]{
         if(!hub_->replayMode()||replayFinding_)return;
         if(hub_->replayPlaying())hub_->pauseReplay();else hub_->playReplay();
