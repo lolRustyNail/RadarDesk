@@ -56,6 +56,7 @@
 #include <QAction>
 #include <QKeySequence>
 #include <QKeyEvent>
+#include <QContextMenuEvent>
 #include <QFileDialog>
 #include <QSaveFile>
 #include <QSet>
@@ -88,6 +89,91 @@ QString elapsed(qint64 ns) {
 }
 QString hexText(const QByteArray &b) {
     return hexBytes(b);
+}
+// Some Qt platform font databases (including the Windows offscreen
+// FreeType backend) can resolve FixedFont to a proportional face. Validate
+// the actually resolved ASCII metrics, not just a requested family name.
+// Cache the choice for the current interface font: no family scan per cell.
+QFont traceFixedFont() {
+    struct Cache { QFont interfaceFont, chosen; bool ready = false; };
+    static Cache cache;
+    const QFont interfaceFont = QApplication::font();
+    if (cache.ready && cache.interfaceFont == interfaceFont) return cache.chosen;
+    const auto sized = [&](QFont font) {
+        if (interfaceFont.pointSizeF() > 0) font.setPointSizeF(interfaceFont.pointSizeF());
+        else if (interfaceFont.pixelSize() > 0) font.setPixelSize(interfaceFont.pixelSize());
+        return font;
+    };
+    const auto verified = [](const QFont &font) {
+        const QFontMetricsF metrics(font);
+        const qreal advance = metrics.horizontalAdvance(QLatin1Char('0'));
+        if (advance <= 0) return false;
+        for (const QChar c : QStringLiteral("0123456789ABCDEFabcdefxX .+-"))
+            if (!metrics.inFont(c) || qAbs(metrics.horizontalAdvance(c) - advance) >= 0.15)
+                return false;
+        return true;
+    };
+    const QFont system = sized(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    QFont chosen = system;
+    if (!verified(chosen)) {
+        const auto installed = QFontDatabase::families();
+        QStringList candidates;
+        const QStringList preferred{
+            QStringLiteral("Consolas"), QStringLiteral("Cascadia Mono"),
+            QStringLiteral("DejaVu Sans Mono"), QStringLiteral("Liberation Mono"),
+            QStringLiteral("Menlo"), QStringLiteral("Monaco"), QStringLiteral("Courier New"),
+            QStringLiteral("Noto Sans Mono"), QStringLiteral("Ubuntu Mono"),
+            QStringLiteral("Roboto Mono"), QStringLiteral("JetBrains Mono"),
+            QStringLiteral("Fira Code"), QStringLiteral("IBM Plex Mono"),
+            QStringLiteral("Source Code Pro"), QStringLiteral("Inconsolata")};
+        for (const auto &name : preferred)
+            for (const auto &family : installed)
+                if (family.compare(name, Qt::CaseInsensitive) == 0 && !candidates.contains(family))
+                    candidates.append(family);
+        for (const auto &family : installed)
+            if (QFontDatabase::isFixedPitch(family) && !candidates.contains(family))
+                candidates.append(family);
+        bool found = false;
+        for (const auto &family : candidates) {
+            QFont trial = system;
+            trial.setFamily(family);
+            trial.setStyleHint(QFont::Monospace);
+            trial.setFixedPitch(true);
+            if (verified(trial)) {
+                chosen = trial;
+                found = true;
+                break;
+            }
+        }
+        // No suitable installed face: keep the platform fallback readable at
+        // the selected size, without claiming that it is verified monospace.
+        if (!found) qWarning("Trace: no installed fixed-width face passed ASCII glyph checks");
+    }
+    cache = {interfaceFont, chosen, true};
+    return cache.chosen;
+}
+// Native qwindows may keep class-specific widget defaults even after
+// QApplication::setFont and a stylesheet refresh. Trace's ordinary cells and
+// header must follow the same user size as its fixed-width numeric cells.
+void syncTraceTableTextSize(QTableView *table) {
+    const QFont requested = QApplication::font();
+    const auto match = [&](QWidget *widget) {
+        if (!widget) return;
+        QFont current = widget->font();
+        if (requested.pointSizeF() > 0 && current.pointSizeF() != requested.pointSizeF()) {
+            current.setPointSizeF(requested.pointSizeF());
+            widget->setFont(current);
+        } else if (requested.pointSizeF() <= 0 && requested.pixelSize() > 0 &&
+                   current.pixelSize() != requested.pixelSize()) {
+            current.setPixelSize(requested.pixelSize());
+            widget->setFont(current);
+        }
+    };
+    // Retain each actual family's style and all existing row/column geometry.
+    match(table);
+    match(table->viewport());
+    match(table->horizontalHeader());
+    match(table->horizontalHeader()->viewport());
 }
 QString frameId(quint32 id) {
     return formatId(id);
@@ -593,7 +679,7 @@ class TraceModel : public QAbstractTableModel {
             return r.gap;
         if (role == Qt::FontRole) {
             if (c == 0 || c == 3 || c == 8 || (c >= 10 && c <= 20))
-                return QFontDatabase::systemFont(QFontDatabase::FixedFont);
+                return traceFixedFont();
             return {};
         }
         if (role == Qt::ForegroundRole) {
@@ -615,15 +701,14 @@ class TraceModel : public QAbstractTableModel {
         if (role == Qt::ToolTipRole) {
             QString text =
                 QStringLiteral("原始事件 #%1 / 来源 %2 / 源序号 %3 / epoch %4\n%5：%6 ns\n设备时间：%7\n%8")
-                    .arg(e.seq)
-                    .arg(e.sourceKey)
-                    .arg(e.sourceSeq)
-                    .arg(e.epoch)
-                    .arg(observation::timeLabel(timeHub_))
-                    .arg(e.monoNs)
-                    .arg(e.deviceTimestampNs >= 0 ? QString::number(e.deviceTimestampNs)
-                                                  : QStringLiteral("未知"))
-                    .arg(hexText(e.can.data));
+                    // Substitute once: a valid literal source like A%1
+                    // must never become a placeholder for a later field.
+                    .arg(QString::number(e.seq), e.sourceKey, QString::number(e.sourceSeq),
+                         QString::number(e.epoch), observation::timeLabel(timeHub_),
+                         QString::number(e.monoNs),
+                         e.deviceTimestampNs >= 0 ? QString::number(e.deviceTimestampNs)
+                                                  : QStringLiteral("未知"),
+                         hexText(e.can.data));
             if (observation::historical(timeHub_)) {
                 text += QStringLiteral("\n%1 · %2\n%3")
                             .arg(observation::direction(timeHub_, e.tx),
@@ -1324,6 +1409,12 @@ class TraceView final : public QTableView {
         viewport()->update();
     }
   protected:
+    bool event(QEvent *event) override {
+        return keyboardContext(event) || QTableView::event(event);
+    }
+    bool viewportEvent(QEvent *event) override {
+        return keyboardContext(event) || QTableView::viewportEvent(event);
+    }
     bool eventFilter(QObject *watched, QEvent *event) override {
         // Only measured after Qt finishes laying out the child header,
         // scroll bars and style frame. Resizes and live font/theme changes
@@ -1343,6 +1434,28 @@ class TraceView final : public QTableView {
         positionDetails();
     }
   private:
+    bool keyboardContext(QEvent *event) {
+        if (event->type() != QEvent::ContextMenu ||
+            static_cast<QContextMenuEvent *>(event)->reason() != QContextMenuEvent::Keyboard)
+            return false;
+        // Qt can deliver keyboard context with the pointer on another row
+        // or without any row coordinate. Operate on the current row only.
+        event->accept();
+        auto anchor = currentIndex();
+        if (!anchor.isValid()) return true;
+        if (isColumnHidden(anchor.column())) {
+            const auto columns = visibleTraceColumns(this);
+            if (columns.isEmpty()) return true;
+            anchor = model()->index(anchor.row(), columns.first());
+        }
+        scrollTo(anchor, QAbstractItemView::EnsureVisible);
+        const auto cell = visualRect(anchor).intersected(viewport()->rect());
+        // Reuse the existing row menu, with the exact selected row and the
+        // same strict source/generation checks. Mouse behavior is unchanged.
+        if (cell.isValid() && indexAt(cell.center()).row() == anchor.row())
+            emit customContextMenuRequested(cell.center());
+        return true;
+    }
     void scheduleDetailFit() {
         if (detailFitPending_ || !expanded_.isValid() || !details_ || details_->isHidden()) return;
         detailFitPending_ = true;
@@ -1767,6 +1880,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     table_->setObjectName("traceTable");
     auto *traceHeader = new TraceHeader(table_);
     table_->setHorizontalHeader(traceHeader);
+    syncTraceTableTextSize(table_);
     table_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     table_->setShowGrid(false);
     table_->setModel(proxy_);
@@ -2054,6 +2168,7 @@ void TracePanel::refreshStatus() {
     refreshCompactSummary(cursor);
 }
 void TracePanel::refreshTheme() {
+    syncTraceTableTextSize(table_);
     refreshToolIcons(this);
     statusTone(filterStatus_, !proxy_->error().isEmpty());
     statusTone(status_, !proxy_->error().isEmpty());
@@ -3849,6 +3964,16 @@ void TerminalPanel::consume(const RawEvent &e) {
         st.firstNs = e.monoNs;
         st.fragments.clear();
     }
+    // When the old buffer exactly fills the segment, a later incoming
+    // fragment may contribute no bytes to the first forced segment. Preserve
+    // its true prior end and refs until we know whether a delimiter wins.
+    bool previousOnly = st.pending.size() == PendingLimit;
+    RawEvent previousEnd;
+    QVector<quint64> previousRefs;
+    if (previousOnly) {
+        previousEnd = st.lastEvent;
+        previousRefs = st.fragments;
+    }
     st.lastSeq = e.seq;
     st.lastArrivalMs = arrivalClock_.elapsed();
     st.lastEvent = e;
@@ -3860,6 +3985,9 @@ void TerminalPanel::consume(const RawEvent &e) {
         int at = st.pending.indexOf(delim);
         if (at < 0)
             break;
+        // The delimiter (including CRLF across two fragments) belongs to
+        // this completed row. Any remainder starts in the current event.
+        previousOnly = false;
         QByteArray line = st.pending.left(at);
         st.pending.remove(0, at + delim.size());
         if (delim == "\n" && line.endsWith('\r'))
@@ -3876,12 +4004,19 @@ void TerminalPanel::consume(const RawEvent &e) {
         st.firstNs = e.monoNs;
     }
     while (st.pending.size() > PendingLimit) {
-        appendLine(e, prefix, st.pending.left(PendingLimit), e.seq, true, st.fragments, QString(),
+        const auto &endEvent = previousOnly ? previousEnd : e;
+        const auto &refs = previousOnly ? previousRefs : st.fragments;
+        appendLine(endEvent, prefix, st.pending.left(PendingLimit), endEvent.seq, true, refs, QString(),
                    st.firstNs);
         st.pending.remove(0, PendingLimit);
+        previousOnly = false;
         st.fragments.clear();
+        // Before this addition the pending buffer was at most PendingLimit.
+        // All remaining bytes therefore come from this incoming event.
         if (!st.pending.isEmpty())
             st.fragments.append(e.seq);
+        st.firstSeq = e.seq;
+        st.firstNs = e.monoNs;
     }
 }
 void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByteArray &b, quint64 seq,

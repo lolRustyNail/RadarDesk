@@ -184,6 +184,7 @@ bool CanRxController::start(const CanRxConfig &config, QString *error) {
         return reject(why);
     }
     worker->hubGeneration = m_hub->externalCanGeneration();
+    m_cleanupReservationRetained = false;
     m_counters = {};
     m_accounted = 0;
     m_error.clear();
@@ -224,11 +225,16 @@ bool CanRxController::clearCompletedSessionDiagnostics() {
         return false;
     m_error.clear();
     m_detail.clear();
+    m_cleanupReservationRetained = false;
     m_counters = {};
     m_accounted = 0;
     setState(CanRxState::Idle);
     emit countersChanged();
     return true;
+}
+bool CanRxController::cleanupRestartRequired() const {
+    return m_cleanupReservationRetained && m_state == CanRxState::Fault && !m_worker &&
+           m_hub && m_hub->externalCanActive();
 }
 bool CanRxController::activeSession() const {
     return m_worker && m_worker->active;
@@ -551,6 +557,10 @@ void CanRxController::drain() {
         if (m_thread.joinable())
             m_thread.join();
         m_worker.reset();
+        // Record the actual typed completion result for presentation. A
+        // generic old open error and another Hub reservation are not proof
+        // of this controller's cleanup failure.
+        m_cleanupReservationRetained = cleanupFailed;
         // Preserve last physical capture, leave idle only after backend cleanup.
         if (m_hub && !cleanupFailed)
             m_hub->endExternalCan();

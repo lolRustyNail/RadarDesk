@@ -1,3 +1,10 @@
+# RadarDesk 0.10.25-preview — Trace readability, bookmark origin and terminal line provenance
+
+- Fixed-width Trace cells follow the interface text size. Source names containing percent signs remain literal. A keyboard row menu copies the selected frame's complete HEX, independent of pointer position.
+- Activating a bookmark reveals its original window title on the free canvas if it was off screen. A reachable source stays in place; saved geometry and original frame identity are preserved.
+- At the 64 KiB partial-line boundary, the serial terminal now associates the prior row with its actual last contributing fragment, not the next event.
+- The device panel recommends a restart only for a CAN cleanup fault with resources still reserved. Ordinary released errors do not imply a restart; connection and TX remain explicit.
+
 # RadarDesk 0.10.24-preview — Responsive replay exports and visible Trace sources
 
 - Save a fault window from a native offline replay without blocking the workbench; cancel before the result is published. A source change, mismatched revision or existing destination prevents publication. Live, ASC and CSV exports keep their existing behavior. [Fault-window scope](docs/FAULT_WINDOW_PROVENANCE.md)

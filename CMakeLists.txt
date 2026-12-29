@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.24 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.25 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -294,6 +294,10 @@ if(BUILD_TESTING)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
     set_tests_properties(trace_window_load_tests PROPERTIES TIMEOUT 90)
+    add_executable(terminal_overflow_provenance_tests tests/terminal_overflow_provenance_test.cpp)
+    target_link_libraries(terminal_overflow_provenance_tests PRIVATE radardesk_ui)
+    add_test(NAME terminal_overflow_provenance_tests COMMAND terminal_overflow_provenance_tests)
+    set_tests_properties(terminal_overflow_provenance_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 45)
     add_test(NAME tx_draft_project_gui COMMAND RadarDesk --tx-draft-exchange-audit --window-size 900x520
              --theme dark --font-size 11 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx-draft")
     set_tests_properties(tx_draft_project_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
@@ -309,6 +313,19 @@ if(BUILD_TESTING)
     set_tests_properties(terminal_wrap_cache_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     set_tests_properties(terminal_wrap_cache_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 120)
+
+    add_executable(trace_payload_font_tests tests/trace_payload_font_test.cpp)
+    target_link_libraries(trace_payload_font_tests PRIVATE radardesk_ui)
+    add_test(NAME trace_payload_font_gui COMMAND trace_payload_font_tests --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-payload-font-light")
+    add_test(NAME trace_payload_font_hidpi COMMAND trace_payload_font_tests --dark --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-payload-font-dark")
+    set_tests_properties(trace_payload_font_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
+    set_tests_properties(trace_payload_font_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
+    if(WIN32)
+        add_test(NAME trace_payload_font_native_windows COMMAND trace_payload_font_tests --dark
+                 --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-payload-font-native-windows")
+        set_tests_properties(trace_payload_font_native_windows PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 60)
+    endif()
 
     add_executable(trace_source_identity_tests tests/trace_source_identity_test.cpp)
     target_link_libraries(trace_source_identity_tests PRIVATE radardesk_ui)

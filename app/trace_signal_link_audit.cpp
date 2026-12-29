@@ -9,6 +9,8 @@
 #include <QAction>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QDockWidget>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QDebug>
@@ -18,6 +20,7 @@
 #include <QFile>
 #include <QKeyEvent>
 #include <QJsonDocument>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
@@ -26,6 +29,9 @@
 #include <QScrollBar>
 #include <QTableView>
 #include <QTableWidget>
+#include <QTextBrowser>
+#include <QToolTip>
+#include <QHelpEvent>
 #include <QTemporaryDir>
 #include <QTimer>
 namespace rd {
@@ -395,6 +401,122 @@ int runTraceSignalLinkAudit(MainWindow &w, const QString &screens) {
               scope->seriesCount() == 1 && locked(),
           "captured TX values are preview-only, never offered as an RX curve or a send");
     close(d);
+    // A real maximum-length read-only FD capture. Mouse context belongs to
+    // the row at the pointer; keyboard context belongs to the selected row
+    // independently of pointer location. Distinct first/last bytes expose
+    // an incorrect row immediately, including the bytes clipped by a narrow pane.
+    const auto fdLog=tmp.filePath("keyboard-fd64.jsonl");
+    EventHub fdFixture;
+    if(!check(fdFixture.startRecording(fdLog,&err),"start isolated 64B recording"))return 1;
+    QByteArray bytesA,bytesB;
+    for(int i=0;i<64;++i){bytesA.append(char(i));bytesB.append(char(255-i));}
+    for(const auto &data:{bytesA,bytesB}){
+        RawEvent e;e.channel="CAN0";e.can.id=0x456;e.can.fd=true;e.can.brs=true;e.can.data=data;
+        fdFixture.injectMock(e);settle(5);
+    }
+    fdFixture.stopRecording();
+    const auto fdDigest=hash(fdLog);
+    if(!check(!fdDigest.isEmpty() && w.openReplayAt(fdLog,&err) && w.hub()->snapshot().size()==2 &&
+              w.bindWorkspaceView(readerId,"replay:CAN0",&err)&&locked(),
+              "strict reopen of two exact 64B RX rows, still locked"))return 1;
+    auto *fdPane=w.findChild<QWidget *>("workspacePane_"+readerId);
+    auto *fdTrace=fdPane?fdPane->findChild<TracePanel *>():nullptr;
+    auto *fdTable=fdPane?fdPane->findChild<QTableView *>("traceTable"):nullptr;
+    if(!check(fdTrace&&fdTable,"actual independent FD receive table"))return 1;
+    fdTrace->showAggregate(false);w.showWorkspaceView(readerId);settle(50);
+    auto *inspectorDock=w.findChild<QDockWidget *>("propertyDock");
+    auto *inspector=w.findChild<QTextBrowser *>("eventInspector");
+    auto *copyHex=w.findChild<QPushButton *>("inspectorCopyHex");
+    if(!check(inspectorDock&&inspector&&copyHex,"real original-event inspector and HEX button"))return 1;
+    inspectorDock->show();inspectorDock->raise();settle(40);
+    const auto observed=w.hub()->snapshot();
+    const auto seqA=observed.at(0).seq,seqB=observed.at(1).seq;
+    auto rowIndex=[&](quint64 seq){
+        for(int r=0;r<fdTable->model()->rowCount();++r){
+            auto ix=fdTable->model()->index(r,0);
+            if(ix.data(Qt::UserRole+1).toULongLong()==seq)return ix;
+        }
+        return QModelIndex{};
+    };
+    const auto ixA=rowIndex(seqA),ixB=rowIndex(seqB);
+    if(!check(ixA.isValid()&&ixB.isValid(),"both full-length rows visible in the model"))return 1;
+    auto select=[&](const QModelIndex &ix){
+        fdTable->setFocus();fdTable->setCurrentIndex(ix);
+        fdTable->selectionModel()->select(ix,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        fdTable->scrollTo(ix,QAbstractItemView::EnsureVisible);
+        settle(25);
+        return fdTable->currentIndex().data(Qt::UserRole+1)==ix.data(Qt::UserRole+1)&&w.selectedSeq()==ix.data(Qt::UserRole+1).toULongLong();
+    };
+    auto hitPos=[&](const QModelIndex &ix){
+        fdTable->scrollTo(ix,QAbstractItemView::EnsureVisible);settle(15);
+        return fdTable->visualRect(ix).intersected(fdTable->viewport()->rect()).center();
+    };
+    const QString sentinel=QStringLiteral("clipboard fixture sentinel");
+    auto copyFromContext=[&](QContextMenuEvent::Reason reason,const QPoint &point){
+        QApplication::clipboard()->setText(sentinel);
+        bool chosen=false;
+        QTimer pick,guard;pick.setInterval(15);guard.setSingleShot(true);
+        QObject::connect(&guard,&QTimer::timeout,&guard,[]{
+            if(auto *m=qobject_cast<QMenu *>(QApplication::activePopupWidget()))m->hide();
+        });
+        QObject::connect(&pick,&QTimer::timeout,&pick,[&]{
+            auto *m=qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if(!m)return;
+            for(auto *a:m->actions())if(a->text()==QStringLiteral("复制完整 HEX")){
+                chosen=true;pick.stop();m->setActiveAction(a);key(m,Qt::Key_Return);return;
+            }
+        });
+        pick.start();guard.start(1000);
+        QContextMenuEvent context(reason,point,fdTable->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(fdTable->viewport(),&context);
+        pick.stop();guard.stop();settle(15);
+        return qMakePair(chosen,QApplication::clipboard()->text());
+    };
+    const QString rawA=hexBytes(bytesA),rawB=hexBytes(bytesB);
+    if(!check(select(ixA)&&copyHex->isVisible()&&copyHex->isEnabled()&&
+              inspector->toPlainText().contains(rawA)&&inspector->toPlainText().contains(QStringLiteral("64")),
+              "selected older 64B frame shows full original data in the real inspector"))return 1;
+    QApplication::clipboard()->setText(sentinel);copyHex->click();settle();
+    check(QApplication::clipboard()->text()==rawA,"actual Inspector HEX copies all 64 bytes of selected older row");
+    const QPoint pointerA=hitPos(ixA),pointerB=hitPos(ixB);
+    if(!check(fdTable->indexAt(pointerA).data(Qt::UserRole+1).toULongLong()==seqA&&
+              fdTable->indexAt(pointerB).data(Qt::UserRole+1).toULongLong()==seqB,
+              "mouse locations point at two distinct visible rows"))return 1;
+    const auto mouseA=copyFromContext(QContextMenuEvent::Mouse,pointerA);
+    const auto mouseB=copyFromContext(QContextMenuEvent::Mouse,pointerB);
+    check(mouseA.first&&mouseA.second==rawA&&mouseB.first&&mouseB.second==rawB,
+          "actual mouse menus copy exact full 64B of each pointed-to row");
+    if(!check(select(ixA),"restore keyboard focus to the older row while pointer context can refer to another"))return 1;
+    const auto keyboardOther=copyFromContext(QContextMenuEvent::Keyboard,pointerB);
+    check(keyboardOther.first&&keyboardOther.second==rawA,
+          "keyboard context must copy the selected row, not a different row underneath the pointer");
+    QPoint blank(-1,-1);
+    for(int y=fdTable->viewport()->height()-2;y>=0;--y){
+        const QPoint p(pointerA.x(),y);
+        if(!fdTable->indexAt(p).isValid()){blank=p;break;}
+    }
+    check(select(ixA),"keep selected older row before keyboard context without a row under pointer");
+    const auto keyboardBlank=copyFromContext(QContextMenuEvent::Keyboard,blank);
+    check(keyboardBlank.first&&keyboardBlank.second==rawA,
+          "keyboard context still reaches full HEX with no row underneath the pointer");
+    const auto mouseBlank=copyFromContext(QContextMenuEvent::Mouse,blank);
+    check(!mouseBlank.first&&mouseBlank.second==sentinel,"mouse on blank area must not act on the previously selected row");
+    fdTable->clearSelection();fdTable->setCurrentIndex(QModelIndex{});
+    const auto keyboardNone=copyFromContext(QContextMenuEvent::Keyboard,pointerB);
+    check(!keyboardNone.first&&keyboardNone.second==sentinel,
+          "keyboard context with no valid current row cannot copy an arbitrary pointer row");
+    check(select(ixA),"restore exact old event for visible tooltip");
+    const auto tooltipIndex=fdTable->model()->index(ixA.row(),3);
+    const auto tipPos=hitPos(tooltipIndex);
+    const auto tip=tooltipIndex.data(Qt::ToolTipRole).toString();
+    QHelpEvent hover(QEvent::ToolTip,tipPos,fdTable->viewport()->mapToGlobal(tipPos));
+    QApplication::sendEvent(fdTable->viewport(),&hover);settle(15);
+    check(tip.contains(rawA)&&QToolTip::text()==tip,"actual row hover keeps every original payload byte");
+    QToolTip::hideText();
+    if(!screens.isEmpty())check(w.grab().save(QDir(screens).filePath("rx-keyboard-fd64.png")),
+                                "actual narrow-window 64B receive/inspector screenshot");
+    check(hash(fdLog)==fdDigest&&hash(log)==digest&&w.selectedSeq()==seqA&&locked(),
+          "all original recordings unchanged, no hardware or output permission");
     qInfo() << "RX SIGNAL LINK" << checks << (pass ? "ALL PASS" : "FAIL");
     return pass ? 0 : 1;
 }

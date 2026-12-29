@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MIT
 #include "app/cross_format_audit.h"
+#include "app/bookmark_identity_audit.h"
 #include "app/mainwindow.h"
 #include "app/fault_window_async_audit.h"
 #include "drivers/can_device_panel.h"
 #include "tests/bookmark_identity_fixture.h"
 #include "ui/session_manager.h"
 #include "ui/trace_terminal.h"
+#include "ui/theme.h"
 #include <QAction>
+#include <QClipboard>
+#include <QContextMenuEvent>
+#include <QMenu>
+#include <QStyledItemDelegate>
 #include <QMouseEvent>
 #include <QHelpEvent>
 #include <QToolTip>
@@ -65,6 +71,11 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
     const auto privateStages = [&] {
         return QDir(dir.path()).entryList({".radardesk-*.part"}, QDir::Files | QDir::Hidden);
     };
+    const bool joinedFault=qEnvironmentVariableIntValue("RADARDESK_AUDIT_TRACE_MODE_FAULT_WINDOW")==1;
+    // Only the combined scenario uses literal placeholders; retain every
+    // original golden fixture, snapshot and CSV expectation when not opted in.
+    const QString sourceA=joinedFault?QStringLiteral("synthetic/1:%1|A"):QStringLiteral("synthetic/1:|A");
+    const QString sourceB=joinedFault?QStringLiteral("synthetic/1:%12|B"):QStringLiteral("synthetic/1:|B");
     constexpr int Frames = 640, Groups = 16;
     constexpr qint64 Last = (Frames - 1) / 2 * 1000000LL;
     const auto native = path("complete-native.jsonl"), parked = path("parked-original.jsonl");
@@ -85,7 +96,7 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
         const QByteArray bytes(fd ? 12 : 2, char(i/Groups+group));
         QJsonObject row{
             {"type","event"},{"seq",QString::number(seq)},{"monoNs",stamp},{"captureMonoNs",stamp},
-            {"deviceTimestampNs","-1"},{"sourceKey",group&1?"synthetic/1:|A":"synthetic/1:|B"},
+            {"deviceTimestampNs","-1"},{"sourceKey",group&1?sourceA:sourceB},
             {"sourceSeq",QString::number(i+1)},{"epoch","1"},{"txOwner","0"},
             {"channel",group&2?"CAN1":"CAN0"},{"serial",false},{"tx",false},
             {"data64",QString::fromLatin1(bytes.toBase64())},{"id",801},{"fd",fd},{"extended",ext},
@@ -177,7 +188,6 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
     auto *table = trace.findChild<QTableView *>("traceTable");
     if (!ck(table && w.openReplayAt(native,&error) && wait([&]{return table->model()->rowCount()==Frames;}),
             "strictly open native archive into actual Trace table")) return 1;
-    const bool joinedFault=qEnvironmentVariableIntValue("RADARDESK_AUDIT_TRACE_MODE_FAULT_WINDOW")==1;
     const auto traceMatches = [&](bool grouped) {
         auto *model = table->model();
         if (model->rowCount() != (grouped ? Groups : Frames)) return false;
@@ -197,7 +207,7 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
             if (grouped && joinedFault) {
                 const auto identity = model->index(r,3);
                 const auto full = e["sourceKey"].toString();
-                const auto other = full.endsWith("|A") ? QStringLiteral("synthetic/1:|B") : QStringLiteral("synthetic/1:|A");
+                const auto other = full==sourceA ? sourceB : sourceA;
                 for (int role : {int(Qt::ToolTipRole), int(Qt::AccessibleTextRole), int(Qt::AccessibleDescriptionRole)}) {
                     const auto shown=identity.data(role).toString();
                     if (!shown.contains(full) || shown.contains(other)) return false;
@@ -239,7 +249,7 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
                 if(seen.contains(seq)||!latest.contains(seq)||!expected.contains(seq))return false;
                 seen.insert(seq);
                 const auto e=expected.value(seq);const auto src=e["sourceKey"].toString();
-                const auto other=src.endsWith("|A")?QStringLiteral("synthetic/1:|B"):QStringLiteral("synthetic/1:|A");
+                const auto other=src==sourceA?sourceB:sourceA;
                 if(e["channel"]!="CAN0"||m->index(r,11).data().toString()!=src)return false;
                 const auto id=m->index(r,3);
                 for(int role:{int(Qt::ToolTipRole),int(Qt::AccessibleTextRole),int(Qt::AccessibleDescriptionRole)}){
@@ -250,6 +260,21 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
             return true;
         };
         if(!ck(wait(embeddedSources),"current main-window Trace exposes both full identities in its 8 independent CAN0 rows"))return 1;
+        // Check the rendered delegate font in this very workbench, not just
+        // the application's nominal size. Only change the isolated audit UI.
+        class FontProbe final : public QStyledItemDelegate {
+          public:
+            QFont resolved(QTableView &v,const QModelIndex &idx) const {
+                QStyleOptionViewItem opt; opt.initFrom(&v);opt.widget=&v;opt.font=v.font();
+                opt.rect=v.visualRect(idx);initStyleOption(&opt,idx);return opt.font;
+            }
+        } font;
+        auto cellsFollow=[&](int pt) {
+            theme::setInterfacePointSize(*qApp,pt);trace.refreshTheme();attached->refreshTheme();qApp->processEvents();
+            for(int c:{0,3,8,10})if(!qFuzzyCompare(font.resolved(*grid,grid->model()->index(0,c)).pointSizeF(),qreal(pt)))return false;
+            return embeddedSources()&&replayLocked();
+        };
+        if(!ck(cellsFollow(9)&&cellsFollow(11),"in the same read-only scene, representative time/ID/HEX/sequence follow 9 and 11 point settings without altering literal percent source")) return 1;
         const auto cell=grid->model()->index(0,3);
         const auto chosen=grid->model()->index(0,10).data().toULongLong();
         grid->scrollTo(cell);qApp->processEvents();
@@ -262,6 +287,34 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
             QApplication::sendEvent(grid->viewport(),&mouse);
         }
         if(!ck(wait([&]{return w.selectedSeq()==chosen;}),"actual representative click pins its own sparse sequence"))return 1;
+        // A keyboard row context must still refer to the selected
+        // representative when the pointer coordinates are on a different one.
+        const auto otherCell=grid->model()->index(1,3);
+        const QPoint otherPoint=grid->visualRect(otherCell).intersected(grid->viewport()->rect()).center();
+        const auto otherSeq=otherCell.data(Qt::UserRole+1).toULongLong();
+        const auto originalHex=[&](quint64 seq){return hexBytes(QByteArray::fromBase64(expected.value(seq)["data64"].toString().toLatin1()));};
+        if(!ck(otherSeq!=chosen && expected.contains(otherSeq) && originalHex(chosen)!=originalHex(otherSeq) &&
+              grid->indexAt(otherPoint).row()==1 && grid->currentIndex().row()==0,
+              "distinct pointer and selected representatives before keyboard copy"))return 1;
+        QApplication::clipboard()->setText(QStringLiteral("synthetic audit sentinel"));
+        bool copied=false;
+        QTimer choose,closePopup;choose.setInterval(10);closePopup.setSingleShot(true);
+        QObject::connect(&closePopup,&QTimer::timeout,&closePopup,[]{
+            if(auto *menu=qobject_cast<QMenu *>(QApplication::activePopupWidget()))menu->close();
+        });
+        QObject::connect(&choose,&QTimer::timeout,&choose,[&]{
+            auto *menu=qobject_cast<QMenu *>(QApplication::activePopupWidget());if(!menu)return;
+            for(auto *action:menu->actions())if(action->text()==QStringLiteral("复制完整 HEX")){
+                copied=true;choose.stop();menu->setActiveAction(action);
+                for(auto t:{QEvent::KeyPress,QEvent::KeyRelease}){QKeyEvent e(t,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(menu,&e);}
+                return;
+            }
+        });
+        choose.start();closePopup.start(1500);
+        QContextMenuEvent kb(QContextMenuEvent::Keyboard,otherPoint,grid->viewport()->mapToGlobal(otherPoint));
+        QApplication::sendEvent(grid->viewport(),&kb);choose.stop();closePopup.stop();
+        if(!ck(copied && QApplication::clipboard()->text()==originalHex(chosen) && w.selectedSeq()==chosen &&
+              embeddedSources() && replayLocked(), "real keyboard HEX copies chosen row with literal source / 11pt glyphs / Normal draft locked despite pointer on distinct bytes"))return 1;
         const qint64 anchor=expected.value(chosen)["monoNs"].toString().toLongLong();
         const auto sourceBefore=fx::sha(native);
         const auto sharedHold=[&]{return replayLocked()&&traceMatches(true)&&embeddedSources()&&!w.updateInstallIdle();};
@@ -278,7 +331,20 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
                screenshot(w,"actual-mode-trace-fault.png"),"actual post-export ID cell hover exposes its original full source"))return 1;
         if(!ck(w.removeWorkspaceView(viewKey),"remove only the temporary audit Trace"))return 1;
         qInfo()<<"COMBINED MODE TRACE FAULT"<<(checks-failures)<<"/"<<checks;
-        return failures?1:0; // other .23 golden checks remain in their unchanged standalone run
+        if(failures)return 1;
+        // The original cross-workbench proof is now complete. Run the
+        // additional bookmark/draft interaction in *another* ordinary device-
+        // first workbench. Never repurpose the previous Hub, profile or file.
+        trace.hide();w.hide();qApp->processEvents();
+        constexpr char revealOpt[]="RADARDESK_AUDIT_BOOKMARK_MODE_REVEAL";
+        const auto oldOption=qgetenv(revealOpt);
+        struct RestoreOpt { const char *key; QByteArray old; ~RestoreOpt(){if(old.isNull())qunsetenv(key);else qputenv(key,old);} } restore{revealOpt,oldOption};
+        qputenv(revealOpt,"1");
+        MainWindow bookmarkWindow(nullptr,false,false);
+        bookmarkWindow.resize(w.size());bookmarkWindow.show();qApp->processEvents();
+        const auto bookmarkShots=captures.isEmpty()?QString{}:QDir(captures).filePath("bookmark-normal");
+        if(!bookmarkShots.isEmpty()&&!QDir().mkpath(bookmarkShots))return 1;
+        return runBookmarkIdentityAudit(bookmarkWindow,bookmarkShots); // standard standalone audits keep their original paths
     }
     const auto nativeCsv = path("complete-native.csv");
     if (!ck(saveFromMenu(nativeCsv) && fx::bytes(nativeCsv)==exactCsv && fx::bytes(nativeCsv).count("\r\n")==Frames+1,

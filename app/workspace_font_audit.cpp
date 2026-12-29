@@ -32,6 +32,10 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QStyleOptionToolButton>
+#include <QStyledItemDelegate>
+#include <QStyleOptionViewItem>
+#include <QFontMetricsF>
+#include <QtMath>
 #include <QImage>
 
 namespace rd {
@@ -41,6 +45,18 @@ void settle() {
     QApplication::processEvents();
     QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
 }
+// Resolve through the real Qt item-delegate font role, not a separate
+// glyph sample using only the surrounding widget's font.
+class ResolvedTraceFont final : public QStyledItemDelegate {
+  public:
+    QFont forCell(QTableView *table,const QModelIndex &index) const {
+        QStyleOptionViewItem option;
+        option.initFrom(table); option.widget=table; option.font=table->font();
+        option.rect=table->visualRect(index);
+        initStyleOption(&option,index);
+        return option.font;
+    }
+};
 QString visibleSample(const QString &text) {
     QString result;
     for (const auto c : text) {
@@ -241,6 +257,10 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                     else if (auto *button = qobject_cast<QAbstractButton *>(control)) rendered &= glyphs(button, button->text(), faces, weights, samples);
                     else if (auto *combo = qobject_cast<QComboBox *>(control)) rendered &= glyphs(combo, combo->currentText(), faces, weights, samples);
                     else if (auto *table = qobject_cast<QTableView *>(control)) {
+                        if (table->objectName()==QStringLiteral("traceTable"))
+                            check(table->font().pointSize()==pt && table->viewport()->font().pointSize()==pt &&
+                                  table->horizontalHeader()->font().pointSize()==pt,
+                                  "real Preferences change reaches visible Trace table, viewport and header");
                         auto *model = table->model();
                         for (int i=0; model && i<model->columnCount(); ++i)
                             if (!table->isColumnHidden(i)) rendered &= glyphs(table->horizontalHeader(),
@@ -293,6 +313,10 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
         for(int i=0;i<3;++i) {
             RawEvent e; e.channel="CAN0"; e.can.id=0x511+i;
             e.can.data=QByteArray::fromHex("0018A0FF7E09");
+            if(i==1){
+                e.can.fd=true;e.can.brs=true;
+                while(e.can.data.size()<64)e.can.data.append(char(e.can.data.size()));
+            }
             source.injectMock(e); // file fixture only, in a separate hub
         }
         QEventLoop drain; QTimer::singleShot(100,&drain,&QEventLoop::quit); drain.exec();
@@ -303,6 +327,40 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
         w.showWorkspaceView("trace");
         QEventLoop ready; QTimer::singleShot(140,&ready,&QEventLoop::quit); ready.exec();
         settle();
+        bool sawMaxFd=false;
+        ResolvedTraceFont resolved;
+        // Exercise the same MainWindow method used by Preferences > Apply
+        // on already-visible real Classic and maximum-length FD rows, and
+        // verify a decrease back to 9pt before restoring the final 11pt view.
+        for(const int pt:{9,10,11,9,11}){
+            w.setWorkbenchFontSize(pt);settle();
+            bool seenTrace=false, fontExact=true, fit=true;
+            for(auto *table:w.findChildren<QTableView *>("traceTable")){
+                if(!table->isVisibleTo(&w)||!table->model()||!table->model()->rowCount())continue;
+                seenTrace=true;auto *model=table->model();
+                fontExact &= table->font().pointSize()==pt && table->viewport()->font().pointSize()==pt &&
+                             table->horizontalHeader()->font().pointSize()==pt;
+                for(int row=0;row<model->rowCount();++row){
+                    sawMaxFd |= model->index(row,8).data(Qt::UserRole+6).toString().size()==128;
+                    for(int col:{0,3,8,9,10}){
+                        const auto font=resolved.forCell(table,model->index(row,col));
+                        const QFontMetricsF metrics(font,table->viewport());
+                        fontExact &= qAbs(font.pointSizeF()-pt)<0.11;
+                        fit &= table->rowHeight(row)>=qCeil(metrics.height());
+                        if(col!=9)
+                            fit &= qAbs(metrics.horizontalAdvance('0')-metrics.horizontalAdvance('F'))<0.15&&
+                                   qAbs(metrics.horizontalAdvance('0')-metrics.horizontalAdvance(' '))<0.15;
+                    }
+                }
+                qInfo().noquote()<<"REAL WORKBENCH TRACE POINTS"<<pt<<"table"<<table->font().pointSizeF()
+                                 <<"viewport"<<table->viewport()->font().pointSizeF()
+                                 <<"header"<<table->horizontalHeader()->font().pointSizeF()
+                                 <<"first row"<<table->rowHeight(0);
+            }
+            check(seenTrace&&fontExact&&fit,
+                  QStringLiteral("actual MainWindow sets/restores %1pt in Trace header, count and exact payload cells").arg(pt));
+        }
+        check(sawMaxFd,"actual MainWindow font audit includes unchanged full 64-byte CAN FD payload");
         bool sawBytes=false, rendered=true;
         QStringList faces,weights; int samples=0;
         for (auto *table : w.findChildren<QTableView *>("traceTable")) {

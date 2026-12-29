@@ -58,6 +58,7 @@
 #include <QFormLayout>
 #include <QAbstractItemView>
 #include <QScrollBar>
+#include <QMdiSubWindow>
 #include <QScreen>
 #include <QStyle>
 #include <QEventLoop>
@@ -151,6 +152,37 @@ QString replaySeekNotice(const EventHub *hub,const QString &detail) {
     // Only an actual unavailable replay source gets the short action hint;
     // cancellation and other failures retain their specific original message.
     return hub && hub->replayMode() && !hub->replayArchive()?replayInvalidationHint():detail;
+}
+// A named original bookmark view may be active but completely outside
+// QMdiArea's current viewport. Reveal a usable title area only for this
+// explicit navigation, preserving every saved logical rectangle and the
+// user's scroll position whenever the title is already reachable.
+void revealBookmarkSourceTitle(FreeWorkspaceCanvas *canvas,const QString &id) {
+    if(!canvas||!canvas->isVisible())return;
+    auto *window=canvas->window(id);
+    if(!window||!window->isVisible()||window->isMinimized()||window->isMaximized())return;
+    const auto viewport=canvas->viewport()->rect();
+    const auto box=window->geometry();
+    if(viewport.isEmpty()||box.isEmpty())return;
+    const int titleHeight=qMin(box.height(),qMax(16,window->style()->pixelMetric(QStyle::PM_TitleBarHeight,nullptr,window)));
+    const auto overlap=[](int a,int extent,int b,int available){
+        return qMax(0,qMin(a+extent,b+available)-qMax(a,b));
+    };
+    const auto shift=[](int first,int extent,int start,int available){
+        if(extent>available)return first-start; // oversized pane: reveal its leading edge/title
+        if(first<start)return first-start;
+        return qMax(0,first+extent-start-available);
+    };
+    // Evaluate each axis independently so an off-screen vertical title
+    // never causes an unrelated horizontal movement (or vice versa).
+    if(overlap(box.x(),box.width(),viewport.x(),viewport.width())<qMin(120,qMin(box.width(),viewport.width()))) {
+        auto *bar=canvas->horizontalScrollBar();
+        bar->setValue(bar->value()+shift(box.x(),box.width(),viewport.x(),viewport.width()));
+    }
+    if(overlap(box.y(),titleHeight,viewport.y(),viewport.height())<qMin(16,qMin(titleHeight,viewport.height()))) {
+        auto *bar=canvas->verticalScrollBar();
+        bar->setValue(bar->value()+shift(box.y(),box.height(),viewport.y(),viewport.height()));
+    }
 }
 bool sameLocalFile(const QString &a,const QString &b) {
     if (!localPathShape(a) || !localPathShape(b)) return false;
@@ -1643,19 +1675,38 @@ void MainWindow::activateTreeBookmark(QTreeWidgetItem *item) {
     const qint64 ns = markerTimes_.value(seq, -1);
     if (!seq || ns < 0)
         return;
-    // Preserve normal navigation even when it was not initiated with keyboard
-    // focus in the Explorer; that route must not request focus restoration.
-    if (!deviceFirst_ || !tree_->hasFocus() || QApplication::activeWindow() != this ||
-        QGuiApplication::applicationState() != Qt::ApplicationActive) {
-        goMarker(seq);
-        return;
-    }
     const bool replay = hub_->replayMode();
     const std::weak_ptr<const EventHub::ReplayArchive> archive = hub_->replayArchive();
     const QString file = markSession_;
     const quint64 before = sceneGeneration_;
+    const int treeX=tree_->horizontalScrollBar()->value(), treeY=tree_->verticalScrollBar()->value();
+    const auto navigate = [&] {
+        const auto result=goMarker(seq);
+        // Revealing a hidden source can rebuild the Explorer. A successful
+        // same-marker navigation must not shift the row beneath the second
+        // physical click of a double-click. Do not change ordinary tree
+        // refreshes, cancellations, stale sources or failed navigation.
+        const auto *current=tree_->currentItem();
+        if ((result==MarkerLocation::Cached||result==MarkerLocation::Sought) &&
+                sceneGeneration_==before+(result==MarkerLocation::Sought?1:0) &&
+                hub_->replayMode()==replay && (!replay||(archive.lock()&&archive.lock()==hub_->replayArchive())) &&
+                markSession_==file && selected_==seq && !selectedUnavailable_ && markerTimes_.value(seq,-1)==ns &&
+                current && current->isSelected() && current->data(0,Qt::UserRole).toString()==key) {
+            auto *horizontal=tree_->horizontalScrollBar();auto *vertical=tree_->verticalScrollBar();
+            horizontal->setValue(qBound(horizontal->minimum(),treeX,horizontal->maximum()));
+            vertical->setValue(qBound(vertical->minimum(),treeY,vertical->maximum()));
+        }
+        return result;
+    };
+    // Preserve normal navigation even when it was not initiated with keyboard
+    // focus in the Explorer; that route must not request focus restoration.
+    if (!deviceFirst_ || !tree_->hasFocus() || QApplication::activeWindow() != this ||
+        QGuiApplication::applicationState() != Qt::ApplicationActive) {
+        navigate();
+        return;
+    }
     auto guard = std::make_unique<BookmarkTreeFocusRestore>(this, tree_);
-    const auto result = goMarker(seq);
+    const auto result = navigate();
     if ((result != MarkerLocation::Cached && result != MarkerLocation::Sought) || guard->cancelled())
         return;
     const quint64 expectedScene = before + (result == MarkerLocation::Sought ? 1 : 0);
@@ -4792,6 +4843,7 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
             const auto m = workspaceViews_.constFind(origin);
             const bool visible = m->trace ? m->trace->revealEvent(seq, false)
                                : m->terminal ? m->terminal->revealLine(seq) : true;
+            if(freeWorkspaceMode_&&freeCanvas_)revealBookmarkSourceTitle(freeCanvas_,origin);
             selectedEventView_ = origin;
             if (!visible) statusBar()->showMessage(QStringLiteral("已打开书签来源窗口；事件 #%1 不在该窗口当前筛选、绑定或缓存中，未选择替代事件").arg(seq), 5500);
         } else if (!navigateExactCan(seq, false)) {
