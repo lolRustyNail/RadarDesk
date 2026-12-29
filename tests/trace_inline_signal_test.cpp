@@ -4,6 +4,8 @@
 #include <QApplication>
 #include <QDebug>
 #include <QEventLoop>
+#include <QDir>
+#include <QScrollBar>
 #include <QHeaderView>
 #include <QMouseEvent>
 #include <QPointer>
@@ -30,7 +32,9 @@ void clickMessage(QTableView *view) {
     const auto index = view->model()->index(0, 21);
     view->scrollTo(index);
     settle();
-    const QRect hit = view->visualRect(index).intersected(view->viewport()->rect());
+    auto rect = view->visualRect(index);
+    rect.setHeight(qMin(rect.height(), view->verticalHeader()->defaultSectionSize()));
+    const QRect hit = rect.intersected(view->viewport()->rect());
     check(!hit.isEmpty(), "mapped message name reachable through the actual table viewport");
     const QPoint local = hit.center(), global = view->viewport()->mapToGlobal(local);
     QMouseEvent down(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -43,7 +47,10 @@ void clickMessage(QTableView *view) {
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
-    theme::apply(app);
+    const bool dark = qEnvironmentVariableIsSet("RADARDESK_INLINE_DARK");
+    theme::apply(app, theme::Density::Compact, dark ? theme::Appearance::Dark : theme::Appearance::Light);
+    if (qEnvironmentVariableIsSet("RADARDESK_EXPECT_HIDPI"))
+        check(app.devicePixelRatio() > 1.24, "real scaled Qt fixture");
     EventHub hub;
     RawEvent frame;
     frame.seq = frame.sourceSeq = frame.epoch = 1;
@@ -55,8 +62,15 @@ int main(int argc, char **argv) {
         QPointer<TracePanel> panel = new TracePanel(&hub);
         panel->resize(990, 420);
         panel->setDbcNames("CAN0", {{0x321, "BodyStatus"}});
-        panel->setSignalDecoder([](const RawEvent &) -> QList<QStringList> {
-            return {QStringList{"BodySensor", "12.5", "m/s", "25", ""}};
+        int signalCount = 6;
+        panel->setSignalDecoder([&](const RawEvent &) -> QList<QStringList> {
+            QList<QStringList> rows;
+            for (int i = 0; i < signalCount; ++i)
+                rows.append(QStringList{QStringLiteral("BodySensor%1").arg(i), QString::number(i * .125),
+                                        "m/s", QString::number(i), i == 5
+                                            ? QStringLiteral("Synthetic status: sensor calibration in progress, pending in-memory alignment verification. ").repeated(2)
+                                            : QStringLiteral("OK")});
+            return rows;
         });
         panel->showAggregate(aggregate);
         panel->show();
@@ -66,11 +80,49 @@ int main(int argc, char **argv) {
         check(view && view->model()->rowCount() == 1, "synthetic raw/aggregate has one real frame");
         clickMessage(view);
         auto *inlineView = view->findChild<QTableWidget *>("traceInlineSignals");
-        check(inlineView && inlineView->isVisible() && inlineView->rowCount() == 1,
-              "real mouse click opens the inline DBC table");
-        theme::setInterfacePointSize(app, 11);
-        panel->resize(560, 420);
+        check(inlineView && inlineView->isVisible() && inlineView->rowCount() == 6,
+              "real mouse click opens the exact decoded signals, not extra capture rows");
+        const auto fitsVisibleRows = [&] {
+            return inlineView->rowViewportPosition(0) == 0 &&
+                   inlineView->viewport()->height() >=
+                       inlineView->rowViewportPosition(5) + inlineView->rowHeight(5);
+        };
+        for (int font : {9, 11, 10}) {
+            theme::setInterfacePointSize(app, font);
+            for (int requestedWidth : {990, 560}) {
+                panel->resize(requestedWidth, 420);
+                settle();
+                check(inlineView->isVisible() && fitsVisibleRows() &&
+                      !inlineView->verticalScrollBar()->isVisible() &&
+                      view->model()->rowCount() == 1,
+                      "last of six signals fully visible after live resize/font change; no vertical scroll");
+                if (requestedWidth == 560) {
+                    check(inlineView->horizontalScrollBar()->maximum() > 0,
+                          "long enumeration actually exercises a horizontal scroll bar");
+                    if (argc > 1 && font == 11 && aggregate) {
+                        QDir captures(QString::fromLocal8Bit(argv[1]));
+                        check(captures.mkpath(".") && panel->grab().save(captures.filePath("inline-signals.png")),
+                              "actual scaled, themed aggregate widget screenshot recorded");
+                    }
+                }
+            }
+        }
+        clickMessage(view);
+        check(inlineView->isHidden() && view->rowHeight(0) == view->verticalHeader()->defaultSectionSize(),
+              "collapse removes all expanded row geometry");
+        signalCount = 9;
+        clickMessage(view);
+        check(inlineView->rowCount() == 9 && fitsVisibleRows() &&
+              inlineView->viewport()->height() < inlineView->rowViewportPosition(6) + inlineView->rowHeight(6) &&
+              inlineView->verticalScrollBar()->maximum() > 0,
+              "long signal lists stay capped at six full rows and scroll");
+        inlineView->scrollToBottom();
         settle();
+        check(inlineView->rowViewportPosition(8) >= 0 &&
+              inlineView->rowViewportPosition(8) + inlineView->rowHeight(8) <= inlineView->viewport()->height(),
+              "last signal in a long list reachable and fully visible");
+        check(view->model()->rowCount() == 1 && view->model()->index(0, 8).data().toString() == hexBytes(frame.can.data) &&
+              !hub.externalCanActive() && !hub.txArmed(), "layout changes preserve original bytes and offline state");
         // Deleting a visible native panel hides its header during QWidget's
         // base destructor. In a checked Qt build this aborted when a slot
         // still targeted the already-destructed TracePanel.
