@@ -1111,12 +1111,19 @@ try {
 } finally { foreach ($key in $many) { Remove-Item -LiteralPath $key } }
 Assert-PriorPreserved
 # Deployment /S uses its original default path even with a good prior version.
+# $installed is rebound to the earlier custom-install launch fixture.
+# Derive this deployment's expected location from the immutable default base.
+$silentDefault=Join-Path $base $version
 Run-Setup $setup 'silent-with-valid-prior' 0
 $silentEntry=Get-ItemProperty -LiteralPath $reg
-if ($silentEntry.InstallLocation -ine $installed -or
+if ($silentEntry.InstallLocation -ine $silentDefault -or
     $silentEntry.PSObject.Properties.Name -contains 'OptionsPreferenceSchema' -or
-    (Test-Path -LiteralPath $priorNew)) { throw 'Silent installation unexpectedly inherited preferences.' }
-Run-Setup (Join-Path $installed 'Uninstall.exe') 'silent-prior-cleanup' 0
+    $silentEntry.PSObject.Properties.Name -contains 'DesktopShortcutPreference' -or
+    !(Test-Path -LiteralPath (Join-Path $silentDefault 'installed.marker') -PathType Leaf) -or
+    (Test-Path -LiteralPath $priorNew)) {
+    throw "Silent install mismatch: actual [$($silentEntry.InstallLocation)], expected [$silentDefault], prior target [$priorNew]."
+}
+Run-Setup (Join-Path $silentDefault 'Uninstall.exe') 'silent-prior-cleanup' 0
 $deadline=[DateTime]::UtcNow.AddSeconds(45)
 while ((Test-Path -LiteralPath $reg) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
 if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop)) { throw 'Silent fixture did not clean its own registration and links.' }
