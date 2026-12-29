@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "core/engine.h"
+#include "core/fault_window_loss.h"
 #include <QDateTime>
 #include <QHash>
 #include <QSet>
@@ -30,6 +31,8 @@ struct SessionInfo {
     bool replayOpened = false;
     QString replayFailure;
     bool recoveredPrefix = false;
+    bool faultWindow = false;         // exact schema2 header type, never arbitrary config.kind
+    FaultWindowLoss faultSourceLoss;  // quick header declarations only; unverified body
     bool canAttemptReplay() const {
         return status == SessionStatus::FooterPresent || status == SessionStatus::Legacy ||
                status == SessionStatus::ExternalAsc;

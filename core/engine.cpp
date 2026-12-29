@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "engine.h"
+#include "core/fault_window_loss.h"
 #include "core/asc_import.h"
 #include <QDateTime>
 #include <QFileInfo>
@@ -2100,18 +2101,11 @@ EventHub::ReplayDeclaredLosses EventHub::replaySourceSessionLosses() const {
     // the original recording. Older slice exporters fabricated missing zeros;
     // keep them readable without promoting the old values to original evidence.
     loss.faultWindow = true;
-    loss.ingress.reset(); loss.display.reset(); loss.record.reset(); loss.externalCan.reset();
-    if (a->config.value("lossProvenanceVersion").toInt() == 1) {
-        const auto field = [&](const char *name) -> std::optional<quint64> {
-            quint64 value = 0;
-            if (parseUnsignedString(a->config.value(QLatin1String(name)), &value)) return value;
-            return std::nullopt;
-        };
-        loss.ingress = field("sourceIngressDropped");
-        loss.display = field("sourceDisplayDropped");
-        loss.record = field("sourceRecordDropped");
-        if (a->physical) loss.externalCan = field("sourceExternalCanDropped");
-    }
+    const auto source = readFaultWindowLoss(a->config, a->physical);
+    loss.ingress = source.ingress;
+    loss.display = source.display;
+    loss.record = source.record;
+    loss.externalCan = source.externalCan;
     return loss;
 }
 QString EventHub::replayFilePath(const ReplayArchivePtr &a) {

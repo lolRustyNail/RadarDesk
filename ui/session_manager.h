@@ -44,6 +44,7 @@ class SessionManager : public QWidget {
     QString m_activePath;
     bool m_recording = false;
     void updateRows();
+    void updateLossColumns();
     void updateSelection();
     QString selectedPath() const;
     const SessionInfo *selectedInfo() const;

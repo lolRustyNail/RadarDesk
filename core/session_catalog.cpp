@@ -282,6 +282,7 @@ SessionInfo SessionCatalog::inspect(const QString &input) {
          QJsonDocument(h["config"].toObject()).toJson(QJsonDocument::Compact).size() > ConfigLimit))
         return status(SessionStatus::Invalid, QStringLiteral("会话元数据类型异常或超过 64 KiB。"));
     const auto config = h["config"].toObject();
+    s.faultWindow = s.schema == 2 && h.value("metadataKind").toString() == QLatin1String("fault-window");
     s.project = firstMetadata(config, {"project", "projectName", "projectTitle"});
     s.workspace = firstMetadata(config, {"workspace", "workspaceName"});
     if (s.metadataKind.isEmpty())
@@ -331,6 +332,8 @@ SessionInfo SessionCatalog::inspect(const QString &input) {
     if (s.eventCount && *s.eventCount > EventHub::ReplayMaxEvents)
         return status(SessionStatus::LimitExceeded,
                       QStringLiteral("footer 声明超过当前 5,000,000 条回放限额。"));
+    if (s.faultWindow)
+        s.faultSourceLoss = readFaultWindowLoss(config, s.canMode == "physical-rx" || s.canMode == "physical-active");
     return status(SessionStatus::FooterPresent,
                   s.recoveredPrefix
                       ? QStringLiteral("这是修复派生的原始数据前缀；原始会话损失与缺失范围未知。footer "

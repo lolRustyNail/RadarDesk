@@ -298,6 +298,14 @@ if(BUILD_TESTING)
     set_tests_properties(trace_compact_view_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 40)
     set_tests_properties(trace_compact_view_hidpi_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 40)
 
+    add_executable(session_fault_loss_tests tests/session_fault_loss_test.cpp)
+    target_link_libraries(session_fault_loss_tests PRIVATE radardesk_ui)
+    add_test(NAME session_fault_loss_tests COMMAND session_fault_loss_tests
+             "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/session-loss-light")
+    add_test(NAME session_fault_loss_compact COMMAND session_fault_loss_tests
+             "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/session-loss-compact" --compact)
+    set_tests_properties(session_fault_loss_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 40)
+    set_tests_properties(session_fault_loss_compact PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 40)
     add_test(NAME session_catalog_hidpi_tests COMMAND session_catalog_tests)
     set_tests_properties(session_catalog_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
