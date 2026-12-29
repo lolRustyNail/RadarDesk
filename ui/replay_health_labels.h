@@ -9,6 +9,8 @@ inline QString number(const std::optional<quint64> &value) {
 inline QString origin(const EventHub *hub, const EventHub::ReplayDeclaredLosses &loss) {
     if (!loss.archiveAvailable)
         return QStringLiteral("回放源已失效 · 原档声明不可核验");
+    if (loss.faultWindow)
+        return QStringLiteral("故障片段 · 来源会话丢弃（非片段内计数）");
     if (loss.recoveredPrefix)
         return QStringLiteral("恢复前缀 · 以下为派生文件声明，原始丢失未知");
     if (observation::asc(hub))

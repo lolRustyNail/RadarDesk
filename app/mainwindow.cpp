@@ -2654,7 +2654,7 @@ void MainWindow::refreshState() {
     QString drops;
     QString health;
     if (hub_->replayMode()) {
-        const auto declared = hub_->replayDeclaredLosses();
+        const auto declared = hub_->replaySourceSessionLosses();
         drops = replay_health::detail(hub_, declared) +
                 (declared.archiveAvailable
                      ? QStringLiteral("\n当前回放历史裁剪（含定位重建）%1；当前待显示队列 %2。")
@@ -4454,7 +4454,7 @@ void MainWindow::refreshHealth() {
                  html(v));
     };
     if (hub_->replayMode()) {
-        const auto declared = hub_->replayDeclaredLosses();
+        const auto declared = hub_->replaySourceSessionLosses();
         QString out =
             QStringLiteral(
                 "<body style='color:%1'><h3 style='margin:3px 0 7px;color:%1'>回放健康 · 只读</h3>"
@@ -4478,6 +4478,8 @@ void MainWindow::refreshHealth() {
         out += row(QStringLiteral("声明入口丢弃"), value(declared.ingress), color(declared.ingress));
         out += row(QStringLiteral("声明显示丢弃"), value(declared.display), color(declared.display));
         out += row(QStringLiteral("声明记录丢弃"), value(declared.record), color(declared.record));
+        if (declared.faultWindow)
+            out += row(QStringLiteral("本次片段写入丢弃"), value(hub_->replayDeclaredLosses().record));
         if (hub_->replayCanMode().startsWith("physical-"))
             out += row(QStringLiteral("声明 ZLG 软件丢弃（入口子集）"), value(declared.externalCan),
                        color(declared.externalCan));

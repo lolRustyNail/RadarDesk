@@ -221,8 +221,11 @@ class EventHub : public QObject {
         bool archiveAvailable = false;
         bool recoveredPrefix = false;
         std::optional<quint64> ingress, display, record, externalCan;
+        bool faultWindow = false; // only when resolving source-session loss on a slice
     };
     ReplayDeclaredLosses replayDeclaredLosses() const;
+    // For fault windows, return source-session evidence, not the slice writer's own count.
+    ReplayDeclaredLosses replaySourceSessionLosses() const;
     // Full original file bytes; cached only after validation. Not publisher authentication.
     static QString replayFilePath(const ReplayArchivePtr &archive);
     static QByteArray replayFileSha256(const ReplayArchivePtr &archive);

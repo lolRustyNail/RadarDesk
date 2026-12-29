@@ -534,7 +534,7 @@ void ChannelStatsPanel::refresh() {
     eventsMetric_->setText(rate(totalEvents, snap.windowSeconds));
     payloadMetric_->setText(rate(totalPayload, snap.windowSeconds));
     sourcesMetric_->setText(QString::number(snap.rows.size()));
-    const auto declared = hub_ ? hub_->replayDeclaredLosses() : EventHub::ReplayDeclaredLosses{};
+    const auto declared = hub_ ? hub_->replaySourceSessionLosses() : EventHub::ReplayDeclaredLosses{};
     if (auto *caption = lossMetric_->parentWidget()->findChild<QLabel *>("observationMetricCaption"))
         caption->setText(replay ? QStringLiteral("档案声明 · 入口/显示/记录")
                                 : QStringLiteral("系统丢弃 · 入口/显示/记录"));

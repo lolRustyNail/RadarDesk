@@ -171,8 +171,8 @@ QJsonObject eventJson(const RawEvent &e) {
         o["fd"] = e.can.fd;
         o["extended"] = e.can.extended;
         o["brs"] = e.can.brs;
-        if (e.can.esi)
-            o["esi"] = true;
+        if (e.can.esi || e.archivedEsiDeclared)
+            o["esi"] = e.can.esi;
     }
     return o;
 }
@@ -1679,7 +1679,7 @@ struct EventHub::ReplayArchive {
     qint64 size = 0;
     QDateTime modified;
     int schema = 0;
-    bool physical = false, active = false;
+    bool physical = false, active = false, faultWindow = false;
     QJsonObject config;
     ReplaySources sources;
     QVector<Block> blocks;
@@ -1786,6 +1786,30 @@ struct EventHub::ReplayArchive {
                 return upper ? row.monoNs <= t : row.monoNs < t;
             });
         index = it->firstIndex + quint64(e - events.cbegin());
+        return true;
+    }
+    // Native schema2 rows can be exported verbatim: the initial full validation and
+    // this fresh block digest cover every selected byte, including CRLF and unknown
+    // extensions. Never reserialize explicit "esi":false into a missing observation.
+    bool visitNativeLines(QFile &f, quint64 begin, quint64 end,
+                          const std::function<bool(const QByteArray &)> &fn, QString *error) const {
+        if (schema != 2 || begin >= end || end > count)
+            return fail(error, "Invalid native trace range");
+        for (int n = blockForIndex(begin); n <= blockForIndex(end - 1); ++n) {
+            QByteArray bytes;
+            if (!checkBlock(f, n, bytes, error)) return false;
+            const auto &block = blocks[n];
+            qsizetype start = 0;
+            for (int j = 0; j < block.count; ++j) {
+                const qsizetype newline = bytes.indexOf('\n', start);
+                if (newline < 0) return fail(error, "Invalid native trace line");
+                const auto index = block.firstIndex + quint64(j);
+                if (index >= begin && index < end && !fn(bytes.mid(start, newline - start + 1)))
+                    return false;
+                start = newline + 1;
+            }
+            if (start != bytes.size()) return fail(error, "Native trace block length mismatch");
+        }
         return true;
     }
     bool visit(QFile &f, quint64 begin, quint64 end, const std::function<bool(const RawEvent &)> &fn,
@@ -1923,6 +1947,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         return {};
     }
     a->config = h["config"].toObject();
+    a->faultWindow = h["metadataKind"].toString() == "fault-window";
     ReplaySourceCollector sources(a->config);
     a->physical = physicalTraceHeader(h);
     a->active = activeTraceHeader(h);
@@ -2065,6 +2090,29 @@ EventHub::ReplayDeclaredLosses EventHub::replayDeclaredLosses() const {
     if (a->hasExternalDeclaration)
         result.externalCan = a->external;
     return result;
+}
+EventHub::ReplayDeclaredLosses EventHub::replaySourceSessionLosses() const {
+    auto loss = replayDeclaredLosses();
+    const auto a = m_replayArchive;
+    if (!loss.archiveAvailable || !a->faultWindow)
+        return loss;
+    // A slice's mandatory footer.dropped belongs to its own writer, not
+    // the original recording. Older slice exporters fabricated missing zeros;
+    // keep them readable without promoting the old values to original evidence.
+    loss.faultWindow = true;
+    loss.ingress.reset(); loss.display.reset(); loss.record.reset(); loss.externalCan.reset();
+    if (a->config.value("lossProvenanceVersion").toInt() == 1) {
+        const auto field = [&](const char *name) -> std::optional<quint64> {
+            quint64 value = 0;
+            if (parseUnsignedString(a->config.value(QLatin1String(name)), &value)) return value;
+            return std::nullopt;
+        };
+        loss.ingress = field("sourceIngressDropped");
+        loss.display = field("sourceDisplayDropped");
+        loss.record = field("sourceRecordDropped");
+        if (a->physical) loss.externalCan = field("sourceExternalCanDropped");
+    }
+    return loss;
 }
 QString EventHub::replayFilePath(const ReplayArchivePtr &a) {
     return a ? a->path : QString{};
@@ -2721,10 +2769,40 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
     config["rightBoundaryOutsideAvailableRange"] = end > availableLastNs;
     config["lossScope"] = "source-session aggregate; not attributable to this exact slice; display drops do "
                           "not imply raw drops";
-    config["sourceIngressDropped"] = QString::number(h.ingressDropped);
-    config["sourceDisplayDropped"] = QString::number(h.displayDropped);
-    config["sourceRecordDropped"] = QString::number(h.recordDropped);
-    config["sourceHistoryEvicted"] = QString::number(h.historyEvicted);
+    config["lossProvenanceVersion"] = 1;
+    ReplayDeclaredLosses sourceLoss;
+    if (m_replay) {
+        const auto a = m_replayArchive;
+        config["sourceSchema"] = a->schema;
+        config["sourceSha256"] = QString::fromLatin1(a->sha256.toHex());
+        config["sourceHashScope"] = "complete archive at load; exported blocks rechecked";
+        config["eventEncoding"] = a->schema == 2 ? "original-schema2-lines" : "normalized-from-schema1";
+        sourceLoss = replaySourceSessionLosses();
+        if (sourceLoss.recoveredPrefix) {
+            // A verified recovery's own writer may declare zero; the interrupted
+            // original has no verified footer and its loss counts are unknown.
+            sourceLoss = {};
+            config["sourceLossOrigin"] = "recovered-prefix-original-unknown";
+        } else if (a->faultWindow) {
+            config["sourceLossOrigin"] = "source-slice-aggregate";
+        } else {
+            config["sourceLossOrigin"] = a->schema == 1 ? "legacy-no-footer" : "source-archive-footer";
+        }
+    } else {
+        config["sourceLossOrigin"] = "live-session-observed";
+        sourceLoss.ingress = h.ingressDropped;
+        sourceLoss.display = h.displayDropped;
+        sourceLoss.record = h.recordDropped;
+        if (m_physicalCaptureContext) sourceLoss.externalCan = h.externalCanDropped;
+        config["sourceHistoryEvicted"] = QString::number(h.historyEvicted);
+    }
+    auto put = [](QJsonObject &obj, const char *name, const std::optional<quint64> &value) {
+        if (value) obj[QLatin1String(name)] = QString::number(*value);
+    };
+    put(config, "sourceIngressDropped", sourceLoss.ingress);
+    put(config, "sourceDisplayDropped", sourceLoss.display);
+    put(config, "sourceRecordDropped", sourceLoss.record);
+    put(config, "sourceExternalCanDropped", sourceLoss.externalCan);
     config["coverageNote"] = "Only retained events are exported; boundary coverage, absence of traffic, and "
                              "missing raw events cannot be inferred from time bounds alone.";
     QJsonObject header;
@@ -2753,8 +2831,7 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
     }
     QCryptographicHash checksum(QCryptographicHash::Sha256);
     quint64 count = 0;
-    const auto emitRow = [&](const RawEvent &e) {
-        const QByteArray line = jsonLine(eventJson(e));
+    const auto emitLine = [&](const QByteArray &line) {
         if (out.pos() + line.size() > ReplayMaxFileBytes - 2LL * MaxConfigBytes)
             return fail(error, "Export exceeds bounded replay file size");
         if (!write(line))
@@ -2763,8 +2840,11 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
         ++count;
         return true;
     };
+    const auto emitRow = [&](const RawEvent &e) { return emitLine(jsonLine(eventJson(e))); };
     bool ok = true;
-    if (m_replay)
+    if (m_replay && m_replayArchive->schema == 2)
+        ok = m_replayArchive->visitNativeLines(in, first, last, emitLine, error);
+    else if (m_replay)
         ok = m_replayArchive->visit(in, first, last, emitRow, error);
     else
         for (quint64 i = first; i < last; ++i)
@@ -2781,10 +2861,9 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
     footer["count"] = QString::number(count);
     footer["dropped"] = "0";
     // Preserve conservative upstream warning counters, explicitly source-session scope in metadata.
-    footer["ingressDropped"] = QString::number(h.ingressDropped);
-    footer["displayDropped"] = QString::number(h.displayDropped);
-    if (physical)
-        footer["externalCanDropped"] = QString::number(h.externalCanDropped);
+    put(footer, "ingressDropped", sourceLoss.ingress);
+    put(footer, "displayDropped", sourceLoss.display);
+    put(footer, "externalCanDropped", sourceLoss.externalCan);
     footer["sha256"] = QString::fromLatin1(checksum.result().toHex());
     if (!write(jsonLine(footer)) || !out.flush()) {
         const auto why = out.errorString();

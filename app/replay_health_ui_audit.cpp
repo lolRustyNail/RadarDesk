@@ -7,6 +7,13 @@
 #include <QApplication>
 #include <QDockWidget>
 #include <QDir>
+#include <QDialogButtonBox>
+#include <QElapsedTimer>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QEventLoop>
 #include <QFile>
 #include <QLabel>
@@ -31,6 +38,52 @@ void settle(int ms = 0) {
     QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
     QApplication::processEvents();
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+// Use the visible save control and verify the accepted path (including on Windows
+// while the directory model is loading). No direct call to the exporter here.
+bool saveFromWorkbench(MainWindow &w, QAction *action, const QString &path) {
+    if (!action || !action->isEnabled()) return false;
+    bool connected = false, accepted = false, warning = false;
+    QTimer poll;
+    QElapsedTimer elapsed, stable;
+    elapsed.start();
+    poll.setInterval(15);
+    const auto same = [&](const QString &name) {
+        return QFileInfo(name).absoluteFilePath() == QFileInfo(path).absoluteFilePath();
+    };
+    QObject::connect(&poll, &QTimer::timeout, &w, [&] {
+        if (auto *m = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            warning = true; m->reject(); return;
+        }
+        auto *d = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        if (!d) return;
+        if (elapsed.elapsed() > 5000) { d->reject(); return; }
+        if (!connected) {
+            connected = true;
+            QObject::connect(d, &QDialog::accepted, &poll, [&,d] {
+                const auto files = d->selectedFiles();
+                accepted = files.size() == 1 && same(files.first());
+            });
+        }
+        auto *edit = d->findChild<QLineEdit *>("fileNameEdit");
+        auto *box = d->findChild<QDialogButtonBox *>();
+        auto *save = box ? box->button(QDialogButtonBox::Save) : nullptr;
+        if (!edit || !save) return;
+        const auto files = d->selectedFiles();
+        if (files.size() != 1 || !same(files.first())) {
+            stable.invalidate(); edit->setFocus(); edit->selectAll();
+            QKeyEvent key(QEvent::KeyPress, Qt::Key_unknown, Qt::NoModifier,QDir::toNativeSeparators(path));
+            QApplication::sendEvent(edit, &key); return;
+        }
+        if (!stable.isValid()) { stable.start(); return; }
+        if (stable.elapsed() >= 100 && save->isEnabled()) { stable.restart(); save->click(); }
+    });
+    poll.start();
+    action->trigger();
+    while (!QFileInfo::exists(path) && !warning && accepted && elapsed.elapsed() < 5000)
+        settle(15);
+    poll.stop();
+    return accepted && !warning && QFileInfo(path).isFile();
 }
 using Count = std::optional<quint64>;
 struct Case {
@@ -291,6 +344,56 @@ int runReplayHealthUiAudit(MainWindow &w, const QString &screens) {
         if (!check(fx::sha(c.path) == originalHashes[c.path],
                    "archive unchanged after real Health, stats and seek"))
             return 1;
+    }
+    QAction *exportAction = nullptr;
+    for (auto *a : w.findChildren<QAction *>())
+        if (a->shortcut() == QKeySequence("Ctrl+Shift+F")) { exportAction = a; break; }
+    // Follow two generations through the actual UI: the new writer's zero must
+    // never replace original loss, nor turn an old/recovered unknown into zero.
+    for (const int ix : {1, 4, 6, 7}) {
+        const auto &c = cases[ix];
+        auto previous = c.path;
+        for (int generation = 1; generation <= 2; ++generation) {
+            const auto path = tmp.filePath(c.name + "-window-" + QString::number(generation) + ".jsonl");
+            const auto before = fx::sha(previous);
+            if (!check(w.openReplayAt(previous, &reason) && w.seekReplayAt(0, &reason) &&
+                           saveFromWorkbench(w, exportAction, path) && w.openReplayAt(path, &reason),
+                       c.name + ": normal export menu, verified picker and read-only reopen generation " +
+                           QString::number(generation))) return 1;
+            const auto source = hub->replaySourceSessionLosses();
+            const auto record = c.recovered ? Count() : c.record;
+            w.showWorkspaceView("healthDock"); settle(650);
+            const auto health = healthView->toPlainText();
+            if (!check(locked() && source.faultWindow && source.ingress == c.ingress &&
+                           source.display == c.display && source.record == record && source.externalCan == c.zlg &&
+                           hub->replayDeclaredLosses().record == Count(0) && fx::sha(previous) == before &&
+                           fx::sha(c.path) == originalHashes[c.path] &&
+                           hub->replayConfig()["sourceSha256"].toString() == QString::fromLatin1(before.toHex()) &&
+                           health.contains(QStringLiteral("来源会话丢弃")) &&
+                           row(health,QStringLiteral("声明记录丢弃"),record) &&
+                           row(health,QStringLiteral("本次片段写入丢弃"),Count(0)) &&
+                           bottom->toolTip().contains(QStringLiteral("来源会话丢弃")),
+                       "derived writer zero kept separate from exact source / unknown on Health and status")) return 1;
+            w.showStats(); settle(650);
+            auto *metric = w.findChild<QLabel *>("channelStatsLossValue");
+            auto copy = c; copy.record = record;
+            if (!check(metric && metric->text() == compact(copy),
+                       "measurement statistics match the same original source evidence")) return 1;
+            if (ix == 4 && generation == 2 && !screens.isEmpty()) {
+                w.showWorkspaceView("healthDock"); settle(80);
+                if (!check(w.grab().save(QDir(screens).filePath("fault-window-two-generations.png")),
+                           "real workbench capture of a twice-exported session")) return 1;
+                auto cursor = healthView->document()->find(QStringLiteral("本次片段写入丢弃"));
+                if (!cursor.isNull()) {
+                    cursor.clearSelection(); healthView->setTextCursor(cursor);
+                    healthView->ensureCursorVisible(); settle(45);
+                }
+                if (!check(!cursor.isNull() &&
+                               healthView->grab().save(QDir(screens).filePath("fault-window-source-vs-writer.png")),
+                           "capture the original record loss and derived writer loss together")) return 1;
+            }
+            previous = path;
+        }
     }
     // Use the actual native writer as an independent control: real declarations
     // of zero must remain zero rather than being confused with absent fields.
