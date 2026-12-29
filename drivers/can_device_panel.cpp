@@ -52,6 +52,12 @@ QString terminationName(RxTermination term){
     }
     return QStringLiteral("无效");
 }
+QString cleanupRestartAction(){
+    return QStringLiteral("设备资源未释放，请重启 RadarDesk。");
+}
+QString cleanupRestartHint(){
+    return QStringLiteral("Device resources not released. Restart RadarDesk.");
+}
 bool platformSupportsRealCan(){
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     return true;
@@ -325,6 +331,9 @@ CanRxConfig CanDevicePanel::configuration()const{
     return config;
 }
 QString CanDevicePanel::connectionBlocker()const{
+    // This is the precise actionable wording for the already-blocking Hub
+    // reservation, not a new connection, permission or cleanup mechanism.
+    if(controller_&&controller_->cleanupRestartRequired())return cleanupRestartAction();
     if(workspaceManaged_&&(workspaceDeviceIndex_<0||index_->value()!=workspaceDeviceIndex_))
         return QStringLiteral("请先在工作区添加并选择 ZLG 200U 设备。");
     if(!buildOk_)return QStringLiteral("实机连接需要 Windows x64 完整版。");
@@ -394,19 +403,29 @@ void CanDevicePanel::refresh(){
     }
     terminationWarning_->setText(QStringLiteral("连接时将更改 %1 终端电阻。").arg(changedChannels.join(QStringLiteral("、"))));
     terminationWarning_->setVisible(!busy&&!changedChannels.isEmpty());
+    const bool cleanupRestart=controller_->cleanupRestartRequired();
     const QString reason=connectionBlocker();start_->setEnabled(!busy&&reason.isEmpty());stop_->setEnabled(busy);
     guard_->setText(!busy?reason:QString());theme::setState(guard_,"muted");
-    guard_->setVisible(!busy&&!reason.isEmpty());
+    // Show a single prominent actionable line, not a duplicate guard and a
+    // low-level English exception. Preserve the exact error in diagnostics.
+    guard_->setVisible(!busy&&!reason.isEmpty()&&!cleanupRestart);
     QString issue=controller_->error();
-    if(issue.contains(QStringLiteral("ZCAN_OpenDevice returned invalid handle")))
-        issue=QStringLiteral("无法打开设备，请检查 USB 连接、设备索引、驱动及是否被其他程序占用。");
-    if(!localError_.isEmpty())issue=localError_;
+    if(cleanupRestart)
+        issue=cleanupRestartAction();
+    else{
+        if(issue.contains(QStringLiteral("ZCAN_OpenDevice returned invalid handle")))
+            issue=QStringLiteral("无法打开设备，请检查 USB 连接、设备索引、驱动及是否被其他程序占用。");
+        if(!localError_.isEmpty())issue=localError_;
+    }
     state_->setText(issue);state_->setVisible(!issue.isEmpty());
-    const QString rawIssue=localError_.isEmpty()?controller_->error():localDiagnostic_;
-    state_->setToolTip(rawIssue.isEmpty()?QString():QStringLiteral("<qt>%1</qt>").arg(rawIssue.toHtmlEscaped().replace('\n',QStringLiteral("<br/>"))));
+    const QString rawIssue=(cleanupRestart||localError_.isEmpty())?controller_->error():localDiagnostic_;
+    QString hint=rawIssue.toHtmlEscaped().replace('\n',QStringLiteral("<br/>"));
+    if(cleanupRestart)
+        hint=cleanupRestartHint()+ (hint.isEmpty()?QString():QStringLiteral("<br/>")+hint);
+    state_->setToolTip(hint.isEmpty()?QString():QStringLiteral("<qt>%1</qt>").arg(hint));
     theme::setState(state_,"danger");
     // A failed preflight belongs to this attempt, not the previous RX session.
-    QString detail=localDiagnostic_.isEmpty()?controller_->detail():QString();
+    QString detail=(cleanupRestart||localDiagnostic_.isEmpty())?controller_->detail():QString();
     if(!rawIssue.isEmpty())detail+=(detail.isEmpty()?QString():QStringLiteral("\n"))+rawIssue;
     detail_->setText(detail);
     theme::setState(detail_,!rawIssue.isEmpty()?"danger":"neutral");

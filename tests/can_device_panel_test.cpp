@@ -447,6 +447,27 @@ int main(int argc,char **argv){
                issue->isVisible()&&issue->text().contains(reason)&&raw->text().contains(reason)&&
                p.controller()->error().contains(reason);
     };
+    const QString restartCopy=QStringLiteral("设备资源未释放，请重启 RadarDesk。");
+    const QString restartEnglish=QStringLiteral("Device resources not released. Restart RadarDesk.");
+    const auto noRestartPrompt=[&](rd::drivers::CanDevicePanel &p){
+        for(const auto &name:{"canStartGuard","canStateStatus","canModeBadge"}){
+            const auto *label=p.findChild<QLabel*>(name);
+            if(!label||label->text().contains(restartCopy)||label->toolTip().contains(restartEnglish))return false;
+        }
+        return true;
+    };
+    const auto restartPrompt=[&](rd::drivers::CanDevicePanel &p,const QString &reason){
+        auto *badge=p.findChild<QLabel*>("canModeBadge");
+        auto *issue=p.findChild<QLabel*>("canStateStatus");
+        auto *guard=p.findChild<QLabel*>("canStartGuard");
+        auto *raw=p.findChild<QLabel*>("canStateDetail");
+        return badge&&issue&&guard&&raw&&badge->text()==QStringLiteral("连接故障")&&
+               issue->isVisible()&&issue->text()==restartCopy&&
+               issue->toolTip().contains(restartEnglish)&&issue->toolTip().contains(reason)&&
+               !guard->isVisible()&&raw->text().contains(reason)&&
+               p.controller()->error().contains(reason)&&p.controller()->cleanupRestartRequired()&&
+               issue->height()>=issue->heightForWidth(issue->width());
+    };
     {
         rd::EventHub diagnosticHub;
         auto stats=std::make_shared<DiagnosticProbeState>(DiagnosticBehavior::FailedOpen);
@@ -456,6 +477,14 @@ int main(int argc,char **argv){
               awaitPanel([&]{return p.controller()->state()==CanRxState::Fault;})&&
               oldFault(p,QStringLiteral("simulated open failure"))&&!diagnosticHub.externalCanActive(),
               "completed failure is shown on its original profile only");
+        check(!p.controller()->cleanupRestartRequired()&&noRestartPrompt(p),
+              "ordinary released open fault does not imply a restart");
+        // An unrelated synthetic Hub reservation alone is not proof that
+        // this controller failed to release its own device.
+        check(diagnosticHub.beginExternalCan({QStringLiteral("CAN0")},false,&configError)&&
+              !p.controller()->cleanupRestartRequired()&&noRestartPrompt(p)&&oldFault(p,QStringLiteral("simulated open failure")),
+              "ordinary old fault plus independent fake reservation is not a cleanup restart diagnosis");
+        diagnosticHub.endExternalCan();
         p.setWorkspaceDevice(0,diagnosticOwner);
         check(p.applyWorkspaceConfig({}),"same idle profile can reload its safe timing draft");
         app.processEvents();
@@ -496,8 +525,8 @@ int main(int argc,char **argv){
               "controller cannot clear a live worker's diagnostics");
         p.requestStop();
         check(awaitPanel([&]{return !p.isBusy()&&!diagnosticHub.externalCanActive();})&&
-              p.findChild<QLabel*>("canReceiveSummary")->isVisible()&&p.controller()->counters().received==7,
-              "disconnect retains completed counters on the same profile");
+              p.findChild<QLabel*>("canReceiveSummary")->isVisible()&&p.controller()->counters().received==7&&noRestartPrompt(p),
+              "normal disconnect retains completed counters, no restart warning");
         const auto lifetimeDrops=diagnosticHub.health().externalCanDropped;
         p.setWorkspaceDevice(0,replacementOwner);app.processEvents();
         check(noOldLabels(p)&&lifetimeDrops==7&&diagnosticHub.health().externalCanDropped==lifetimeDrops&&stats->sends==0,
@@ -514,7 +543,7 @@ int main(int argc,char **argv){
         p.setWorkspaceDevice(7,replacementOwner);
         check(awaitPanel([&]{return stats->closeEntered.load();})&&p.isBusy()&&diagnosticHub.externalCanActive()&&
               !p.controller()->clearCompletedSessionDiagnostics()&&p.controller()->counters().received==7&&
-              p.controller()->state()==CanRxState::Stopping,
+              p.controller()->state()==CanRxState::Stopping&&noRestartPrompt(p),
               "in-flight cleanup retains current diagnostics and reservation until actual release");
         stats->releaseClose=true;
         check(awaitPanel([&]{return !p.isBusy()&&!diagnosticHub.externalCanActive();})&&
@@ -530,17 +559,37 @@ int main(int argc,char **argv){
                   return p.isReceiving()&&p.controller()->counters().received==7;
               }),"prepared isolated failure-to-release probe");
         p.requestStop();
+        const QString reason=QStringLiteral("simulated close failure");
+        auto *details=p.findChild<QWidget*>("canDiagnostics");
+        auto *toggle=p.findChild<QToolButton*>("canDiagnosticsToggle");
+        auto *raw=p.findChild<QLabel*>("canStateDetail");
+        auto *startButton=p.findChild<QPushButton*>("canStart");
+        auto *stopButton=p.findChild<QPushButton*>("canStop");
         check(awaitPanel([&]{return p.controller()->state()==CanRxState::Fault;})&&diagnosticHub.externalCanActive()&&
-              oldFault(p,QStringLiteral("simulated close failure")),
-              "failed cleanup retains real reservation and original diagnostic");
+              p.controller()->error().contains(reason)&&raw&&raw->text().contains(reason)&&details&&toggle&&
+              !details->isVisible()&&startButton&&!startButton->isEnabled()&&stopButton&&!stopButton->isEnabled(),
+              "failed cleanup retains real reservation and original diagnostic with Connect and Disconnect blocked");
+        check(restartPrompt(p,reason),
+              "actual collapsed cleanup-fault panel displays one concise Chinese restart action and English tooltip");
+        if(argc>1)check(p.grab().save(QString::fromLocal8Bit(argv[1])+"/can_cleanup_restart_notice.png"),
+                        "actual concise cleanup restart notice screenshot with an injected backend");
+        if(toggle)toggle->click();app.processEvents();
+        if(auto *scroll=p.findChild<QScrollArea*>();scroll&&raw){scroll->ensureWidgetVisible(raw);app.processEvents();}
+        check(details&&details->isVisible()&&raw&&raw->isVisible()&&raw->text().contains(reason)&&
+              raw->text().contains(QStringLiteral("CAN RX cleanup failed; restart required before further acquisition"))&&
+              raw->textInteractionFlags().testFlag(Qt::TextSelectableByMouse),
+              "expanded diagnostics retain the precise copyable synthetic error and restart technical reason");
+        if(argc>1)check(p.grab().save(QString::fromLocal8Bit(argv[1])+"/can_cleanup_restart_diagnostics.png"),
+                        "actual expanded cleanup fault diagnostics screenshot");
+        if(toggle)toggle->click();app.processEvents();
         check(!p.controller()->clearCompletedSessionDiagnostics(),
               "controller explicitly refuses to clear a retained cleanup fault");
         p.setWorkspaceDevice(7,replacementOwner);app.processEvents();
-        check(diagnosticHub.externalCanActive()&&oldFault(p,QStringLiteral("simulated close failure"))&&
+        check(diagnosticHub.externalCanActive()&&restartPrompt(p,reason)&&
               p.controller()->counters().received==7&&!p.physicalTxReady()&&
-              !p.findChild<QPushButton*>("canStart")->isEnabled()&&
+              !startButton->isEnabled()&&!stopButton->isEnabled()&&
               !p.controller()->start(diagnosticConfig,&configError)&&stats->opens==1&&stats->sends==0,
-              "identity switch cannot erase cleanup safety reservation or admit another open");
+              "identity switch retains the concise restart action, original diagnostics and safety reservation");
     }
     return failures?1:0;
 }

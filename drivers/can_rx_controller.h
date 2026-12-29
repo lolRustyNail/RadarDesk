@@ -31,6 +31,9 @@ class CanRxController final : public QObject {
     // Forget only a completed, released session's display diagnostics. Never
     // alter an active worker or a retained cleanup-failure reservation.
     bool clearCompletedSessionDiagnostics();
+    // A typed display fact for a completed worker whose cleanup failed and
+    // whose real Hub reservation is still held. It never grants or releases.
+    bool cleanupRestartRequired() const;
     bool isBusy() const;
     bool isReceiving() const;
     bool activeSession() const;
@@ -73,5 +76,6 @@ class CanRxController final : public QObject {
     CanRxCounters m_counters;
     quint64 m_accounted = 0;
     bool m_destroying = false, m_draining = false;
+    bool m_cleanupReservationRetained = false;
 };
 } // namespace rd::drivers
