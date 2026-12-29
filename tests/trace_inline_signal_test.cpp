@@ -8,6 +8,8 @@
 #include <QScrollBar>
 #include <QHeaderView>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QImage>
 #include <QPointer>
 #include <QTableView>
 #include <QTableWidget>
@@ -99,6 +101,53 @@ int main(int argc, char **argv) {
                 if (requestedWidth == 560) {
                     check(inlineView->horizontalScrollBar()->maximum() > 0,
                           "long enumeration actually exercises a horizontal scroll bar");
+                    if (font == 11 && aggregate) {
+                        // Compare actual native header pixels against the same
+                        // section without its text. A long enum can put a
+                        // centred caption entirely outside the viewport.
+                        auto *h = inlineView->horizontalHeader();
+                        const auto crop = [h](int col, int width) {
+                            const QRect area(h->sectionViewportPosition(col) + 1, 1,
+                                             width, h->viewport()->height() - 2);
+                            check(h->viewport()->rect().contains(area), "header probe is inside real viewport");
+                            return h->viewport()->grab(area).toImage();
+                        };
+                        const auto snapWith = [&](int col, const QString &text, int width) {
+                            inlineView->horizontalHeaderItem(col)->setText(text);
+                            settle();
+                            return crop(col, width);
+                        };
+                        auto *enumItem = inlineView->horizontalHeaderItem(4);
+                        const QString enumText = enumItem->text();
+                        const int enumWidth = h->fontMetrics().horizontalAdvance(enumText) + 18;
+                        const QImage caption = crop(4, enumWidth);
+                        const QImage blank = snapWith(4, {}, enumWidth);
+                        check(caption != blank, "actual enum heading ink appears at the visible start of its wide column");
+                        snapWith(4, enumText, enumWidth);
+
+                        auto *nameItem = inlineView->horizontalHeaderItem(0);
+                        const QString fullName = nameItem->text(), prefix = QStringLiteral("信号");
+                        const int prefixWidth = qMax(10, h->fontMetrics().horizontalAdvance(prefix) - 2);
+                        const QImage title = crop(0, prefixWidth);
+                        const QImage shortName = snapWith(0, prefix, prefixWidth);
+                        const QImage empty = snapWith(0, {}, prefixWidth);
+                        check(title == shortName && title != empty && nameItem->toolTip() == fullName,
+                              "narrow signal heading retains its leading Han characters and full accessible tooltip");
+                        snapWith(0, fullName, prefixWidth);
+                        inlineView->setCurrentCell(5, 0);
+                        inlineView->setFocus();
+                        for (int i = 0; i < 4; ++i) {
+                            QKeyEvent next(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+                            QApplication::sendEvent(inlineView, &next);
+                        }
+                        settle();
+                        check(inlineView->currentColumn() == 4 &&
+                              inlineView->currentItem()->toolTip().contains("Synthetic status"),
+                              "native arrow keys reach the complete long enumeration");
+                        inlineView->setCurrentCell(5, 0);
+                        inlineView->horizontalScrollBar()->setValue(0);
+                        settle();
+                    }
                     if (argc > 1 && font == 11 && aggregate) {
                         QDir captures(QString::fromLocal8Bit(argv[1]));
                         check(captures.mkpath(".") && panel->grab().save(captures.filePath("inline-signals.png")),

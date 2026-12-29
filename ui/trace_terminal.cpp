@@ -1236,6 +1236,15 @@ class TraceView final : public QTableView {
             details_->setObjectName("traceInlineSignals");
             details_->setHorizontalHeaderLabels({QStringLiteral("信号（当前 DBC）"),QStringLiteral("物理值"),
                 QStringLiteral("单位"),QStringLiteral("原始值"),QStringLiteral("枚举")});
+            // A long enum makes its section much wider than the viewport.
+            // Keep these two captions readable at the visible leading edge;
+            // do not resize/hide data or alter the rest of the workbench.
+            for (const int col : {0, 4}) {
+                auto *heading = details_->horizontalHeaderItem(col);
+                heading->setData(Qt::TextAlignmentRole, int(Qt::AlignLeft | Qt::AlignVCenter));
+                heading->setToolTip(heading->text());
+            }
+            details_->horizontalHeader()->setTextElideMode(Qt::ElideRight);
             details_->verticalHeader()->hide();
             details_->verticalHeader()->setDefaultSectionSize(verticalHeader()->defaultSectionSize());
             details_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
