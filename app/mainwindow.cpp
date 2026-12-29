@@ -4355,7 +4355,17 @@ void MainWindow::exportFaultWindow() {
                 QStringLiteral("故障片段已写入。文件元数据标明实际可用时间范围与可能的截断。"), 6500);
     });
 }
+void MainWindow::cancelPendingReplaySeek() {
+    if (pendingReplaySeek_ < 0) return;
+    if (replaySeekDebounce_) replaySeekDebounce_->stop();
+    pendingReplaySeek_ = -1;
+    updateReplayControls();
+}
 MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
+    if (replaySeeking_ || replayOpening_ || replayFinding_) return MarkerLocation::Cancelled;
+    // Any earlier debounce request belongs to the previous gesture. In-cache
+    // navigation must supersede it just like an indexed seek would.
+    cancelPendingReplaySeek();
     QString origin;
     bool originRemoved = false;
     if (deviceFirst_ && markerTimes_.contains(seq)) {

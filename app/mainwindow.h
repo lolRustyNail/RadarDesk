@@ -451,6 +451,7 @@ class MainWindow final : public QMainWindow {
     enum class ReplaySeekResult { Failed, Cancelled, Applied };
     ReplaySeekResult seekReplayResult(qint64 relativeNs, QString *error);
     enum class MarkerLocation { Unavailable, Cancelled, Cached, Sought };
+    void cancelPendingReplaySeek();
     MarkerLocation goMarker(quint64 seq);
     void activateTreeBookmark(QTreeWidgetItem *item);
     struct BookmarkNeighbors { quint64 previous = 0, next = 0; };
