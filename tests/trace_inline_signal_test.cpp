@@ -131,5 +131,16 @@ int main(int argc, char **argv) {
         check(!panel && !hub.externalCanActive() && !hub.txArmed(), "visible expanded Trace destroyed safely");
         theme::setInterfacePointSize(app, 9);
     }
+    // MainWindow creates its shared hub before the child workspaces. Destroy
+    // a whole owner to exercise Qt's real hub-first sibling teardown as well.
+    auto *owner = new QWidget;
+    QPointer<EventHub> sharedHub = new EventHub(owner);
+    QPointer<TracePanel> sibling = new TracePanel(sharedHub, owner);
+    owner->show();
+    settle();
+    owner->hide();
+    delete owner;
+    settle();
+    check(!sharedHub && !sibling, "whole owner closes when EventHub is destroyed before the TracePanel");
     return 0;
 }

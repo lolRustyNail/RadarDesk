@@ -1921,7 +1921,8 @@ TracePanel::~TracePanel() {
     // the controls/model keep their own internal shutdown connections.
     for (auto *child : findChildren<QObject *>())
         disconnect(child, nullptr, this, nullptr);
-    if (hub_) disconnect(hub_, nullptr, this, nullptr);
+    // The shared EventHub can be an older sibling and already gone during
+    // parent teardown. Qt removes its connections when the sender dies.
     if (qApp) disconnect(qApp, nullptr, this, nullptr);
 }
 void TracePanel::filtersChanged() {
