@@ -615,7 +615,11 @@ void MainWindow::chooseWorkspaceDevice() {
     form->addRow(QStringLiteral("设备索引"),index);form->addRow(QStringLiteral("串口名称"),port);
     auto *hint=new QLabel(&dialog);hint->setWordWrap(true);theme::setRole(hint,"muted");layout->addWidget(hint);
     const auto update=[&]{
-        const int k=kind->currentIndex();name->setText(k==0?"ZLG 200U":k==1?QStringLiteral("调试串口"):QStringLiteral("Ethernet 接口"));
+        const int k=kind->currentIndex();
+        // A typed display name describes the device, not the chosen transport.
+        // Untouched suggestions (or a cleared name) follow the new type.
+        if(!name->isModified()||name->text().trimmed().isEmpty())
+            name->setText(k==0?QStringLiteral("ZLG 200U"):k==1?QStringLiteral("调试串口"):QStringLiteral("Ethernet 接口"));
         form->setRowVisible(index,k==0);form->setRowVisible(port,k==1);
         hint->setText(k==0?QStringLiteral("创建 CAN0 和 CAN1。连接需启用适配器并安装官方驱动。")
                           :k==1?QStringLiteral("在设备页设置波特率、连接和发送权限。")

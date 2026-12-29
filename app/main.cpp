@@ -63,6 +63,7 @@
 #include <QPushButton>
 #include <QPointer>
 #include <QLineEdit>
+#include <QInputMethodEvent>
 #include <QTableWidget>
 #include <QListWidget>
 #include <QJsonObject>
@@ -373,18 +374,49 @@ int main(int argc, char **argv) {
             check(!w.hub()->isMockRunning()&&w.hub()->snapshot().isEmpty()&&!w.hub()->txArmed(),"normal Mock ingress disabled");
             check(w.txPanel()->config().value("jobs").toArray().isEmpty()&&!w.txPanel()->databaseForChannel("CAN0"),"no synthetic TX drafts or DBC");
             shot("01-empty");
+            // Exercise the actual modal form with a committed Chinese IME name.
+            const QString customName=QStringLiteral("左前雷达");
             bool dialogConfirmed=false;
             if(auto *action=w.findChild<QAction*>("workspaceAddDevice")){
                 QTimer::singleShot(50,&w,[&]{
                     if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
                         auto *button=dialog->findChild<QPushButton*>("confirmAddDevice");
-                        dialogConfirmed=button!=nullptr;if(button)button->click();else dialog->reject();
+                        auto *kind=dialog->findChild<QComboBox*>("deviceKindPicker");
+                        auto *name=dialog->findChild<QLineEdit*>("deviceProfileName");
+                        if(kind&&name){
+                            kind->setCurrentIndex(1);
+                            check(name->text()==QStringLiteral("调试串口"),"unchanged device name follows the selected device type");
+                            QInputMethodEvent write;write.setCommitString(customName);
+                            name->selectAll();QApplication::sendEvent(name,&write);
+                            kind->setCurrentIndex(2);const bool keptOnFirstChange=name->text()==customName;
+                            kind->setCurrentIndex(0);
+                            check(keptOnFirstChange&&name->text()==customName,"manually entered device name survives type switch and return");
+                            name->selectAll();QInputMethodEvent spaces;spaces.setCommitString(QStringLiteral("  "));
+                            QApplication::sendEvent(name,&spaces);kind->setCurrentIndex(1);
+                            check(name->text()==QStringLiteral("调试串口"),"cleared name resumes the type default on the next switch");
+                            name->selectAll();QApplication::sendEvent(name,&write);kind->setCurrentIndex(0);
+                        }
+                        dialogConfirmed=button&&kind&&name;if(dialogConfirmed)button->click();else dialog->reject();
                     }
                 });
                 action->trigger();
             }
             check(dialogConfirmed&&w.workspaceRegistry().devices().size()==1,"actual add-device dialog adds disconnected CAN profile");
             if(!w.workspaceRegistry().devices().isEmpty())can=w.workspaceRegistry().devices().first().id;
+            const auto named=w.workspaceRegistry().device(can);
+            check(named&&named->label==customName&&!w.hub()->externalCanActive()&&!w.hub()->txArmed(),
+                  "add commits the typed display name without a physical connection or send grant");
+            if(auto *action=w.findChild<QAction*>("workspaceAddDevice")){
+                bool fresh=false;
+                QTimer::singleShot(50,&w,[&]{
+                    if(auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){
+                        auto *name=dialog->findChild<QLineEdit*>("deviceProfileName");
+                        fresh=name&&!name->isModified()&&!name->text().isEmpty()&&name->text()!=customName;dialog->reject();
+                    }
+                });
+                action->trigger();
+                check(fresh&&w.workspaceRegistry().devices().size()==1,"a new cancelled add dialog never inherits another profile name");
+            }
             auto *canSettings=w.findChild<rd::drivers::CanDevicePanel*>();
             check(canSettings&&!can.isEmpty()&&!canSettings->isBusy(),"device configuration open with hardware still disconnected");
             const QJsonObject requestedCan{{"schema",1},{"channels",QJsonArray{
