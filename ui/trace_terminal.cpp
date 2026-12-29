@@ -615,15 +615,14 @@ class TraceModel : public QAbstractTableModel {
         if (role == Qt::ToolTipRole) {
             QString text =
                 QStringLiteral("原始事件 #%1 / 来源 %2 / 源序号 %3 / epoch %4\n%5：%6 ns\n设备时间：%7\n%8")
-                    .arg(e.seq)
-                    .arg(e.sourceKey)
-                    .arg(e.sourceSeq)
-                    .arg(e.epoch)
-                    .arg(observation::timeLabel(timeHub_))
-                    .arg(e.monoNs)
-                    .arg(e.deviceTimestampNs >= 0 ? QString::number(e.deviceTimestampNs)
-                                                  : QStringLiteral("未知"))
-                    .arg(hexText(e.can.data));
+                    // Substitute once: a valid literal source like A%1
+                    // must never become a placeholder for a later field.
+                    .arg(QString::number(e.seq), e.sourceKey, QString::number(e.sourceSeq),
+                         QString::number(e.epoch), observation::timeLabel(timeHub_),
+                         QString::number(e.monoNs),
+                         e.deviceTimestampNs >= 0 ? QString::number(e.deviceTimestampNs)
+                                                  : QStringLiteral("未知"),
+                         hexText(e.can.data));
             if (observation::historical(timeHub_)) {
                 text += QStringLiteral("\n%1 · %2\n%3")
                             .arg(observation::direction(timeHub_, e.tx),

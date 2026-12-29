@@ -2,6 +2,7 @@
 #include "core/engine.h"
 #include "ui/theme.h"
 #include "ui/trace_terminal.h"
+#include "tests/bookmark_identity_fixture.h"
 #include <QAccessible>
 #include <QAction>
 #include <QApplication>
@@ -31,8 +32,8 @@ RawEvent frame(quint64 seq, const QString &source, quint64 sourceSeq, qint64 sta
                quint32 id=0x321, const QString &channel=QStringLiteral("CAN0"),
                bool ext=false, bool fd=false, bool historicalTx=false) {
     RawEvent e;
-    e.seq=seq;e.sourceSeq=sourceSeq;e.sourceKey=source;e.epoch=1;e.channel=channel;
-    e.monoNs=e.captureMonoNs=stamp;e.can.id=id;e.can.extended=ext;e.can.fd=fd;
+    e.seq=seq;e.sourceSeq=sourceSeq;e.sourceKey=source;e.epoch=7;e.channel=channel;
+    e.monoNs=e.captureMonoNs=stamp;e.deviceTimestampNs=3456789+stamp;e.can.id=id;e.can.extended=ext;e.can.fd=fd;
     e.can.data=QByteArray(fd?12:2,char(0x7e));e.tx=historicalTx;
     return e;
 }
@@ -73,12 +74,41 @@ int main(int argc,char **argv) {
     auto *table=panel.findChild<QTableView *>("traceTable");
     if(!check(table&&tmp.isValid(),"actual Trace widget and test-owned folder"))return 1;
     auto *header=table->horizontalHeader();auto *m=table->model();
-    const QString a="synthetic/1:|A",b="synthetic/1:|B",c="synthetic/rolled";
+    const QString a="synthetic/1:|A%1",b="synthetic/1:|B%3",c="synthetic/rolled";
     // Same visible time, CAN channel, ID, format, direction, data, count and
     // interval: source is the only identity difference between A and B.
-    hub.eventBatch({frame(1,a,1,0),frame(2,b,1,0),frame(3,a,2,1000000),frame(4,b,2,1000000),
-                    frame(5,{},0,1000000,0x322),
-                    frame(6,"synthetic/historical",1,1000000,0x12345678,"CAN1",true,true,true)});
+    const QVector<RawEvent> original{frame(1,a,21,0),frame(2,b,41,0),frame(3,a,22,1234567),frame(4,b,42,1234567)};
+    // Source keys containing literal percent placeholders are permitted in
+    // native schema2; prove that with the real strict decoder before the UI.
+    namespace fx=rd::bookmark_identity_fixture;
+    QByteArray body;
+    for(const auto &e:original)body+=fx::line({{"type","event"},{"seq",QString::number(e.seq)},
+        {"monoNs",QString::number(e.monoNs)},{"captureMonoNs",QString::number(e.captureMonoNs)},
+        {"deviceTimestampNs",QString::number(e.deviceTimestampNs)},{"sourceKey",e.sourceKey},
+        {"sourceSeq",QString::number(e.sourceSeq)},{"epoch",QString::number(e.epoch)},{"txOwner","0"},
+        {"channel",e.channel},{"serial",false},{"tx",false},{"note","literal-source fixture"},
+        {"data64",QString::fromLatin1(e.can.data.toBase64())},{"id",int(e.can.id)},
+        {"fd",false},{"extended",false},{"brs",false}});
+    const auto path=tmp.filePath("literal-source.jsonl");
+    QString strictError;
+    if(!fx::put(path,fx::line({{"type","radardesk"},{"schema",2},{"source","mock"}})+body+
+        fx::line({{"type","footer"},{"count",QString::number(original.size())},{"dropped","0"},
+                  {"sha256",QString::fromLatin1(QCryptographicHash::hash(body,QCryptographicHash::Sha256).toHex())}})))return 1;
+    const auto archive=EventHub::prepareReplay(path,&strictError);
+    if(!archive){qWarning().noquote()<<strictError;return 1;}
+    QVector<RawEvent> parsed;
+    bool exact=true;
+    for(const auto &e:original){
+        RawEvent decoded;
+        exact &= EventHub::inspectReplayEvent(archive,e.seq,e.monoNs,&decoded,&strictError)&&
+            decoded.sourceKey==e.sourceKey&&decoded.sourceSeq==e.sourceSeq&&decoded.epoch==e.epoch&&
+            decoded.monoNs==e.monoNs&&decoded.deviceTimestampNs==e.deviceTimestampNs&&decoded.can.data==e.can.data;
+        parsed.append(decoded);
+    }
+    if(!check(exact,"strict native decoder accepts and preserves literal %1/%3 source identities"))return 1;
+    parsed.append(frame(5,{},0,1234567,0x322));
+    parsed.append(frame(6,"synthetic/historical",1,1234567,0x12345678,"CAN1",true,true,true));
+    hub.eventBatch(parsed);
     app.processEvents();
     if(!check(m->rowCount()==6,"all six synthetic raw rows delivered"))return 1;
     const auto rowFor=[&](const QString &source){
@@ -86,12 +116,40 @@ int main(int argc,char **argv) {
             if(m->index(i,11).data().toString()==source)return i;
         return -1;
     };
+    const auto tooltipPrefix=[](const RawEvent &e){
+        // Do not use placeholder substitution in the expected text.
+        return QStringLiteral("原始事件 #")+QString::number(e.seq)+QStringLiteral(" / 来源 ")+e.sourceKey+
+            QStringLiteral(" / 源序号 ")+QString::number(e.sourceSeq)+QStringLiteral(" / epoch ")+QString::number(e.epoch)+
+            QStringLiteral("\n本机单调时标：")+QString::number(e.monoNs)+QStringLiteral(" ns\n设备时间：")+
+            QString::number(e.deviceTimestampNs)+QStringLiteral("\n")+rd::hexBytes(e.can.data);
+    };
+    const auto actualHover=[&](int row,const RawEvent &e,bool aggregated){
+        const auto idx=m->index(row,3); const auto value=idx.data(Qt::ToolTipRole).toString();
+        const auto prefix=tooltipPrefix(e);
+        table->scrollTo(idx,QAbstractItemView::EnsureVisible);app.processEvents();
+        const auto pos=table->visualRect(idx).center();
+        if(!table->viewport()->rect().contains(pos))return false;
+        QToolTip::hideText();
+        QHelpEvent hover(QEvent::ToolTip,pos,table->viewport()->mapToGlobal(pos));
+        QApplication::sendEvent(table->viewport(),&hover);app.processEvents();
+        const auto shown=QToolTip::text(); QToolTip::hideText();
+        const bool ok=value.startsWith(prefix)&&shown==value&&(!aggregated||value.contains(QStringLiteral("按来源")));
+        if(!ok)qWarning().noquote()<<"EXPECTED LITERAL"<<prefix<<"OBSERVED"<<value.left(prefix.size()+80);
+        return ok;
+    };
+    bool rawLiteral=true;
+    for(const auto &e:original){
+        int row=-1;
+        for(int r=0;r<m->rowCount();++r)if(m->index(r,10).data().toULongLong()==e.seq){row=r;break;}
+        rawLiteral &= row>=0 && actualHover(row,e,false);
+    }
+    check(rawLiteral,"actual raw ID hover displays each literal source, exact sequence/epoch/timestamps and payload");
     const auto rawTooltip=m->index(rowFor(a),3).data(Qt::ToolTipRole).toString();
     const auto rawHash=modelDigest(m);
     const auto csv1=tmp.filePath("original.csv");
     QString error;
     check(panel.exportVisibleCsv(csv1,&error)&&fileBytes(csv1).startsWith("seq,pc_mono_ns,")&&
-          fileBytes(csv1).count("\r\n")==7,"raw export still writes all six rows");
+          fileBytes(csv1).count("\r\n")==7&&fileBytes(csv1).contains(a.toUtf8())&&fileBytes(csv1).contains(b.toUtf8()),"raw export still writes all six exact literal-source rows");
     const auto csvHash=digest(fileBytes(csv1));
     check(!m->headerData(3,Qt::Horizontal,Qt::ToolTipRole).isValid()&&
           !m->index(rowFor(a),3).data(Qt::AccessibleTextRole).isValid(),
@@ -150,22 +208,9 @@ int main(int argc,char **argv) {
         return false;
     };
     check(realCell(ra,a)&&realCell(rb,b),"actual Qt accessibility table exposes distinguishable ID-cell names and descriptions");
-    const auto tip=[&](int row,const QString &source){
-        const auto idx=m->index(row,3);
-        const auto value=idx.data(Qt::ToolTipRole).toString();
-        table->scrollTo(idx,QAbstractItemView::EnsureVisible);app.processEvents();
-        const auto pos=table->visualRect(idx).center();
-        if(!table->viewport()->rect().contains(pos))return false;
-        QToolTip::hideText();
-        QHelpEvent hover(QEvent::ToolTip,pos,table->viewport()->mapToGlobal(pos));
-        QApplication::sendEvent(table->viewport(),&hover);app.processEvents();
-        const auto shown=QToolTip::text();
-        QToolTip::hideText();
-        return value.contains(QStringLiteral("原始事件 #"))&&value.contains(source)&&
-            value.contains(QStringLiteral("源序号"))&&value.contains(QStringLiteral("epoch"))&&
-            value.contains(QStringLiteral("按来源"))&&shown==value;
-    };
-    check(tip(ra,a)&&tip(rb,b),"actual ID-cell hover retains original full source evidence and explains independent grouping");
+    const bool literalA=actualHover(ra,original[2],true),literalB=actualHover(rb,original[3],true);
+    check(literalA&&literalB,
+          "actual fixed-ID hover preserves literal source and exact representative sequence/epoch/timestamps and payload");
     table->selectRow(ra);
     for(auto *action:table->actions())if(action->shortcut().matches(QKeySequence(QKeySequence::Copy))==QKeySequence::ExactMatch)action->trigger();
     const auto copyText=QApplication::clipboard()->text();
