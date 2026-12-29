@@ -89,6 +89,68 @@ QString elapsed(qint64 ns) {
 QString hexText(const QByteArray &b) {
     return hexBytes(b);
 }
+// Some Qt platform font databases (including the Windows offscreen
+// FreeType backend) can resolve FixedFont to a proportional face. Validate
+// the actually resolved ASCII metrics, not just a requested family name.
+// Cache the choice for the current interface font: no family scan per cell.
+QFont traceFixedFont() {
+    struct Cache { QFont interfaceFont, chosen; bool ready = false; };
+    static Cache cache;
+    const QFont interfaceFont = QApplication::font();
+    if (cache.ready && cache.interfaceFont == interfaceFont) return cache.chosen;
+    const auto sized = [&](QFont font) {
+        if (interfaceFont.pointSizeF() > 0) font.setPointSizeF(interfaceFont.pointSizeF());
+        else if (interfaceFont.pixelSize() > 0) font.setPixelSize(interfaceFont.pixelSize());
+        return font;
+    };
+    const auto verified = [](const QFont &font) {
+        const QFontMetricsF metrics(font);
+        const qreal advance = metrics.horizontalAdvance(QLatin1Char('0'));
+        if (advance <= 0) return false;
+        for (const QChar c : QStringLiteral("0123456789ABCDEFabcdefxX .+-"))
+            if (!metrics.inFont(c) || qAbs(metrics.horizontalAdvance(c) - advance) >= 0.15)
+                return false;
+        return true;
+    };
+    const QFont system = sized(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    QFont chosen = system;
+    if (!verified(chosen)) {
+        const auto installed = QFontDatabase::families();
+        QStringList candidates;
+        const QStringList preferred{
+            QStringLiteral("Consolas"), QStringLiteral("Cascadia Mono"),
+            QStringLiteral("DejaVu Sans Mono"), QStringLiteral("Liberation Mono"),
+            QStringLiteral("Menlo"), QStringLiteral("Monaco"), QStringLiteral("Courier New"),
+            QStringLiteral("Noto Sans Mono"), QStringLiteral("Ubuntu Mono"),
+            QStringLiteral("Roboto Mono"), QStringLiteral("JetBrains Mono"),
+            QStringLiteral("Fira Code"), QStringLiteral("IBM Plex Mono"),
+            QStringLiteral("Source Code Pro"), QStringLiteral("Inconsolata")};
+        for (const auto &name : preferred)
+            for (const auto &family : installed)
+                if (family.compare(name, Qt::CaseInsensitive) == 0 && !candidates.contains(family))
+                    candidates.append(family);
+        for (const auto &family : installed)
+            if (QFontDatabase::isFixedPitch(family) && !candidates.contains(family))
+                candidates.append(family);
+        bool found = false;
+        for (const auto &family : candidates) {
+            QFont trial = system;
+            trial.setFamily(family);
+            trial.setStyleHint(QFont::Monospace);
+            trial.setFixedPitch(true);
+            if (verified(trial)) {
+                chosen = trial;
+                found = true;
+                break;
+            }
+        }
+        // No suitable installed face: keep the platform fallback readable at
+        // the selected size, without claiming that it is verified monospace.
+        if (!found) qWarning("Trace: no installed fixed-width face passed ASCII glyph checks");
+    }
+    cache = {interfaceFont, chosen, true};
+    return cache.chosen;
+}
 QString frameId(quint32 id) {
     return formatId(id);
 }
@@ -592,17 +654,8 @@ class TraceModel : public QAbstractTableModel {
         if (role == GapRole)
             return r.gap;
         if (role == Qt::FontRole) {
-            if (c == 0 || c == 3 || c == 8 || (c >= 10 && c <= 20)) {
-                // Preserve the platform's fixed-width family, but do not let
-                // its default point size override the workbench text setting.
-                QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-                const QFont interfaceFont = QApplication::font();
-                if (interfaceFont.pointSizeF() > 0)
-                    mono.setPointSizeF(interfaceFont.pointSizeF());
-                else if (interfaceFont.pixelSize() > 0)
-                    mono.setPixelSize(interfaceFont.pixelSize());
-                return mono;
-            }
+            if (c == 0 || c == 3 || c == 8 || (c >= 10 && c <= 20))
+                return traceFixedFont();
             return {};
         }
         if (role == Qt::ForegroundRole) {

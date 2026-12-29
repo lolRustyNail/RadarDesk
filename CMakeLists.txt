@@ -309,6 +309,12 @@ if(BUILD_TESTING)
     add_test(NAME trace_payload_font_hidpi COMMAND trace_payload_font_tests --dark --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-payload-font-dark")
     set_tests_properties(trace_payload_font_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 60)
     set_tests_properties(trace_payload_font_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
+    if(WIN32)
+        add_test(NAME trace_payload_font_native_windows COMMAND trace_payload_font_tests --dark
+                 --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-payload-font-native-windows")
+        set_tests_properties(trace_payload_font_native_windows PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1" TIMEOUT 60)
+    endif()
 
     add_executable(trace_source_identity_tests tests/trace_source_identity_test.cpp)
     target_link_libraries(trace_source_identity_tests PRIVATE radardesk_ui)

@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QFile>
 #include <QHeaderView>
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
@@ -67,6 +68,7 @@ int main(int argc,char **argv) {
     const auto rawHash=dataDigest(m);
     ResolvedItem probe;
     QMap<int,qreal> widthByPoints,heightByPoints;
+    QStringList resolvedEvidence;
     const auto audit=[&](int pt,bool aggregate) {
         theme::setInterfacePointSize(app,pt);panel.refreshTheme();app.processEvents();
         const auto row=m->rowCount()-1;
@@ -78,12 +80,22 @@ int main(int argc,char **argv) {
             sizes &= qAbs(chosen-pt)<0.11;
             const QFontMetricsF metrics(opt.font,table->viewport());
             rowsFit &= table->rowHeight(row)>=qCeil(metrics.height());
-            if(c==0||c==3||c==8||c>=10)
-                mono &= qAbs(metrics.horizontalAdvance('0')-metrics.horizontalAdvance('1'))<0.15 &&
-                        qAbs(metrics.horizontalAdvance('0')-metrics.horizontalAdvance('F'))<0.15;
-            qInfo().noquote()<<"RESOLVED"<<(aggregate?"group":"raw")<<"target"<<pt<<"col"<<c
-                <<"effective"<<chosen<<"face"<<QFontInfo(opt.font).family()<<"actual pt"<<QFontInfo(opt.font).pointSizeF()<<"height"<<metrics.height()
-                <<"row"<<table->rowHeight(row);
+            if(c==0||c==3||c==8||c>=10){
+                const qreal advance=metrics.horizontalAdvance(QLatin1Char('0'));
+                mono &= advance>0;
+                for(const QChar glyph:QStringLiteral("0123456789ABCDEFabcdefxX .+-"))
+                    mono &= metrics.inFont(glyph) && qAbs(metrics.horizontalAdvance(glyph)-advance)<0.15;
+            }
+            const QFontInfo info(opt.font);
+            const auto evidence=QStringList{QStringLiteral("RESOLVED"),aggregate?QStringLiteral("group"):QStringLiteral("raw"),
+                QStringLiteral("target"),QString::number(pt),QStringLiteral("col"),QString::number(c),
+                QStringLiteral("effective"),QString::number(chosen),QStringLiteral("face"),info.family(),
+                QStringLiteral("actual pt"),QString::number(info.pointSizeF()),QStringLiteral("height"),
+                QString::number(metrics.height()),QStringLiteral("row"),QString::number(table->rowHeight(row)),
+                QStringLiteral("fixedPitch"),QString::number(int(info.fixedPitch())),QStringLiteral("advances 0/F/space"),
+                QString::number(metrics.horizontalAdvance('0')),QString::number(metrics.horizontalAdvance('F')),
+                QString::number(metrics.horizontalAdvance(' '))}.join(' ');
+            resolvedEvidence.append(evidence);qInfo().noquote()<<evidence;
         }
         headers &= header->font().pointSize()==pt && header->height()>=header->fontMetrics().height();
         check(table->font().pointSize()==pt&&headers,QStringLiteral("real controls/header inherit %1pt").arg(pt));
@@ -119,6 +131,14 @@ int main(int argc,char **argv) {
     panel.showAggregate(false);app.processEvents();
     check(dataDigest(m)==rawHash&&!hub.externalCanActive()&&!hub.txArmed(),
           "raw view exact after typography and grouping, no hardware permission");
+    const auto args=app.arguments();const int capture=args.indexOf("--capture");
+    if(capture>=0&&capture+1<args.size()){
+        const auto folder=args.at(capture+1);
+        QFile evidence(QDir(folder).filePath("resolved-font-metrics.txt"));
+        const auto bytes=resolvedEvidence.join('\n').toUtf8();
+        check(QDir().mkpath(folder)&&evidence.open(QIODevice::WriteOnly)&&evidence.write(bytes)==bytes.size(),
+              "retain actual native font resolution and glyph widths with screenshots");
+    }
     qInfo().noquote()<<"TRACE_FONT_INVARIANTS"<<rawHash<<groupHash;
     qInfo()<<"TRACE_PAYLOAD_FONT"<<checks<<"checks"<<fails<<"failures";
     return fails?1:0;
