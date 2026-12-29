@@ -2681,26 +2681,16 @@ bool EventHub::exportCsv(const QString &path, QString *error) const {
         return beginReplayCsv(path, stage, error) && writeReplayCsv(m_replayArchive, stage.handle(), error) &&
                publishReplayCsv(stage, path, error);
     }
-    if (!localTracePath(path))
-        return fail(error, "Invalid export destination");
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return fail(error, f.errorString());
-    bool ok = csvHeader(f, false, error);
-    if (ok)
-        for (const auto &e : snapshot()) {
-            if (!csvRow(f, e, error)) {
-                ok = false;
-                break;
-            }
-        }
-    if (!ok || !f.flush()) {
-        const auto why = error && !error->isEmpty() ? *error : f.errorString();
-        f.close();
-        f.remove();
-        return fail(error, why);
+    // A live export is only the current bounded history. Keep its legacy CSV
+    // encoding, but never expose an empty or partial final name to readers.
+    QTemporaryFile stage;
+    if (!beginNewOutput(path, stage, OutputKind::Csv, error) || !csvHeader(stage, false, error))
+        return false;
+    for (const auto &event : snapshot()) {
+        if (!csvRow(stage, event, error))
+            return false; // only the private stage is removed
     }
-    return true;
+    return publishNewOutput(stage, path, error);
 }
 bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
                             QString *error) const {

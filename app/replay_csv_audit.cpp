@@ -16,6 +16,10 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QMenuBar>
+#include <QMenu>
+#include <QLineEdit>
+#include <QProcess>
 #include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
@@ -114,6 +118,37 @@ Result exercise(MainWindow &w, const QString &target, const QString &source, Act
         menu->trigger();
     poll.stop();
     return result;
+}
+// Drive the real live Session menu/picker, not the replay-only transport button.
+struct LiveMenuResult { bool picker=false, selected=false, error=false; };
+LiveMenuResult liveMenu(MainWindow &w, const QString &path, bool cancel=false) {
+    LiveMenuResult r;
+    QAction *action=nullptr;
+    for (auto *top:w.menuBar()->actions()) {
+        if (!top->menu() || top->text().remove('&')!=QStringLiteral("会话")) continue;
+        for (auto *a:top->menu()->actions())
+            if (a->text()==QStringLiteral("导出 CSV…") && a->isEnabled()) action=a;
+    }
+    if (!action) return r;
+    QTimer pulse;
+    pulse.setInterval(5);
+    QObject::connect(&pulse,&QTimer::timeout,&w,[&] {
+        if(auto *err=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            r.error=err->windowTitle()==QStringLiteral("CSV 导出失败") && !err->text().isEmpty();err->accept();return;
+        }
+        auto *d=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if(!d || r.picker) return;
+        r.picker=d->windowTitle().contains(QStringLiteral("当前有界内存历史"));
+        if(!r.picker || cancel) {d->reject();return;}
+        d->setDirectory(QFileInfo(path).absolutePath());
+        auto *edit=d->findChild<QLineEdit*>("fileNameEdit");
+        if(!edit){d->reject();return;}
+        edit->setFocus();edit->setText(QFileInfo(path).fileName());
+        const auto selection=d->selectedFiles();
+        r.selected=selection.size()==1 && QFileInfo(selection.first()).absoluteFilePath()==QFileInfo(path).absoluteFilePath();
+        if(r.selected)QMetaObject::invokeMethod(d,"accept",Qt::QueuedConnection);else d->reject();
+    });
+    w.statusBar()->clearMessage();pulse.start();action->trigger();pulse.stop();return r;
 }
 #if (defined(Q_OS_WIN) && QT_POINTER_SIZE == 8) || defined(RD_TEST_UPDATE_SAVE_COMBINATION)
 bool chooseInstall(updates::UpdateDialog &dialog, bool expectBusy) {
@@ -360,6 +395,52 @@ int runReplayCsvAudit(MainWindow &w) {
     check(ended.action && !transient && !QFileInfo::exists(destroyedOut) && noStages() &&
               hashFile(original) == before,
           "destroyed close-on-exit owner cannot publish stale data or strand a worker");
+    // Fresh, offline live scene; no producer thread, transmission or device access.
+    MainWindow live(nullptr,false,false); live.show();
+    live.hub()->setMockAllowed(true); RawEvent event;
+    event.channel="CAN0";event.sourceKey="synthetic/live-csv";event.can.id=0x178;event.can.fd=true;
+    event.can.data=QByteArray(64,'x');event.note=QString(96,'s');
+    for(int i=0;i<26000;++i)live.hub()->injectMock(event);
+    const auto retained=live.hub()->snapshot();
+    check(retained.size()==25000 && retained.first().seq==1001 && retained.last().seq==26000,
+          "real live scene has only its bounded latest 25,000 synthetic RX rows");
+    const auto liveOut=dir.filePath(QStringLiteral("实际菜单 快照.csv"));
+    const bool observe=qEnvironmentVariableIsSet("RADARDESK_TEST_LIVE_CSV_WATCH");
+    QProcess child; QByteArray seen; bool ready=!observe;
+    if(observe) {
+        auto helper=QDir(QCoreApplication::applicationDirPath()).filePath("live_csv_atomic_tests");
+#ifdef Q_OS_WIN
+        helper+=QStringLiteral(".exe");
+#endif
+        child.start(helper,{"--observe",liveOut});QElapsedTimer watch;watch.start();
+        while(watch.elapsed()<15000 && !seen.contains("READY")) {
+            child.waitForReadyRead(100);seen+=child.readAllStandardOutput();
+            if(child.state()==QProcess::NotRunning)break;
+        }
+        ready=seen.contains("READY");
+    }
+    const auto picked=liveMenu(live,liveOut);
+    const auto liveBytes=read(liveOut);
+    const auto contentHash=QCryptographicHash::hash(liveBytes,QCryptographicHash::Sha256);
+    check(picked.picker && picked.selected && !picked.error && liveBytes.count("\r\n")==25001 &&
+          liveBytes.contains("\r\n1001,") && !liveBytes.contains("\r\n1000,") && liveBytes.contains("\r\n26000,") &&
+          live.statusBar()->currentMessage().contains(QStringLiteral("导出完成")),
+          "real live Session menu and save picker export exactly the retained window, not all original history");
+    if(observe) {
+        const bool finished=child.state()==QProcess::NotRunning || child.waitForFinished(30000);
+        if(!finished){child.kill();child.waitForFinished(5000);}
+        seen+=child.readAllStandardOutput();qInfo().noquote()<<seen.trimmed();
+        check(ready && finished && child.exitStatus()==QProcess::NormalExit && child.exitCode()==0 &&
+              seen.contains("FULL_BYTES "+contentHash.toHex()),
+              "separate process reading first published actual live-menu CSV saw complete final bytes");
+    }
+    const auto liveExisting=liveMenu(live,liveOut);
+    const auto skipped=dir.filePath("live-cancel.csv");const auto liveCancel=liveMenu(live,skipped,true);
+    check(liveExisting.picker && liveExisting.selected && liveExisting.error && hashFile(liveOut)==contentHash &&
+          liveCancel.picker && !liveCancel.error && !QFileInfo::exists(skipped) && noStages() &&
+          !live.hub()->replayMode() && !live.hub()->txArmed() && !live.hub()->externalCanActive() &&
+          hashFile(original)==before,
+          "real collision raises a useful warning, picker cancel does not publish, originals and idle devices unchanged");
     return failures ? 1 : 0;
 }
 } // namespace rd
