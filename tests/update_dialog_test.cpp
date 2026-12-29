@@ -161,6 +161,51 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
     }
     check(!QFileInfo::exists(written),"cancel cleans the unique temporary download");
     {
+        QAction menu(QStringLiteral("检查更新…"),&app);
+        // A packaged startup query is still pending when the user checks manually.
+        Fake background;background.defer=true;
+        const UpdateMenuCheck older(&menu);
+        background.metadata(app.applicationVersion(),[older](Check result){older.present(result);});
+        auto manual=std::make_unique<Fake>();auto *p=manual.get();int saves=0;
+        UpdateDialog d(nullptr,[]{return true;},[&](QWidget *){++saves;return true;},std::move(manual),false);
+        d.setUpdateMenuAction(&menu);
+        d.show();app.processEvents();
+        auto *query=d.findChild<QPushButton*>("updateCheck"),*cancel=d.findChild<QPushButton*>("updateCancelRequest");
+        auto *download=d.findChild<QPushButton*>("updateDownload"),*install=d.findChild<QPushButton*>("updateInstall");
+        auto *status=d.findChild<QLabel*>("updateStatus");
+        if(!query||!cancel||!download||!install||!status||!background.pending)return 1;
+        query->click();
+        check(menu.text().contains(QStringLiteral("发现"))&&menu.text().contains(p->data.v.text)&&download->isEnabled()&&!install->isEnabled(),
+              "verified manual metadata updates the real Help action without downloading");
+        p->data.metadataBytes="[]";query->click();
+        check(menu.text().contains(QStringLiteral("暂无新版"))&&!menu.text().contains(p->data.v.text)&&
+              status->text().contains(QStringLiteral("没有更高"))&&!download->isEnabled(),
+              "a withdrawn release is cleared from both the Help action and real dialog");
+        auto late=std::move(background.pending);background.pending={};
+        late(select(background.data.metadataBytes,app.applicationVersion()));
+        check(menu.text().contains(QStringLiteral("暂无新版"))&&!menu.text().contains(p->data.v.text),
+              "a delayed older startup result cannot overwrite the manual result");
+        p->restricted=true;query->click();
+        check(menu.text().contains(QStringLiteral("待核验"))&&menu.text().contains(p->data.v.text)&&
+              status->text().contains(QStringLiteral("待核验"))&&!download->isEnabled()&&!install->isEnabled(),
+              "the advisory version stays unverified in the action as well as the dialog");
+        p->restricted=false;p->defer=true;query->click();
+        auto feedOnly=std::move(p->pending);p->pending={};
+        if(!feedOnly)return 1;
+        feedOnly({true,{},{},Advisory{"HTTP 429",{}}});
+        check(menu.text().contains(QStringLiteral("待核验"))&&!menu.text().contains(QStringLiteral("暂无新版"))&&
+              !menu.text().contains(p->data.v.text)&&!download->isEnabled()&&!install->isEnabled(),
+              "an advisory with no newer entry is not reported as a verified no-update");
+        p->defer=false;p->data.metadataBytes="broken metadata";query->click();
+        check(menu.text().contains(QStringLiteral("未能核验"))&&!menu.text().contains(p->data.v.text)&&
+              status->text().contains(QStringLiteral("更新未完成"))&&!download->isEnabled()&&!install->isEnabled(),
+              "failed metadata is distinct from an authoritative no-update in the Help action");
+        p->defer=true;query->click();cancel->click();
+        check(menu.text()==QStringLiteral("检查更新…")&&status->text().contains(QStringLiteral("已取消"))&&
+              !download->isEnabled()&&!install->isEnabled()&&p->downloaded==0&&saves==0&&!d.take()&&!pendingInstall,
+              "cancel keeps a neutral Help entry and does not save, download or arm an install");
+    }
+    {
        auto delayed=std::make_unique<Fake>();auto *pro=delayed.get();pro->defer=true;
        UpdateDialog d(nullptr,[]{return true;},{},std::move(delayed),false);d.show();app.processEvents();
        d.findChild<QPushButton*>("updateCheck")->click();check(pro->busy(),"pending mock request remains cancellable");d.close();check(pro->cancelled&&!pro->busy()&&!pendingInstall,"cancel aborts active request without launch");
