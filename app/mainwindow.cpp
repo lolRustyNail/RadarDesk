@@ -2833,8 +2833,11 @@ void MainWindow::refreshState() {
                                                  .arg(hub_->replayCursorIndex())
                                                  .arg(hub_->replayArchiveEventCount())
                                            : QStringLiteral("回放源失效");
-        if (declared.archiveAvailable && !hub_->replayCursorIndexConfirmed())
-            health += QStringLiteral(" · 位置未确认");
+        if (declared.archiveAvailable && !hub_->replayCursorIndexConfirmed()) {
+            health += QStringLiteral(" · 时标前缀未完整");
+            drops += QStringLiteral("\n档案游标尚未确认到当前时标的完整边界；不否定已核验单帧的身份和时标。"
+                                    "有界历史仍不代表此前全部帧均进入视图。");
+        }
         if (replay_health::missing(declared) ||
             (hub_->replayCanMode().startsWith("physical-") && !declared.externalCan))
             health += QStringLiteral(" · 源端丢弃有未知项");
@@ -4734,7 +4737,7 @@ void MainWindow::refreshHealth() {
             row(QStringLiteral("当前回放分发前缀（条）"),
                 declared.archiveAvailable
                     ? QString::number(hub_->replayCursorIndex()) +
-                          (hub_->replayCursorIndexConfirmed() ? QString() : QStringLiteral(" · 位置未确认"))
+                          (hub_->replayCursorIndexConfirmed() ? QString() : QStringLiteral(" · 尚未确认当前时标的完整档案前缀"))
                     : QStringLiteral("不可核验"));
         const auto value = [&](const std::optional<quint64> &n) { return replay_health::number(n); };
         const auto color = [&](const std::optional<quint64> &n) {

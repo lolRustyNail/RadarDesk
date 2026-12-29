@@ -340,8 +340,12 @@ int runReplayHealthUiAudit(MainWindow &w, const QString &screens) {
     if (!check(invalid.contains(QStringLiteral("回放源已失效")) &&
                    row(invalid, QStringLiteral("声明记录丢弃"), {}) &&
                    !row(invalid, QStringLiteral("声明记录丢弃"), Count(7)) &&
-                   bottom->toolTip().contains(QStringLiteral("原档声明不可核验")) && locked(),
-               "invalidated history never retains stale loss counts as confirmed current data"))
+                   bottom->toolTip().contains(QStringLiteral("原档声明不可核验")) && locked()&&
+                   bottom->text().contains(QStringLiteral("回放源失效"))&&
+                   !bottom->text().contains(QStringLiteral("时标前缀未完整"))&&
+                   !bottom->toolTip().contains(QStringLiteral("档案游标尚未确认到当前时标的完整边界"))&&
+                   !invalid.contains(QStringLiteral("尚未确认当前时标的完整档案前缀")),
+               "invalidated history never retains stale losses or presents an unavailable archive as an ordinary incomplete time prefix"))
         return 1;
     hub->leaveReplay();
     settle(650);
