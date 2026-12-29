@@ -1236,9 +1236,65 @@ int runDenseBookmarkBoundaryProbe(MainWindow &w,const QString &screens) {
                legend->item(0,4)&&legend->item(0,4)->data(Qt::UserRole).toULongLong()==target,
               "exact bookmark rebuild decodes the real 0x456 sample into visible Curve"))return 1;
     QVector<quint64> resumed;
+    // Dispatch genuine buttons/keys without an intervening pump. Qt may
+    // deliver a newer user command before a queued zero-delay Curve seek;
+    // both requests must be observed in order rather than racing a sleep.
+    const auto playWithoutPump=[&] {
+        if(!play->isVisible()||!play->isEnabled())return false;
+        const auto pt=play->rect().center();
+        for(auto t:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+            QMouseEvent e(t,QPointF(pt),QPointF(play->mapToGlobal(pt)),Qt::LeftButton,
+                          t==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(play,&e);
+        }
+        return true;
+    };
+    bool pausedAfterEviction=false;
     const auto remaining=QObject::connect(w.hub(),&EventHub::eventBatch,&lifetime,[&](const QVector<RawEvent>& batch){
         for(const auto &r:batch)resumed.append(r.seq);
+        if(!pausedAfterEviction&&w.hub()->replayPlaying()&&!w.hub()->retainedEventTime(target)&&
+                w.hub()->replayCursorIndex()<Count)
+            pausedAfterEviction=playWithoutPump()&&!w.hub()->replayPlaying();
     });
+    const bool firstPlay=hit(play,play->rect().center())&&waitFor([&]{return pausedAfterEviction||
+        (!w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==Count);},20000);
+    if(!check(firstPlay&&pausedAfterEviction&&!w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()<Count&&
+              !w.hub()->retainedEventTime(target)&&scope->retainedSampleCount()==1&&legend->item(0,4)&&
+              legend->item(0,4)->data(Qt::UserRole).toULongLong()==target,
+              "actual Pause before EOF after natural raw eviction, real sparse Curve sample still accessible"))return 1;
+    const auto archiveForRace=w.hub()->replayArchive();
+    int raceResets=0;
+    const auto resetWatch=QObject::connect(w.hub(),&EventHub::reset,&lifetime,[&]{++raceResets;});
+    const auto queueCurveReturn=[&] {
+        legend->setCurrentCell(0,4);legend->setFocus(Qt::OtherFocusReason);
+        QKeyEvent e(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+        QApplication::sendEvent(legend,&e); // queues exact old sample navigation on actual signal path
+    };
+    const auto pausedOrdinal=w.hub()->replayCursorIndex();
+    queueCurveReturn();
+    if(!check(!w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==pausedOrdinal&&raceResets==0,
+              "actual Curve Return schedules uncached navigation without synchronously replacing current scene"))return 1;
+    const bool acceptedPlay=playWithoutPump()&&w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==pausedOrdinal;
+    pump(60); // deliver queued old Curve callback and actual play ticks
+    qInfo().noquote()<<"DEFERRED CURVE then PLAY actual accepted/ordinal before/after/playing/resets/raw target"
+                     <<acceptedPlay<<pausedOrdinal<<w.hub()->replayCursorIndex()<<w.hub()->replayPlaying()
+                     <<raceResets<<w.hub()->retainedEventTime(target).has_value();
+    if(!check(acceptedPlay&&raceResets==0&&w.hub()->replayArchive()==archiveForRace&&
+              w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()>=pausedOrdinal&&w.hub()->replayCursorIndex()<Count&&
+              !w.hub()->retainedEventTime(target),
+              "a newer actual Play before deferred Curve callback wins without stale pause/rebuild"))return 1;
+    const auto newerOrdinal=w.hub()->replayCursorIndex();const auto newerTime=w.hub()->replayPositionNs();
+    queueCurveReturn();
+    const bool acceptedPause=playWithoutPump()&&!w.hub()->replayPlaying();
+    pump(80);
+    qInfo().noquote()<<"DEFERRED CURVE then PAUSE actual accepted/ordinal before/after/playing/resets/raw target"
+                     <<acceptedPause<<newerOrdinal<<w.hub()->replayCursorIndex()<<w.hub()->replayPlaying()
+                     <<raceResets<<w.hub()->retainedEventTime(target).has_value();
+    if(!check(acceptedPause&&raceResets==0&&w.hub()->replayArchive()==archiveForRace&&!w.hub()->replayPlaying()&&
+              w.hub()->replayCursorIndex()==newerOrdinal&&w.hub()->replayPositionNs()==newerTime&&
+              !w.hub()->retainedEventTime(target),
+              "a newer actual Pause before deferred Curve callback wins and preserves the actual paused position"))return 1;
+    QObject::disconnect(resetWatch);
     const bool played=hit(play,play->rect().center())&&waitFor([&]{return !w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==Count;},20000);
     QObject::disconnect(remaining);
     bool exactRemaining=played&&resumed.size()==Count-2;

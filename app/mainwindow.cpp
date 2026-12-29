@@ -4132,6 +4132,9 @@ bool MainWindow::canToggleReplayPlayback() const {
 }
 void MainWindow::toggleReplayPlayback() {
     if (!canToggleReplayPlayback()) return;
+    // An accepted explicit Play/Pause is newer than a queued Curve seek.
+    // A blocked command neither changes playback nor supersedes navigation.
+    ++replayNavigationIntent_;
     if (hub_->replayPlaying()) hub_->pauseReplay();
     else hub_->playReplay();
     updateReplayControls();
