@@ -124,7 +124,7 @@ int runTxInspectorRegression(MainWindow &w, const QString &screens) {
     const auto mockText=mockInspect?mockInspect->toPlainText():QString();
     check(mockInspect&&mockInspect->isVisible()&&mock.hub()->mockAllowed()&&mock.hub()->isMockRunning()&&
           !mock.hub()->externalCanActive()&&!mock.hub()->txArmed()&&(!mockPanel||!mockPanel->isBusy())&&
-          mockText.contains(QStringLiteral("独立 Mock · TX 锁定"))&&mockText.contains(QStringLiteral("无物理 CAN"))&&
+          mockText.contains(QStringLiteral("独立 Mock · 仿真收发"))&&mockText.contains(QStringLiteral("无物理 CAN"))&&
           mockText.contains(QStringLiteral("内置合成数据库")),
           "actual independent Mock window is explicitly synthetic, with its actual built-in example database and no grant");
     shot(mock,"04-independent-mock");

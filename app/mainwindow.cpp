@@ -767,19 +767,23 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
         tabifyDockWidget(propertyDock_, canDeviceDock_);
         canDeviceDock_->hide();
         connect(canDevicePanel_, &drivers::CanDevicePanel::stateChanged, this, [this] {
-            hub_->setExternalCanTxAuthorized(canDevicePanel_->physicalTxArmed());
+            hub_->setExternalCanTxAuthorized(canDevicePanel_->physicalTxReady());
             updateTree();
             updateModeBanner();
             refreshState();
             if (closeAfterCan_ && !canDevicePanel_->isBusy())
                 QTimer::singleShot(0, this, [this] { close(); });
         });
-        connect(hub_, &EventHub::physicalTxStopRequested, canDevicePanel_,
-                &drivers::CanDevicePanel::disarmPhysicalTx);
+        connect(hub_, &EventHub::physicalTxStopRequested, this, [this] {
+            canDevicePanel_->controller()->stopTx();
+            // Stop cancels the current queue. A later deliberate click can
+            // submit a new request only on the same live, active connection.
+            hub_->setExternalCanTxAuthorized(canDevicePanel_->physicalTxReady());
+        });
         connect(hub_, &EventHub::physicalCanTxRequested, this,
                 [this](quint64 id, const QString &channel, const CanPacket &packet) {
                     QString error;
-                    if (!canDevicePanel_->physicalTxArmed() ||
+                    if (!canDevicePanel_->physicalTxReady() ||
                         !canDevicePanel_->controller()->queueTx(id, channel, packet, &error))
                         hub_->completeExternalCanTx(id, channel, packet, false, -1, error);
                 });
@@ -1336,29 +1340,10 @@ void MainWindow::buildMenusAndToolbar() {
         toolbar->addAction(theme::icon("session"), QStringLiteral("回放"), this, &MainWindow::chooseReplay);
     theme::decorate(replayAction_, "session", QStringLiteral("打开/退出离线回放"));
     toolbar->addSeparator();
-    armAction_ = toolbar->addAction(theme::icon("lock"), QStringLiteral("TX 锁定"), this, [this] {
-        if (hub_->txArmed()) {
-            stopTx();
-            return;
-        }
-        if (hub_->replayMode())
-            return;
-        if (hub_->externalCanTxMode() && canDevicePanel_) {
-            showCanDevice();
-            canDevicePanel_->requestPhysicalArm();
-            return;
-        }
-        if (QMessageBox::question(
-                this, QStringLiteral("允许仿真 TX"),
-                QStringLiteral(
-                    "仅允许本次 Mock 会话生成虚拟 TX 事件。\n没有真实设备发送；各任务仍需单独启动。")) ==
-            QMessageBox::Yes)
-            hub_->setTxArmed(true);
-    });
     auto *stop = toolbar->addAction(theme::icon("stop", theme::Tone::Danger), QStringLiteral("停止 TX"), this,
                                     &MainWindow::stopTx);
     stop->setObjectName("stopAllTx");
-    theme::decorate(stop, "stop", QStringLiteral("全局停止 CAN/UART 待发送任务并撤销授权；已交付驱动字节不可撤回"), theme::Tone::Danger);
+    theme::decorate(stop, "stop", QStringLiteral("停止 CAN/UART 待发任务并撤销串口授权；已交付驱动字节不可撤回"), theme::Tone::Danger);
     stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
     toolbar->addSeparator();
     theme::decorate(timelineAction_, "timeline", QStringLiteral("显示/隐藏统一时间轴"));
@@ -2243,10 +2228,8 @@ void MainWindow::updateInspector() {
         facts.physicalOccupied = hub_->externalCanActive() || (canDevicePanel_ && canDevicePanel_->isBusy());
         facts.physicalReceiving = hub_->externalCanActive() && canDevicePanel_ && canDevicePanel_->isReceiving();
         facts.activeBench = hub_->externalCanTxMode();
-        // Require the actual physical device grant as well as the hub's
-        // grant; a transient disagreement is not authorization in the UI.
-        facts.authorized = hub_->txArmed() &&
-                           (!facts.physicalOccupied || (canDevicePanel_ && canDevicePanel_->physicalTxArmed()));
+        facts.authorized = hub_->canStartCanTx() &&
+                           (!facts.physicalOccupied || (canDevicePanel_ && canDevicePanel_->physicalTxReady()));
         facts.mockAllowed = hub_->mockAllowed();
         facts.mockRunning = hub_->isMockRunning();
         facts.binding = tx_->inspectorBinding();
@@ -2270,8 +2253,8 @@ void MainWindow::updateInspector() {
         }
         out += section(QStringLiteral("发送前核对"));
         out += QStringLiteral("<p>① 通道、ID 与帧格式</p><p>② 实际长度、DLC、BRS</p><p>③ DBC 工程量及 HEX</p>"
-                              "<p>④ 实际来源、授权与本次明确确认；结束撤销许可</p>");
-        out += note(QStringLiteral("未知 CRC / E2E / 计数器不计算。加载工程不恢复授权。"));
+                              "<p>④ 核对主动台架、来源及绑定通道</p>");
+        out += note(QStringLiteral("未知 CRC / E2E / 计数器不计算。加载工程不会发送。"));
         set(out);
         return;
     }
@@ -2295,7 +2278,7 @@ void MainWindow::updateInspector() {
                 false);
         }
         out += field(QStringLiteral("安全边界"),
-                     QStringLiteral("CAN来源明确分为 Mock、ZLG只听、隔离主动台架；真实发送需独立授权，SDK接受不代表线上成功。"));
+                     QStringLiteral("CAN来源明确分为 Mock、ZLG只听、隔离主动台架；仅主动台架可手动发送，SDK接受不代表线上成功。"));
         set(out);
         return;
     }
@@ -2659,16 +2642,6 @@ void MainWindow::refreshState() {
     if (archiveSearchAction_) archiveSearchAction_->setEnabled(canSearchReplayArchive());
     recordAction_->setText(hub_->recording() ? QStringLiteral("停止记录") : QStringLiteral("记录"));
     replayAction_->setText(hub_->replayMode() ? QStringLiteral("退出回放") : QStringLiteral("回放"));
-    const auto armText = hub_->txArmed() ? (hub_->externalCanTxMode() ? QStringLiteral("CAN TX 已授权") : QStringLiteral("仿真已许可"))
-                                        : (deviceFirst_ ? QStringLiteral("CAN TX 锁定") : QStringLiteral("TX 锁定"));
-    if (armAction_->text() != armText) {
-        armAction_->setText(armText);
-        armAction_->setIcon(theme::icon(hub_->txArmed() ? "unlock" : "lock",
-                                        hub_->txArmed() ? theme::Tone::Warning : theme::Tone::Neutral));
-    }
-    armAction_->setEnabled(!acceptanceOnly_ && !hub_->replayMode() &&
-                           ((!realGate && hub_->isMockRunning()) || (realReceiving && hub_->externalCanTxMode())));
-
     bool uartArmed = false;
 #ifdef RADARDESK_HAVE_SERIALPORT
     uartArmed = serialPanel_ && serialPanel_->anyTxArmed();
@@ -2704,13 +2677,11 @@ void MainWindow::refreshState() {
         if (hs.ingressDropped || hs.displayDropped || hs.recordDropped)
             health += QStringLiteral("   ·   ") + drops;
     }
-    // The offline / replay badge already carries the lock state. Keep
-    // independent CAN and UART permissions explicit whenever either is live.
     if (!deviceFirst_ || active || realGate || hub_->txArmed() || uartArmed) {
         if (storyRunning_) health += QStringLiteral("   ·   验收注入");
         else if (hub_->isMockRunning()) health += QStringLiteral("   ·   Mock 采集");
-        health += QStringLiteral("   ·   TX ") +
-                  workbenchTxSummary(hub_->txArmed(), uartArmed, hub_->externalCanTxMode());
+        const auto txStatus = workbenchTxSummary(hub_->canStartCanTx(), uartArmed, hub_->externalCanTxMode());
+        if (!txStatus.isEmpty()) health += QStringLiteral("   ·   ") + txStatus;
     }
     healthLabel_->setText(health);
     if (healthLabel_->toolTip() != drops) healthLabel_->setToolTip(drops);
@@ -2742,8 +2713,6 @@ void MainWindow::stopTx() {
         serialPanel_->stopAllSerialTx();
 #endif
     tx_->stopAll();
-    hub_->stopAllTx();
-    hub_->setTxArmed(false);
     refreshState();
 }
 void MainWindow::syncSessionUi(const SessionInfo *validatedReplay) {
@@ -4983,27 +4952,26 @@ void MainWindow::updateModeBanner() {
         const bool active = hub_->externalCanTxMode();
         mode = active ? QStringLiteral("ZLG ACTIVE BENCH") : QStringLiteral("ZLG LISTEN ONLY");
         description = !receiving ? QStringLiteral("真实 CAN 占用/过渡或故障 · 禁止 Mock 与 TX，等待明确关闭")
-                    : active ? (hub_->txArmed() ? QStringLiteral("隔离主动台架 · 真实CAN TX已授权 · 单发/Console · SDK接受≠线上成功")
-                                                : QStringLiteral("隔离主动台架 · 电气参与 · TX锁定"))
-                             : QStringLiteral("200U 只听接收 · 不发CAN · 硬件同步/丢失未知");
-        status = receiving ? (active ? (hub_->txArmed() ? QStringLiteral("ZLG真实TX授权") : QStringLiteral("ZLG主动·TX锁定"))
-                                      : QStringLiteral("ZLG只听")) : QStringLiteral("ZLG占用");
+                    : active ? QStringLiteral("隔离主动台架 · 手动单发 / Console · SDK 接受不代表送达")
+                             : QStringLiteral("200U 只听接收 · 硬件同步和丢帧情况未知");
+        status = !receiving ? QStringLiteral("ZLG 占用")
+                             : active ? QStringLiteral("ZLG 主动台架") : QStringLiteral("ZLG 只听");
         state = "warning";
     } else if (serialOpen) {
         mode = hub_->isMockRunning() ? QStringLiteral("MOCK CAN / UART") : QStringLiteral("SERIAL");
         description = (hub_->isMockRunning() ? QStringLiteral("CAN仍模拟") : QStringLiteral("CAN离线")) +
-                      (serialTx ? QStringLiteral(" · 真实串口TX已授权（驱动确认≠线上成功）") : QStringLiteral(" · 真实串口RX，TX锁定"));
-        status = serialTx ? QStringLiteral("UART真实TX授权") : QStringLiteral("UART RX · TX锁定");
+                      (serialTx ? QStringLiteral(" · 真实串口TX已授权（驱动确认≠线上成功）") : QStringLiteral(" · 真实串口只收"));
+        status = serialTx ? QStringLiteral("UART真实TX授权") : QStringLiteral("UART 只收");
         state = "warning";
     } else if (deviceFirst_) {
         mode = QStringLiteral("OFFLINE");
         // The project tree, panel titles and status bar already identify an idle workspace.
-        status = QStringLiteral("未连接 · TX 锁定");
+        status = QStringLiteral("未连接");
         state = "muted";
     } else if (!acceptanceOnly_ && !hub_->isMockRunning()) {
         mode = QStringLiteral("CAN IDLE");
         description = QStringLiteral("CAN 未连接 · 选择 Mock 或设备面板手动开启 ZLG（默认只听）");
-        status = QStringLiteral("CAN 离线 · TX锁定");
+        status = QStringLiteral("CAN 离线");
         state = "muted";
     } else {
         mode = QStringLiteral("MOCK CAN");

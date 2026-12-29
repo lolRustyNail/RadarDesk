@@ -725,6 +725,18 @@ bool EventHub::isMockRunning() const {
 bool EventHub::replayMode() const {
     return m_replay;
 }
+bool EventHub::canStartCanTx() const {
+    if (m_replay) return false;
+    if (externalCanActive()) return externalCanTxMode() && m_armed;
+    return m_mockAllowed && isMockRunning();
+}
+bool EventHub::prepareManualCanTx() {
+    if (!canStartCanTx()) return false;
+    if (externalCanActive()) return true;
+    if (!m_armed) setTxArmed(true);
+    // stateChanged is synchronous. A Mock action must never become physical.
+    return m_armed && !externalCanActive() && isMockRunning() && !m_replay;
+}
 bool EventHub::txArmed() const {
     return m_armed;
 }
@@ -765,7 +777,7 @@ bool EventHub::enqueueCanOwned(const QString &c, const CanPacket &p, quint64 own
     if (e)
         e->clear();
     if (m_replay || !m_armed || (!(m_mockAllowed && isMockRunning()) && !externalCanTxMode()))
-        return rejectTx(e, "TX is not explicitly armed for current mode");
+        return rejectTx(e, "TX unavailable for the current source or bus mode");
     if (!validCanChannel(c) || (externalCanActive() && !m_externalCanChannels.contains(c)))
         return rejectTx(e, "CAN channel is not open");
     QString why;
@@ -801,7 +813,7 @@ bool EventHub::enqueueConsole(const QString &c, quint32 id, const QByteArray &co
     if (error)
         error->clear();
     if (m_replay || !m_armed || (!(m_mockAllowed && isMockRunning()) && !externalCanTxMode()))
-        return rejectTx(error, "TX is not explicitly armed for current mode");
+        return rejectTx(error, "TX unavailable for the current source or bus mode");
     if (!validCanChannel(c) || (externalCanActive() && !m_externalCanChannels.contains(c)) ||
         command.size() > TxLimit * 8 - 2)
         return rejectTx(error, "Invalid channel or console command exceeds queue capacity");

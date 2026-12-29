@@ -73,11 +73,11 @@ struct ExplorerBookmarkItem final : QTreeWidgetItem {
 };
 struct ViewInfo { ViewKind kind; const char *id; const char *name; const char *icon; const char *hint; };
 const ViewInfo views[] = {
-    {ViewKind::Trace,"trace","CAN 接收 · 报文监视","trace","按通道监视原始帧或固定 ID；方向可筛选 RX / TX；仅改变显示"},
-    {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，发送需真实设备会话单独授权"},
+    {ViewKind::Trace,"trace","报文接收","trace","按通道监视原始帧或固定 ID；方向可筛选 RX / TX；仅改变显示"},
+    {ViewKind::Console,"consoleDock","CAN CLI · 交互终端","terminal","独立 RX/TX ID，主动台架手动发送"},
     {ViewKind::Log,"logDock","CAN Log · 只收日志","log","独立 RX ID；此控件永不发送"},
     {ViewKind::Uart,"uartDock","UART · 串口终端","serial","绑定一个真实串口；收发权限独立"},
-    {ViewKind::Tx,"tx","CAN TX · 报文发送","send","原始/DBC 草稿、字节编辑与发送列表；会话授权后手动单发"},
+    {ViewKind::Tx,"tx","报文发送","send","原始/DBC 草稿、字节编辑与发送列表；主动台架手动单发"},
     {ViewKind::Scope,"scope","信号趋势 / 示波器","scope","工程级 DBC 信号曲线和时间关联"},
     {ViewKind::Dbc,"dbc","DBC 字典","database","工程级 CAN0/CAN1 数据库映射"},
     {ViewKind::Statistics,"stats","测量统计","stats","工程级主机观测，非物理总线负载率"},
@@ -94,11 +94,11 @@ const ViewInfo &info(ViewKind kind) {
 }
 QString shortTitle(ViewKind kind) {
     switch(kind) {
-    case ViewKind::Trace: return QStringLiteral("CAN 接收");
+    case ViewKind::Trace: return QStringLiteral("报文接收");
     case ViewKind::Console: return QStringLiteral("CAN CLI");
     case ViewKind::Log: return QStringLiteral("CAN Log");
     case ViewKind::Uart: return QStringLiteral("UART");
-    case ViewKind::Tx: return QStringLiteral("CAN TX");
+    case ViewKind::Tx: return QStringLiteral("报文发送");
     default: return QString::fromUtf8(info(kind).name);
     }
 }
@@ -433,8 +433,8 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     configureDevice->setObjectName("workspaceConfigureDevice");configureDevice->setIconText(QStringLiteral("设备"));
     configureDevice->setToolTip(QStringLiteral("配置设备 · 空工程中添加设备"));
     manageDbc->setIconText(QStringLiteral("DBC"));
-    viewCommands[ViewKind::Trace]->setIconText(QStringLiteral("CAN RX"));
-    viewCommands[ViewKind::Trace]->setToolTip(QStringLiteral("CAN 接收 · 报文监视：按时间或固定 ID 显示；不打开设备、不发送"));
+    viewCommands[ViewKind::Trace]->setIconText(QStringLiteral("报文接收"));
+    viewCommands[ViewKind::Trace]->setToolTip(QStringLiteral("按时间或固定 ID 查看报文"));
     viewCommands[ViewKind::Uart]->setIconText(QStringLiteral("串口"));
     viewCommands[ViewKind::Scope]->setIconText(QStringLiteral("曲线"));
     viewCommands[ViewKind::Statistics]->setIconText(QStringLiteral("统计"));
@@ -491,25 +491,15 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     mark->setShortcut(Qt::Key_F8);
     session->insertAction(sessionDivider,recordAction_);session->insertAction(sessionDivider,replayAction_);
     session->insertAction(sessionDivider,mark);
-    armAction_=new QAction(theme::icon("lock"),QStringLiteral("CAN TX 锁定"),bar);
-    connect(armAction_,&QAction::triggered,this,[this]{
-        if(hub_->txArmed()){stopTx();return;}
-        if(!hub_->replayMode()&&hub_->externalCanTxMode()&&canDevicePanel_){
-            showCanDevice(); canDevicePanel_->requestPhysicalArm();
-        }
-    });
-    armAction_->setEnabled(false);
-    armAction_->setObjectName("workspaceArmAction");
-    armAction_->setToolTip(QStringLiteral("CAN 发送授权；UART 授权独立。停止 TX 会撤销两者。"));
     auto *stop=new QAction(theme::icon("stop",theme::Tone::Danger),QStringLiteral("停止 TX"),bar);
     connect(stop,&QAction::triggered,this,&MainWindow::stopTx);
     stop->setObjectName("stopAllTx");stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
-    theme::decorate(stop,"stop",QStringLiteral("撤销所有 CAN/UART 授权；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
+    theme::decorate(stop,"stop",QStringLiteral("取消待发报文并撤销串口授权；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
     // QToolBar overflows from the end. Keep the safety group first, rather
     // than relying on a particular screen font to expose the last button.
-    viewCommands[ViewKind::Tx]->setIconText(QStringLiteral("CAN TX"));
-    viewCommands[ViewKind::Tx]->setToolTip(QStringLiteral("打开 CAN 报文发送窗口；不连接、不授权、不发送"));
-    bar->addGroup(QStringLiteral("发送控制"),{stop,armAction_,viewCommands[ViewKind::Tx]});
+    viewCommands[ViewKind::Tx]->setIconText(QStringLiteral("报文发送"));
+    viewCommands[ViewKind::Tx]->setToolTip(QStringLiteral("打开报文发送窗口"));
+    bar->addGroup(QStringLiteral("发送控制"),{stop,viewCommands[ViewKind::Tx]});
     bar->addGroup(QStringLiteral("工程"),{newProject,openProject,saveProjectAction});
     bar->addGroup(QStringLiteral("测量"),{startAction_,viewCommands[ViewKind::Statistics]});
     bar->addGroup(QStringLiteral("管理"),{configureDevice,manageDbc,preferences});
@@ -518,7 +508,6 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *spacer=new QWidget(bar);
     spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
     bar->addWidget(spacer);
-    if(auto *b=qobject_cast<QToolButton*>(bar->widgetForAction(armAction_)))b->setObjectName("workspaceTxState");
     if(auto *button=qobject_cast<QToolButton*>(bar->widgetForAction(mark))){
         auto *bookmarks=new QMenu(button);
         connect(bookmarks,&QMenu::aboutToShow,this,[this,bookmarks]{
@@ -615,7 +604,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
 void MainWindow::chooseWorkspaceDevice() {
     QDialog dialog(this);dialog.setObjectName("addWorkspaceDeviceDialog");dialog.setWindowTitle(QStringLiteral("添加物理设备"));dialog.setMinimumWidth(420);
     auto *layout=new QVBoxLayout(&dialog);
-    auto *intro=new QLabel(QStringLiteral("仅保存设备配置，不扫描、不打开、不授权发送。"),&dialog);
+    auto *intro=new QLabel(QStringLiteral("仅保存设备配置，不扫描、不连接、不发送。"),&dialog);
     intro->setWordWrap(true);theme::setRole(intro,"muted");layout->addWidget(intro);
     auto *form=new QFormLayout;layout->addLayout(form);
     auto *kind=new QComboBox(&dialog);kind->setObjectName("deviceKindPicker");kind->addItems({QStringLiteral("ZLG USBCANFD-200U · CAN 适配器"),
@@ -719,7 +708,7 @@ bool MainWindow::editWorkspaceDevice(const QString &id,const QString &label,cons
     if(old->kind==DeviceKind::Serial&&serialDock_&&workspaceSerialConfigId_==id){serialDock_->hide();workspaceSerialConfigId_.clear();}
     refreshWorkspaceBindings();updateWorkspaceTree();syncWorkspaceCanvas();
     if(resultId)*resultId=nextId;
-    statusBar()->showMessage(QStringLiteral("新设备标识已建立；旧绑定 / 旧参数不继承，已撤销全局 TX 授权"),4000);
+    statusBar()->showMessage(QStringLiteral("新设备标识已建立；旧绑定 / 旧参数不继承，已停止待发任务"),4000);
     return true;
 }
 void MainWindow::chooseEditWorkspaceDevice(const QString &id) {
@@ -1306,8 +1295,13 @@ void MainWindow::refreshWorkspaceBindings() {
         QString status,tone="muted";
         if(channel.isEmpty())status=QStringLiteral("未绑定 · 尚无数据");
         else if(useReplay){status=QStringLiteral("离线回放 · 按记录通道 · 禁发");tone="info";}
-        else if(online){status=armed?QStringLiteral("已连接 · TX 已授权"):QStringLiteral("已连接 · TX 锁定");tone=armed?"warning":"success";}
-        else status=QStringLiteral("离线 · TX 锁定");
+        else if(ep && ep->kind==DeviceKind::Serial){
+            status=!online?QStringLiteral("串口离线"):armed?QStringLiteral("串口 · 可发送"):QStringLiteral("串口 · 只收");
+            if(online)tone=armed?"warning":"success";
+        }else if(online){
+            status=armed?QStringLiteral("主动台架"):QStringLiteral("已连接 · 只收");
+            tone=armed?"warning":"success";
+        }else status=QStringLiteral("设备离线");
         if(p.kind==ViewKind::Log)status=channel.isEmpty()?QStringLiteral("未绑定 · 只收"):useReplay?QStringLiteral("回放 · 只收"):online?QStringLiteral("已连接 · 只收"):QStringLiteral("离线 · 只收");
         if(replayReader&&!useReplay){
             status=!archive?QStringLiteral("回放失效 · 禁发"):

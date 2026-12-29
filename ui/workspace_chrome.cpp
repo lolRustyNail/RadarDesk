@@ -283,7 +283,7 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
         auto *button = qobject_cast<QToolButton *>(widgetForAction(action));
         if (!button) continue;
         const auto id = action->objectName();
-        const bool safety = id=="workspaceArmAction" || id=="stopAllTx";
+        const bool safety = id=="stopAllTx";
         const bool stateText = id=="measurementToggle" || id=="recordingToggle" || id=="workspaceReplayAction";
         const bool keepText = safety || stateText;
         // Split bookmark control needs an independently usable icon region
@@ -291,7 +291,7 @@ void WorkspaceCommandBar::adaptToWindow(const QSize &size) {
         button->setMinimumWidth(expanded ? 56 : (compact && id=="workspaceBookmarkAction" ? 36 : 0));
         // Shrink icon-only commands first; on the minimum-width/font regime,
         // preserve the written measurement/replay state without duplicating
-        // it with an icon. Stop/lock always retain written labels.
+        // it with an icon. Stop always retains its written label.
         button->setToolButtonStyle(tight&&stateText ? Qt::ToolButtonTextOnly :
                                    compact&&!keepText ? Qt::ToolButtonIconOnly : style);
     }

@@ -213,7 +213,7 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     // buttons for an empty project until the first tick.
     auto *bar=w.findChild<QToolBar*>("mainToolbar");
     bool coldLocked=true;
-    for(const auto &id:{"measurementToggle","recordingToggle","workspaceArmAction","stopAllTx"}){
+    for(const auto &id:{"measurementToggle","recordingToggle","stopAllTx"}){
         auto *a=w.findChild<QAction*>(id);
         auto *b=actionButton(w,bar,id);
         const bool shouldEnable=QString::fromLatin1(id)=="stopAllTx";
@@ -224,8 +224,8 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
                .arg(b?b->text():QStringLiteral("missing")));
     }
     const auto *coldArm=actionButton(w,bar,"workspaceArmAction");
-    check(coldLocked&&coldArm&&coldArm->text()==QStringLiteral("CAN TX 锁定")&&idle(w),
-          "before any event-loop tick: empty source disables acquisition, record and CAN authorization; global stop remains enabled");
+    check(coldLocked&&!coldArm&&idle(w),
+          "before any event-loop tick: empty source disables acquisition and recording with no TX switch; global stop remains enabled");
     settle(50);auto *canvas=w.workspaceFreeCanvas();
     auto *layouts=w.findChild<QToolButton*>("workspaceLayoutMenu");
     if(!check(w.deviceWorkspaceMode()&&w.workspaceFreeLayout()&&canvas&&bar&&layouts&&idle(w)&&w.workspaceRegistry().devices().isEmpty()&&w.workspaceRegistry().views().isEmpty(),"fresh UI audit is empty, offline and free-layout enabled"))return 1;
@@ -249,7 +249,7 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
                           w.width() * 9 >= 1130 * qMax(9, bar->font().pointSize());
     const auto commandArea = bar->rect().adjusted(0, 0, 0, -bar->contentsMargins().bottom());
     for(const auto &id:{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle","recordingToggle",
-                        "workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction","stopAllTx"}){
+                        "workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","stopAllTx"}){
         auto *b=actionButton(w,bar,id);
         const bool hit=b&&inside(bar,b)&&inside(&w,b)&&named(b)&&b->focusPolicy()!=Qt::NoFocus;
         visible&=hit;
@@ -276,10 +276,9 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
           "single bounded global command row retains disjoint reachable actions above its group footer");
     auto *arm=actionButton(w,bar,"workspaceArmAction"),*stop=actionButton(w,bar,"stopAllTx");
     auto *measure=actionButton(w,bar,"measurementToggle");
-    check(arm&&stop&&measure&&!measure->isEnabled()&&!arm->isEnabled()&&stop->isEnabled()&&
-          arm->toolButtonStyle()!=Qt::ToolButtonIconOnly&&stop->toolButtonStyle()!=Qt::ToolButtonIconOnly&&
-          arm->text().contains(QStringLiteral("锁定"))&&stop->text().contains(QStringLiteral("停止")),
-          "empty workspace has no measurement source, written TX lock and enabled emergency stop");
+    check(!arm&&stop&&measure&&!measure->isEnabled()&&stop->isEnabled()&&
+          stop->toolButtonStyle()!=Qt::ToolButtonIconOnly&&stop->text().contains(QStringLiteral("停止")),
+          "empty workspace has no measurement source or TX switch and retains written emergency stop");
     int stopSignals=0;
     if(stop&&inside(bar,stop)){
         const QPoint hit=stop->mapTo(bar,stop->rect().center());
@@ -305,8 +304,8 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
     auto *demo=w.findChild<QPushButton*>("welcomeDemo");
     auto *mode=w.findChild<QWidget*>("modeStrip");
     auto *safety=w.findChild<QLabel*>("simulationStatus");
-    check(mode&&!mode->isVisible()&&safety&&safety->text().contains(QStringLiteral("TX 锁定")),
-          "offline canvas reclaims mode row and retains TX lock status");
+    check(mode&&!mode->isVisible()&&safety&&safety->text().contains(QStringLiteral("未连接")),
+          "offline canvas reclaims mode row and reports disconnected state");
     auto treeEntry=[&](const QString &id)->QTreeWidgetItem*{
         if(tree)for(QTreeWidgetItemIterator i(tree);*i;++i)if((*i)->data(0,Qt::UserRole).toString()==id)return *i;
         return nullptr;
@@ -457,7 +456,7 @@ int runUiAuditRegression(MainWindow &w,const QString &screens){
           "full selected device/channel and long control title remain available through native tooltip/accessibility despite visual ellipsis");
     bool safeStatus=true;for(const auto &c:controls){auto *pane=w.findChild<SourcePane*>("workspacePane_"+c.second);auto *chip=pane?pane->findChild<QLabel*>("sourceBindingStatus"):nullptr;
         const auto text=chip?chip->text()+chip->toolTip()+chip->accessibleName()+chip->accessibleDescription():QString();
-        safeStatus&=chip&&text.contains(QStringLiteral("离线"))&&text.contains(c.second=="logDock"?QStringLiteral("只收"):QStringLiteral("锁定"));}
+        safeStatus&=chip&&text.contains(QStringLiteral("离线"))&&(c.second!="logDock"||text.contains(QStringLiteral("只收")));}
     auto *cliPane=w.findChild<SourcePane*>("workspacePane_consoleDock");auto *uartPane=w.findChild<SourcePane*>("workspacePane_uartDock");
     auto *cliSend=cliPane?cliPane->findChild<QPushButton*>("consoleSend"):nullptr;
     auto *uartSend=uartPane?uartPane->findChild<QPushButton*>("workspaceUartSend"):nullptr;

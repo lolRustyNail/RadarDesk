@@ -208,10 +208,10 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
     QJsonArray records;
     auto *bar = w.findChild<QToolBar *>("mainToolbar");
     auto *stopAction = w.findChild<QAction *>("stopAllTx");
-    auto *lockAction = w.findChild<QAction *>("workspaceArmAction");
+    auto *sendAction = w.findChild<QAction *>("workspaceViewAction_tx");
     auto *markAction = w.findChild<QAction *>("workspaceBookmarkAction");
     auto *inspector = w.findChild<QTextBrowser *>("eventInspector");
-    if (!bar || !stopAction || !lockAction || !markAction || !inspector) return 1;
+    if (!bar || !stopAction || !sendAction || !markAction || !inspector) return 1;
     int compactFooter=0, comfortableFooter=0;
     for (const int pt : {9, 10, 11}) {
         w.setWorkbenchFontSize(pt); // same application path as Preferences > Apply
@@ -251,8 +251,8 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                     if (action->isVisible()) rendered &= glyphs(w.menuBar(), action->text(), faces, weights, samples);
                 check(actualPanel, "real bound offline editor/table is visible (not an empty welcome page)");
                 check(rendered && samples >= 8, "visible menu, button, label and header text shapes correctly");
-                check(present(&w, bar->widgetForAction(stopAction)) && present(&w, bar->widgetForAction(lockAction)),
-                      "actual stop / lock controls remain visible and reachable");
+                check(present(&w, bar->widgetForAction(stopAction)) && present(&w, bar->widgetForAction(sendAction)),
+                      "actual stop / message editor controls remain visible and reachable");
                 check(readableBookmarkArrow(qobject_cast<QToolButton *>(bar->widgetForAction(markAction))),
                       "bookmark split arrow is visible on a theme-colored background, not a black block");
                 check(inspector->document()->defaultFont().pointSize() == pt, "inspector must inherit the user's text size");
@@ -265,7 +265,7 @@ int runWorkspaceFontAudit(MainWindow &w, const QString &output) {
                         if (size>0) check(size+0.01 >= pt, "an inspector text run is smaller than the chosen size");
                     }
                 }
-                check(idle() && !device->isBusy() && !device->isReceiving() && !device->physicalTxArmed(), "font, theme and view switches must never open or send to hardware");
+                check(idle() && !device->isBusy() && !device->isReceiving() && !device->physicalTxReady(), "font, theme and view switches must never open or send to hardware");
                 records.append(QJsonObject{{"page",kind},{"theme",appearance},{"points",pt},{"qpa",qApp->platformName()},
                     {"logicalWidth",w.width()},{"logicalHeight",w.height()},{"dpr",w.devicePixelRatioF()},
                     {"textSamples",samples},{"faces",QJsonArray::fromStringList(faces)},{"shapedFaceWeights",QJsonArray::fromStringList(weights)},{"glyphs",rendered}});

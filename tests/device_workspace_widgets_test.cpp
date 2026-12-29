@@ -96,10 +96,10 @@ int main(int argc, char **argv) {
     check(contained(welcome.findChild<QPushButton*>("welcomeAddView"),&welcome) &&
           welcome.findChild<QLabel*>("welcomeInstructionsText")->text().contains("Ctrl+B"),
           "collapsed tree enables keyboard-discoverable welcome fallback");
-    check(workbenchTxSummary(false,false,true)==QStringLiteral("锁定") &&
+    check(workbenchTxSummary(false,false,true).isEmpty() &&
           workbenchTxSummary(false,true,false)==QStringLiteral("UART 已授权") &&
-          workbenchTxSummary(true,false,true)==QStringLiteral("CAN 已授权") &&
-          workbenchTxSummary(true,true,true)==QStringLiteral("CAN 已授权 / UART 已授权") &&
+          workbenchTxSummary(true,false,true)==QStringLiteral("CAN 主动台架") &&
+          workbenchTxSummary(true,true,true)==QStringLiteral("CAN 主动台架 / UART 已授权") &&
           workbenchTxSummary(true,false,false)==QStringLiteral("仿真已许可"),
           "global status never says locked when either independent TX gate is armed");
     welcome.hide();
@@ -192,8 +192,8 @@ int main(int argc, char **argv) {
     a->hidePopup();settle();
     check(a->currentData()=="long" && emittedA==2, "popup inspection never changes binding");
     theme::setAppearance(app,theme::Appearance::Light);first.refreshTheme();settle();
-    first.setStatus(QStringLiteral("离线 · TX 锁定"),"muted");settle();
-    check(first.width()==252 && contained(status,&first) && status->accessibleName().contains(QStringLiteral("TX 锁定")) && status->text().contains(QStringLiteral("锁定")), "compact Light retains visible TX lock and full accessibility");
+    first.setStatus(QStringLiteral("设备离线"),"muted");settle();
+    check(first.width()==252 && contained(status,&first) && status->accessibleName().contains(QStringLiteral("设备离线")) && status->text().contains(QStringLiteral("离线")), "compact Light retains visible offline state and full accessibility");
     // Reproduce the actual 102 logical px, 11 pt selector visual at 125%.
     // The queried string is the same one used by the native paint path.
     const auto oldSourceFont=a->font();
@@ -213,7 +213,7 @@ int main(int argc, char **argv) {
     // Restore the ordinary adaptive selector before the original compact-host lifecycle checks.
     a->setMinimumWidth(oldSourceMin);a->setMaximumWidth(oldSourceMax);a->setFont(oldSourceFont);
     first.setSources({{"long",longSource},{"alt","UART / COM7"}},"long");settle();
-    first.setStatus(QStringLiteral("等待连接 · TX 锁定"),"muted");settle();
+    first.setStatus(QStringLiteral("等待连接"),"muted");settle();
     check(!status->text().contains(QStringLiteral("在线")) && status->accessibleName().contains(QStringLiteral("等待连接")), "unknown intermediate status never inferred online");
     first.setCompactBodyScrolling(false);settle();
     check(!first.findChild<QScrollArea *>("sourceBodyScroll") && first.content()==editor && editor->isVisible() && editor->isEnabled(), "return to ordinary host preserves original editor and binding");
@@ -264,7 +264,7 @@ int main(int argc, char **argv) {
     offlineTrace.setCompactBodyScrolling(true);
     const QString traceSource=QStringLiteral("通用离线台架设备长名称测试 独立控制器及诊断通道 / CAN0");
     offlineTrace.setSources({{"offline-trace",traceSource}},"offline-trace");offlineTrace.setBound(true);
-    offlineTrace.setStatus(QStringLiteral("离线 · TX 锁定"),"muted");
+    offlineTrace.setStatus(QStringLiteral("设备离线"),"muted");
     offlineTrace.resize(252,151);offlineTrace.show();settle();
     auto *traceCombo=selector(offlineTrace);
     auto *traceStatus=offlineTrace.findChild<QLabel *>("sourceBindingStatus");
@@ -275,8 +275,8 @@ int main(int argc, char **argv) {
           traceScroll && traceScroll->horizontalScrollBar()->maximum()>0,
           "260x175 native frame leaves a complete adaptive 252px 11pt Trace header, only editor scrolls");
     check(offlineTrace.displayedSourceText().endsWith("CAN0") && traceCombo->currentText()==traceSource && traceCombo->currentData()=="offline-trace" &&
-          traceStatus->text().contains(QStringLiteral("锁定")) && traceStatus->accessibleName()==QStringLiteral("离线 · TX 锁定"),
-          "offline Trace retains full channel identity and visible TX lock after compact width budgeting");
+          traceStatus->text().contains(QStringLiteral("离线")) && traceStatus->accessibleName()==QStringLiteral("设备离线"),
+          "offline Trace retains full channel identity and visible offline state after compact width budgeting");
     offlineTrace.hide();
     replayUart.hide();app.setFont(oldAppFont);settle();
     SourcePane project(new QWidget,false);

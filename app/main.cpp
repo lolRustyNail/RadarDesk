@@ -235,7 +235,7 @@ int main(int argc, char **argv) {
             files&&channel&&channel->isChecked()&&mode&&!panel.findChild<QWidget *>("canSdkPath")&&
             (runtime||!runtimeError.isEmpty())&&
             mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&
-            !panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive()&&!panel.physicalTxArmed();
+            !panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive()&&!panel.physicalTxReady();
         qInfo().noquote()<<"RADARDESK ZLG PACKAGE"<<(ok?"PASS":"FAIL")
                          <<"app-local, file-only, no hardware; VC120 files:"
                          <<(runtime?QStringLiteral("present (not loaded)"):runtimeError)<<error;
@@ -473,7 +473,7 @@ int main(int argc, char **argv) {
             };
             const auto initialHash=QCryptographicHash::hash(readBytes(path),QCryptographicHash::Sha256);
             const auto offline=[&]{
-                bool ok=canSettings&&!canSettings->isBusy()&&!canSettings->physicalTxArmed()&&
+                bool ok=canSettings&&!canSettings->isBusy()&&!canSettings->physicalTxReady()&&
                     !w.hub()->mockAllowed()&&!w.hub()->isMockRunning()&&!w.hub()->externalCanActive()&&
                     !w.hub()->externalSerialEpoch("SERIAL:COM3")&&!w.hub()->txArmed()&&
                     !w.hub()->recording()&&!w.hub()->replayMode()&&w.hub()->snapshot().isEmpty();
@@ -769,8 +769,8 @@ int main(int argc, char **argv) {
                   "No device or DLL execution in GUI smoke");
             auto *mode = panel->findChild<QComboBox *>("canBusMode");
             auto *arm = panel->findChild<QPushButton *>("canPhysicalArm");
-            check(mode && mode->currentIndex() == 0 && arm && !arm->isEnabled(),
-                  "Actual device panel defaults to listen-only, explicit real arm unavailable offline");
+            check(mode && mode->currentIndex() == 0 && !arm && !panel->physicalTxReady(),
+                  "Actual device panel defaults to listen-only, no CAN TX switch or offline send path");
             if (!shots.isEmpty()) {
                 QDir().mkpath(shots);
                 wait(80);
@@ -795,7 +795,7 @@ int main(int argc, char **argv) {
                         scroll->verticalScrollBar()->setValue(qMax(0, y - 70));
                     }
                     wait(70);
-                    check(!w.hub()->externalCanActive() && !w.hub()->txArmed() && !panel->physicalTxArmed(),
+                    check(!w.hub()->externalCanActive() && !w.hub()->txArmed() && !panel->physicalTxReady(),
                           "Active-bench draft is not device connection or transmit permission");
                     check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Active_Draft.png")),
                           "Actual active-mode draft screenshot, no physical connection");

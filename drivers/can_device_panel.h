@@ -24,11 +24,8 @@ class CanDevicePanel final : public QWidget {
     bool isBusy() const;
     bool isReceiving() const;
     bool isActiveBench() const;
-    // Only true after explicit panel consent AND backend-confirmed authorization.
-    bool physicalTxArmed() const;
-    // Returns that the request was accepted, not that asynchronous arm has completed.
-    bool requestPhysicalArm();
-    void disarmPhysicalTx();
+    // Derived from the receiving connection and its current workspace owner.
+    bool physicalTxReady() const;
     void resetSafetyState();
     CanRxController *controller() const {return controller_;}
     void requestStop();
@@ -54,13 +51,13 @@ class CanDevicePanel final : public QWidget {
     };
     QPointer<EventHub> hub_;
     CanRxController* controller_;
-    QPushButton *start_=nullptr,*stop_=nullptr,*arm_=nullptr,*disarm_=nullptr;
+    QPushButton *start_=nullptr,*stop_=nullptr;
     QSpinBox* index_;
     QComboBox* mode_=nullptr;
-    QLabel *guard_,*state_,*detail_,*counterLabel_,*modeBadge_,*modeWarning_,*armStatus_;
+    QLabel *guard_,*state_,*detail_,*counterLabel_,*modeBadge_,*modeWarning_;
     QWidget* configWidget_;
     std::array<Channel,2> channels_;
-    bool buildOk_=false,armRequested_=false,wasBusy_=false,resettingSafety_=false;
+    bool buildOk_=false,wasBusy_=false,resettingSafety_=false;
     quint64 sessionGeneration_=0;
     bool workspaceManaged_=false,workspaceResetPending_=false;
     int workspaceDeviceIndex_=-1;
@@ -69,10 +66,8 @@ class CanDevicePanel final : public QWidget {
     void clearLocalError() { localError_.clear(); localDiagnostic_.clear(); }
     CanRxConfig configuration()const;
     QString connectionBlocker()const;
-    QString armBlocker()const;
     void configurationChanged();
     void resetSelectedMode();
-    QString configSummary(const CanRxConfig&)const;
     void startReceive();
     void refresh();
     void refreshCounters();

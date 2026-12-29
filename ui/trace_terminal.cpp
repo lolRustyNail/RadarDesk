@@ -16,6 +16,7 @@
 #include <QMap>
 #include <limits>
 #include <QTableView>
+#include <QTableWidget>
 #include <QHeaderView>
 #include <QVBoxLayout>
 #include <QFrame>
@@ -27,6 +28,7 @@
 #include <QHBoxLayout>
 #include <QFormLayout>
 #include <QComboBox>
+#include <QIntValidator>
 #include <QLineEdit>
 #include <QCheckBox>
 #include <QPushButton>
@@ -46,7 +48,6 @@
 #include <QScrollArea>
 #include <QResizeEvent>
 #include <QPersistentModelIndex>
-#include <QEvent>
 #include <QItemSelectionModel>
 #include <QTimer>
 #include <QSpinBox>
@@ -359,13 +360,79 @@ QByteArray csvText(QString s) {
     s.replace(QStringLiteral("\""), QStringLiteral("\"\""));
     return QByteArray("\"") + s.toUtf8() + QByteArray("\"");
 }
-constexpr int TraceWidths[] = {112, 65, 48,  93, 86,  48, 45, 62, 268, 61, 88,
+constexpr int TraceWidths[] = {106, 78, 72,  96, 102, 48, 45, 66, 284, 61, 88,
                                140, 88, 140, 85, 100, 92, 92, 92, 118, 75, 132};
 bool essentialColumn(int c) {
     return c == 0 || c == 1 || c == 10 || c == 11;
 }
 
 } // namespace
+
+// A second header band follows logical columns, even after a user reorders
+// sections. The fields are the actual filter editors, shared with compact mode.
+class TraceHeader final : public QHeaderView {
+  public:
+    explicit TraceHeader(QTableView *table) : QHeaderView(Qt::Horizontal, table) {
+        connect(this, &QHeaderView::sectionMoved, this, &TraceHeader::alignFields);
+        connect(this, &QHeaderView::sectionResized, this, &TraceHeader::alignFields);
+        connect(this, &QHeaderView::geometriesChanged, this, &TraceHeader::alignFields);
+        connect(table->horizontalScrollBar(), &QScrollBar::valueChanged, this, &TraceHeader::alignFields);
+    }
+    void setBand(QWidget *band, const QMap<int, QWidget *> &fields) {
+        band_ = band;
+        fields_ = fields;
+        band_->setParent(viewport());
+    }
+    void showFilters(bool enabled) {
+        if (enabled) {
+            for (auto *field : std::as_const(fields_)) {
+                field->setParent(band_);
+                field->setMinimumWidth(0);
+                field->setMaximumWidth(QWIDGETSIZE_MAX);
+                field->show();
+            }
+        }
+        band_->setVisible(enabled);
+        alignFields();
+        emit geometriesChanged();
+        updateGeometry();
+        viewport()->update();
+    }
+    int bandHeight() const {
+        return band_ && !band_->isHidden() ? fontMetrics().height() + 10 : 0;
+    }
+    QSize sizeHint() const override {
+        return QHeaderView::sizeHint() + QSize(0, bandHeight());
+    }
+    void alignFields() {
+        if (!band_ || band_->isHidden()) return;
+        const int height = bandHeight();
+        band_->setGeometry(0, viewport()->height()-height, viewport()->width(), height);
+        for (auto it = fields_.cbegin(); it != fields_.cend(); ++it) {
+            const int col = it.key();
+            auto *field = it.value();
+            const int w = sectionSize(col);
+            if (w <= 2) {
+                field->hide();
+                continue;
+            }
+            // The channel picker can also be suppressed by the outer binding header.
+            if (col != 1 && field->isHidden()) field->show();
+            field->setGeometry(sectionViewportPosition(col)+1, 1, w-2, height-2);
+        }
+    }
+  protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QHeaderView::resizeEvent(event);
+        alignFields();
+    }
+    void paintSection(QPainter *p, const QRect &rect, int column) const override {
+        QHeaderView::paintSection(p, rect.adjusted(0,0,0,-bandHeight()), column);
+    }
+  private:
+    QWidget *band_ = nullptr;
+    QMap<int, QWidget *> fields_;
+};
 
 class TraceModel : public QAbstractTableModel {
   public:
@@ -380,7 +447,8 @@ class TraceModel : public QAbstractTableModel {
         ComparedRole,
         LengthChangedRole,
         ChangeRole,
-        GapRole
+        GapRole,
+        MessageNameRole
     };
     struct Row {
         RawEvent event;
@@ -405,6 +473,10 @@ class TraceModel : public QAbstractTableModel {
     explicit TraceModel(QObject *p, EventHub *hub) : QAbstractTableModel(p), timeHub_(hub) {}
     bool externalTime() const {
         return timeHub_ && timeHub_->replayCanMode() == "imported-asc";
+    }
+    QString displayTime(qint64 ns) const {
+        return externalTime() ? QString::number(ns / 1000000000LL) + '.' +
+            QString::number(ns % 1000000000LL).rightJustified(9, '0') : elapsed(ns);
     }
     QPointer<EventHub> timeHub_;
     int rowCount(const QModelIndex &parent = {}) const override {
@@ -475,6 +547,8 @@ class TraceModel : public QAbstractTableModel {
         const Row &r = visibleRows().at(idx.row());
         const RawEvent &e = r.event;
         const int c = idx.column();
+        if (role == MessageNameRole)
+            return messageName(e);
         if (role == SeqRole)
             return QVariant::fromValue(e.seq);
         if (role == ChannelRole)
@@ -634,8 +708,7 @@ class TraceModel : public QAbstractTableModel {
         }
         switch (c) {
         case 0:
-            return externalTime() ? QString::number(e.monoNs / 1000000000LL) + '.' +
-                QString::number(e.monoNs % 1000000000LL).rightJustified(9, '0') : elapsed(e.monoNs);
+            return displayTime(e.monoNs);
         case 1:
             return channelOf(e);
         case 2:
@@ -1066,8 +1139,14 @@ class TraceProxy : public QSortFilterProxyModel {
         setDynamicSortFilter(true);
     }
     void filters(QString ch, QString dir, int frame, int format, int mode, const QString &id,
-                 const QString &hex, bool changedOnly = false) {
+                 const QString &hex, bool changedOnly, const QString &name, const QString &length,
+                 const QString &time) {
+        timePrefix_ = time.trimmed();
         changedOnly_ = changedOnly;
+        name_ = name.trimmed();
+        bool ok = false;
+        bytes_ = length.isEmpty() ? -1 : length.toInt(&ok);
+        invalidLength_ = !length.isEmpty() && (!ok || bytes_ < 0 || bytes_ > 64);
         predicate_.set(std::move(ch), std::move(dir), frame, format, mode, id, hex);
         invalidateFilter();
     }
@@ -1076,10 +1155,15 @@ class TraceProxy : public QSortFilterProxyModel {
         invalidateFilter();
     }
     bool acceptsEvent(const RawEvent &e, bool changed) const {
-        return (!workspaceGuard_ || workspaceGuard_(e)) && (!changedOnly_ || changed) && predicate_.matches(e);
+        if (invalidLength_ || (bytes_ >= 0 && e.can.data.size() != bytes_)) return false;
+        if ((workspaceGuard_ && !workspaceGuard_(e)) || (changedOnly_ && !changed) || !predicate_.matches(e))
+            return false;
+        const auto *model = static_cast<const TraceModel *>(sourceModel());
+        return (timePrefix_.isEmpty() || model->displayTime(e.monoNs).startsWith(timePrefix_)) &&
+               (name_.isEmpty() || model->messageName(e).contains(name_, Qt::CaseInsensitive));
     }
     QString error() const {
-        return predicate_.error;
+        return invalidLength_ ? QStringLiteral("长度必须为 0–64 字节") : predicate_.error;
     }
 
   protected:
@@ -1102,18 +1186,141 @@ class TraceProxy : public QSortFilterProxyModel {
 
   private:
     TracePredicate predicate_;
+    QString name_, timePrefix_;
+    int bytes_ = -1;
+    bool invalidLength_ = false;
     std::function<bool(const RawEvent &)> workspaceGuard_;
     bool changedOnly_ = false;
 };
 
 namespace {
+// This is a detail view, never a synthetic row in the capture model. Sorting,
+// filtering, cache eviction and a new aggregate representative invalidate it.
+class TraceView final : public QTableView {
+  public:
+    explicit TraceView(QWidget *parent) : QTableView(parent) {}
+    TracePanel::DecodeSignals decode;
+    void watchRows() {
+        auto *source = model();
+        connect(source, &QAbstractItemModel::modelAboutToBeReset, this, &TraceView::collapse);
+        connect(source, &QAbstractItemModel::layoutAboutToBeChanged, this, &TraceView::collapse);
+        const auto changing = [this](const QModelIndex &, int first, int) {
+            if (expanded_.isValid() && first <= expanded_.row()) collapse();
+        };
+        connect(source, &QAbstractItemModel::rowsAboutToBeRemoved, this, changing);
+        connect(source, &QAbstractItemModel::rowsAboutToBeInserted, this, changing);
+        connect(source, &QAbstractItemModel::dataChanged, this, [this] {
+            if (expanded_.isValid() && expanded_.data(TraceModel::SeqRole).toULongLong() != seq_) collapse();
+        });
+    }
+    bool expanded(const QModelIndex &index) const {
+        return expanded_.isValid() && expanded_.row() == index.row();
+    }
+    void collapse() {
+        if (!details_ || details_->isHidden()) return;
+        details_->hide();
+        if (expanded_.isValid()) setRowHeight(expanded_.row(), verticalHeader()->defaultSectionSize());
+        expanded_ = QModelIndex();
+        seq_ = 0;
+        viewport()->update();
+    }
+    void toggle(const QModelIndex &index, const RawEvent &event) {
+        const bool close = expanded(index);
+        collapse();
+        if (close || !decode) return;
+        const auto rows = decode(event);
+        if (!details_) {
+            details_ = new QTableWidget(0,5,viewport());
+            details_->setObjectName("traceInlineSignals");
+            details_->setHorizontalHeaderLabels({QStringLiteral("信号（当前 DBC）"),QStringLiteral("物理值"),
+                QStringLiteral("单位"),QStringLiteral("原始值"),QStringLiteral("枚举")});
+            details_->verticalHeader()->hide();
+            details_->verticalHeader()->setDefaultSectionSize(verticalHeader()->defaultSectionSize());
+            details_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+            details_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
+            details_->horizontalHeader()->setMinimumSectionSize(64);
+            details_->setSelectionBehavior(QAbstractItemView::SelectRows);
+            details_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            details_->setShowGrid(false);
+            details_->setAlternatingRowColors(true);
+        }
+        details_->clearSpans();
+        details_->setRowCount(0);
+        if (rows.isEmpty()) {
+            details_->insertRow(0);
+            details_->setItem(0,0,new QTableWidgetItem(QStringLiteral("当前 DBC 无法解析此帧")));
+            details_->setSpan(0,0,1,5);
+        }
+        for (const auto &cells : rows) {
+            int row = details_->rowCount();
+            details_->insertRow(row);
+            for (int col=0; col<cells.size(); ++col) {
+                auto *item = new QTableWidgetItem(cells[col]);
+                item->setToolTip(cells[col]);
+                details_->setItem(row,col,item);
+            }
+        }
+        expanded_ = index;
+        seq_ = event.seq;
+        const int line = verticalHeader()->defaultSectionSize();
+        const int body = details_->horizontalHeader()->sizeHint().height() + 4 +
+                         qMin(6,details_->rowCount())*details_->verticalHeader()->defaultSectionSize();
+        setRowHeight(index.row(),line+body);
+        scrollTo(index, QAbstractItemView::EnsureVisible);
+        positionDetails();
+        details_->show();
+        details_->raise();
+        viewport()->update();
+    }
+  protected:
+    void resizeEvent(QResizeEvent *e) override {
+        QTableView::resizeEvent(e);
+        positionDetails();
+    }
+    void scrollContentsBy(int dx, int dy) override {
+        QTableView::scrollContentsBy(dx,dy);
+        positionDetails();
+    }
+  private:
+    void positionDetails() {
+        if (!expanded_.isValid() || !details_) return;
+        const int row = expanded_.row(), line = verticalHeader()->defaultSectionSize();
+        details_->setGeometry(12,rowViewportPosition(row)+line,qMax(0,viewport()->width()-12),rowHeight(row)-line);
+    }
+    QPersistentModelIndex expanded_;
+    quint64 seq_ = 0;
+    QTableWidget *details_ = nullptr;
+};
+
+class TraceCellDelegate final : public QStyledItemDelegate {
+  public:
+    explicit TraceCellDelegate(TraceView *table) : QStyledItemDelegate(table), table_(table) {}
+    void paint(QPainter *p, const QStyleOptionViewItem &source, const QModelIndex &index) const override {
+        auto option = source;
+        const bool expanded = table_->expanded(index);
+        if (expanded) option.rect.setHeight(table_->verticalHeader()->defaultSectionSize());
+        if (index.column()!=21 || !table_->decode || index.data(TraceModel::MessageNameRole).toString().isEmpty()) {
+            QStyledItemDelegate::paint(p,option,index);
+            return;
+        }
+        initStyleOption(&option,index);
+        option.text.prepend(expanded ? QStringLiteral("▾  ") : QStringLiteral("▸  "));
+        const auto *style = option.widget ? option.widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem,&option,p,option.widget);
+    }
+  private:
+    TraceView *table_;
+};
 // Keep Qt's own local selection and payload-difference colors distinct.
 // A shared event is marked only in the always-present PC time column and
 // only while that row still represents precisely the selected sequence.
 class SharedCursorDelegate final : public QStyledItemDelegate {
   public:
     SharedCursorDelegate(const quint64 &seq, QObject *parent) : QStyledItemDelegate(parent), seq_(seq) {}
-    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+    void paint(QPainter *p, const QStyleOptionViewItem &source, const QModelIndex &index) const override {
+        auto option = source;
+        const auto *table = static_cast<const TraceView *>(parent());
+        if (table->expanded(index)) option.rect.setHeight(table->verticalHeader()->defaultSectionSize());
         QStyledItemDelegate::paint(p, option, index);
         if (seq_ && index.data(TraceModel::SeqRole).toULongLong() == seq_) {
             p->save();
@@ -1127,7 +1334,10 @@ class SharedCursorDelegate final : public QStyledItemDelegate {
 class PayloadChangeDelegate final : public QStyledItemDelegate {
   public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &idx) const override {
+    void paint(QPainter *painter, const QStyleOptionViewItem &source, const QModelIndex &idx) const override {
+        auto option = source;
+        const auto *table = static_cast<const TraceView *>(parent());
+        if (table->expanded(idx)) option.rect.setHeight(table->verticalHeader()->defaultSectionSize());
         const quint64 mask = idx.data(TraceModel::ChangedMaskRole).toULongLong();
         if (!mask || !idx.data(TraceModel::ComparedRole).toBool()) {
             QStyledItemDelegate::paint(painter, option, idx);
@@ -1170,9 +1380,24 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     layout->setSpacing(4);
     wideFilterHost_ = new QWidget(this);
     wideFilterHost_->setObjectName(QStringLiteral("traceWideFilterRow"));
-    auto *bar = wideFilterRow_ = new QHBoxLayout(wideFilterHost_);
-    bar->setContentsMargins(0, 0, 0, 0);
-    bar->setSpacing(5);
+    timeFilter_ = new QLineEdit(this);
+    timeFilter_->setObjectName("traceTimeFilter");
+    timeFilter_->setPlaceholderText(QStringLiteral("时间 (s)"));
+    timeFilter_->setToolTip(QStringLiteral("按时间列显示值的开头筛选，如 12.03"));
+    timeFilter_->setAccessibleName(timeFilter_->toolTip());
+    timeFilter_->setMaxLength(24);
+    nameFilter_ = new QLineEdit(this);
+    nameFilter_->setObjectName("traceNameFilter");
+    nameFilter_->setPlaceholderText(QStringLiteral("名称"));
+    nameFilter_->setAccessibleName(QStringLiteral("筛选 DBC 报文名称"));
+    nameFilter_->setMaxLength(128);
+    lengthFilter_ = new QLineEdit(this);
+    lengthFilter_->setObjectName("traceLengthFilter");
+    lengthFilter_->setPlaceholderText(QStringLiteral("长度"));
+    lengthFilter_->setAccessibleName(QStringLiteral("按实际字节数筛选"));
+    lengthFilter_->setToolTip(QStringLiteral("实际字节数，0–64"));
+    lengthFilter_->setMaxLength(2);
+    lengthFilter_->setValidator(new QIntValidator(0,64,lengthFilter_));
     channel_ = choices(this, {QStringLiteral("全部"), QStringLiteral("CAN0"), QStringLiteral("CAN1")});
     channel_->setObjectName("traceChannel");
     channel_->setAccessibleName(QStringLiteral("CAN 通道筛选"));
@@ -1214,14 +1439,6 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     clear->setObjectName("traceClearFilters");
     channelCaption_ = label(QStringLiteral("通道"), this);
     directionCaption_ = label(QStringLiteral("方向"), this);
-    bar->addWidget(channelCaption_);
-    bar->addWidget(channel_);
-    bar->addWidget(directionCaption_);
-    bar->addWidget(direction_);
-    bar->addWidget(id_);
-    bar->addWidget(hex_);
-    bar->addWidget(clear);
-    layout->addWidget(wideFilterHost_);
     auto *advancedButton = advancedButton_ = new QPushButton(QStringLiteral("高级筛选"), this);
     secondaryButton(advancedButton, QStringLiteral("filter"));
     advancedButton->setObjectName("traceAdvancedFilters");
@@ -1231,7 +1448,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     auto *formatBar = new QVBoxLayout(advancedWidget);
     formatBar->setContentsMargins(9, 8, 9, 8);
     frameType_ = choices(
-        this, {QStringLiteral("帧类型不限"), QStringLiteral("Classic CAN"), QStringLiteral("CAN FD")});
+        this, {QStringLiteral("全部"), QStringLiteral("Classic CAN"), QStringLiteral("CAN FD")});
     frameType_->setObjectName("traceFrameType");
     idFormat_ =
         choices(this, {QStringLiteral("ID 格式不限"), QStringLiteral("标准帧"), QStringLiteral("扩展帧")});
@@ -1246,7 +1463,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     savePreset->setObjectName("traceSavePreset");
     auto *removePreset = new QPushButton(QStringLiteral("删除"), this);
     removePreset->setObjectName("traceRemovePreset");
-    formatBar->addWidget(frameType_);
+    frameType_->setAccessibleName(QStringLiteral("帧类型筛选"));
     formatBar->addWidget(idFormat_);
     formatBar->addWidget(idMode_);
     formatBar->addWidget(presets_);
@@ -1257,11 +1474,9 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     auto *advancedAction = new QWidgetAction(advancedMenu);
     advancedAction->setDefaultWidget(advancedWidget);
     advancedMenu->addAction(advancedAction);
-    bar->addWidget(advancedButton);
     filterStatus_ = elidingStatusLabel({}, this);
     filterStatus_->setObjectName("traceFilterStatus");
     filterStatus_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    bar->addWidget(filterStatus_, 1);
 
     wideActionHost_ = new QWidget(this);
     wideActionHost_->setObjectName(QStringLiteral("traceWideActionRow"));
@@ -1328,6 +1543,12 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     moreAction->setDefaultWidget(morePanel);
     moreMenu->addAction(moreAction);
     actions->addWidget(more);
+    for (auto *command : {clear,advancedButton,next,columnButton}) {
+        command->setAccessibleName(command->text());
+        if (command->toolTip().isEmpty()) command->setToolTip(command->text());
+        command->setText({});
+        command->setFixedWidth(command->menu() ? 40 : 30);
+    }
     layout->addWidget(wideActionHost_);
     compactHost_ = new QWidget(this);
     compactHost_->setObjectName(QStringLiteral("traceCompactRow"));
@@ -1457,18 +1678,25 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     model_ = new TraceModel(this, hub_);
     proxy_ = new TraceProxy(this);
     proxy_->setSourceModel(model_);
-    table_ = new QTableView(this);
+    auto *traceView = new TraceView(this);
+    table_ = traceView;
     // Engineering identifiers, lengths and counters use ASCII decimal digits.
     // A local OS native-digit preference must not obscure protocol fields.
     auto wireLocale = QLocale::c();
     wireLocale.setNumberOptions(wireLocale.numberOptions() | QLocale::OmitGroupSeparator);
     table_->setLocale(wireLocale);
     table_->setObjectName("traceTable");
+    auto *traceHeader = new TraceHeader(table_);
+    table_->setHorizontalHeader(traceHeader);
+    table_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    table_->setShowGrid(false);
     table_->setModel(proxy_);
+    traceView->watchRows();
+    table_->setItemDelegate(new TraceCellDelegate(traceView));
     table_->setItemDelegateForColumn(0, new SharedCursorDelegate(sharedCursorSeq_, table_));
     table_->setItemDelegateForColumn(8, new PayloadChangeDelegate(table_));
     table_->setContextMenuPolicy(Qt::CustomContextMenu);
-    table_->setToolTip(QStringLiteral("双击或按 Enter 查看本帧 DBC 信号；右键查看更多操作。"));
+    table_->setToolTip(QStringLiteral("点击报文名展开信号，双击或按 Enter 查看详情。"));
     const auto inspect = [this](const QModelIndex &i) {
         const auto seq = i.isValid() ? i.data(TraceModel::SeqRole).toULongLong() : quint64(0);
         if (seq) emit signalFrameRequested(seq, sceneGeneration_);
@@ -1488,7 +1716,10 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     table_->horizontalHeader()->setSectionsMovable(true);
     table_->horizontalHeader()->setStretchLastSection(false);
     resetColumns();
+    traceHeader->setBand(wideFilterHost_, {{0,timeFilter_}, {1,channel_}, {3,id_}, {21,nameFilter_},
+                                            {4,frameType_}, {2,direction_}, {7,lengthFilter_}, {8,hex_}});
     auto *header = table_->horizontalHeader();
+    connect(header, &QHeaderView::geometriesChanged, this, &TracePanel::scheduleAdaptiveLayout);
     connect(header, &QHeaderView::sectionMoved, this, [this] { emit configChanged(); });
     connect(header, &QHeaderView::sectionResized, this, [this](int logical, int, int size) {
         if (size > 0)
@@ -1526,6 +1757,12 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
             [notifySelection](const QModelIndex &i, const QModelIndex &) { notifySelection(i); });
     // Clicking the already-selected aggregate group may now represent a new
     // latest RawEvent; explicitly resolve the real current sequence on click.
+    connect(table_, &QTableView::clicked, this, [this,traceView](const QModelIndex &index) {
+        if (index.column()!=21 || index.data(TraceModel::MessageNameRole).toString().isEmpty()) return;
+        RawEvent event;
+        if (signalFrame(index.data(TraceModel::SeqRole).toULongLong(),sceneGeneration_,&event))
+            traceView->toggle(index,event);
+    });
     connect(table_, &QTableView::clicked, this, notifySelection);
     auto filters = [this] { filtersChanged(); };
     auto delayed = [this] { filterTimer_->start(); };
@@ -1537,6 +1774,9 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     connect(idMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, filters);
     connect(id_, &QLineEdit::textChanged, this, delayed);
     connect(hex_, &QLineEdit::textChanged, this, delayed);
+    connect(timeFilter_, &QLineEdit::textChanged, this, delayed);
+    connect(nameFilter_, &QLineEdit::textChanged, this, delayed);
+    connect(lengthFilter_, &QLineEdit::textChanged, this, delayed);
     connect(follow_, &QCheckBox::toggled, this, [this](bool on) {
         if (on && view_->currentIndex() == 0) {
             if (table_->horizontalHeader()->sortIndicatorSection() != 0)
@@ -1582,6 +1822,9 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
         idMode_->setCurrentIndex(0);
         id_->clear();
         hex_->clear();
+        timeFilter_->clear();
+        lengthFilter_->clear();
+        nameFilter_->clear();
         changedOnly_->setChecked(false);
         filterTimer_->stop();
         filtersChanged();
@@ -1623,6 +1866,7 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     connect(hub_, &EventHub::stateChanged, this, &TracePanel::refreshStatus);
     model_->replace(workspaceSnapshot());
     filtersChanged();
+    placeAdaptiveControls(false, false);
     adaptiveReady_ = true;
     scheduleAdaptiveLayout();
 }
@@ -1637,7 +1881,7 @@ void TracePanel::filtersChanged() {
     linkMessage_.clear();
     proxy_->filters(workspaceManaged_ ? workspaceChannel_ : channel_->currentText(), direction_->currentText(), frameType_->currentIndex(),
                     idFormat_->currentIndex(), idMode_->currentIndex(), id_->text(), hex_->text(),
-                    changedOnly_->isChecked());
+                    changedOnly_->isChecked(), nameFilter_->text(), lengthFilter_->text(), timeFilter_->text());
     const QString error = proxy_->error();
     QString notice;
     if (!error.isEmpty())
@@ -1647,6 +1891,7 @@ void TracePanel::filtersChanged() {
     else if (frameType_->currentIndex() || idFormat_->currentIndex())
         notice = QStringLiteral("高级筛选已启用");
     setElidingStatus(filterStatus_, notice);
+    scheduleAdaptiveLayout();
     statusTone(filterStatus_, !error.isEmpty());
     filterStatus_->setToolTip(notice);
     followLatest();
@@ -1890,8 +2135,16 @@ void TracePanel::setFrozen(bool on) {
 void TracePanel::setChangedOnly(bool on) {
     changedOnly_->setChecked(on);
 }
+void TracePanel::setSignalDecoder(DecodeSignals decoder) {
+    auto *table = static_cast<TraceView *>(table_);
+    table->collapse();
+    table->decode = std::move(decoder);
+}
 void TracePanel::setDbcNames(const QString &channel, const QHash<quint64, QString> &names) {
+    static_cast<TraceView *>(table_)->collapse();
     model_->setDbcNames(channel, names);
+    if (!nameFilter_->text().isEmpty()) proxy_->invalidate();
+    scheduleAdaptiveLayout();
     if (!nameColumnTouched_) {
         auto *h = table_->horizontalHeader();
         QSignalBlocker b(h);
@@ -2121,7 +2374,7 @@ void TracePanel::scheduleAdaptiveLayout() {
 int TracePanel::minimumDataTableHeight() const {
     const auto *header = table_->horizontalHeader();
     const auto *scrollbar = table_->horizontalScrollBar();
-    return qMax(header->sizeHint().height(), header->isVisible() ? header->height() : 0) +
+    return header->QHeaderView::sizeHint().height() +
         qMax(table_->verticalHeader()->defaultSectionSize(), fontMetrics().height()) +
         qMax(scrollbar->sizeHint().height(), scrollbar->isVisible() ? scrollbar->height() : 0) +
         table_->frameWidth() * 2 + 2; // native frame/grid border rounding
@@ -2164,28 +2417,33 @@ void TracePanel::applyAdaptiveLayout() {
     // margins/row gaps (not the user's font or minimum native data-row size).
     const QMargins wideMargins(5, 5, 5, 5), compactMargins(3, 2, 3, 2);
     const int wideSpacing = 4, compactSpacing = 2;
-    QList<QWidget *> filterRow{directionCaption_, direction_, id_, hex_, clearButton_, advancedButton_};
-    if (!hideChannel) { filterRow.prepend(channel_); filterRow.prepend(channelCaption_); }
-    const QList<QWidget *> actions{view_, changedOnly_, follow_, frozenCheck_, search_, nextButton_, columnButton_, moreButton_};
+    const QList<QWidget *> actions{view_, changedOnly_, follow_, frozenCheck_, clearButton_, advancedButton_,
+                                   search_, nextButton_, columnButton_, moreButton_};
     const int wideWidth = wideMargins.left() + wideMargins.right() +
-        qMax(widthRow(filterRow, wideFilterRow_->spacing()) + qMax(28, fontMetrics().averageCharWidth()*5),
-             widthRow(actions, wideActionRow_->spacing()));
+        widthRow(actions, wideActionRow_->spacing()) + 44;
     const int fullTableRow = minimumDataTableHeight();
     const int wideHeight = wideMargins.top() + wideMargins.bottom() + fullTableRow +
-        heightRow(filterRow) + heightRow(actions) + heightOf(status_) + 3*wideSpacing;
+        fontMetrics().height()+10 + heightRow(actions) + heightOf(status_) + 2*wideSpacing;
+    // Custom column visibility must never make an active filter inaccessible.
+    const bool hiddenField = table_->isColumnHidden(3) || table_->isColumnHidden(8) ||
+        table_->isColumnHidden(2) || table_->isColumnHidden(4) || table_->isColumnHidden(7) ||
+        (table_->isColumnHidden(21) && !nameFilter_->text().isEmpty());
     // Hysteresis covers scrollbars appearing/disappearing as old wide minima
     // shrink. The transition is a layout choice, not a smaller typeface.
-    const bool compact = room.width() < wideWidth + (compactLayout_ ? 20 : 0) ||
+    const bool compact = hiddenField || room.width() < wideWidth + (compactLayout_ ? 20 : 0) ||
                          room.height() < wideHeight + (compactLayout_ ? 16 : 0);
     const int directWidth = compactMargins.left() + compactMargins.right() +
         widthRow({id_, toolsButton_, follow_, frozenCheck_}, compactRow_->spacing()) +
         qMax(44, fontMetrics().averageCharWidth()*9) + compactRow_->spacing();
     const bool direct = compact && room.width() >= directWidth + (compactDirect_ ? 0 : 12);
     const auto *focus = QApplication::focusWidget();
-    if (compact != compactLayout_ && compact && (focus == hex_ || focus == search_)) return;
+    if (compact != compactLayout_ && compact &&
+        (focus == hex_ || focus == search_ || focus == nameFilter_ || focus == timeFilter_ ||
+         focus == lengthFilter_)) return;
     const bool changedLayout = compact != compactLayout_ || direct != compactDirect_;
+    if (!compact) static_cast<TraceHeader *>(table_->horizontalHeader())->alignFields();
     if (changedLayout) placeAdaptiveControls(compact, direct);
-    channelCaption_->setVisible(!hideChannel);
+    channelCaption_->setVisible(compact && !hideChannel);
     channel_->setVisible(!hideChannel);
     const int controlsHeight = heightRow(direct ? QList<QWidget *>{id_, toolsButton_, follow_, frozenCheck_}
                                                 : QList<QWidget *>{id_, toolsButton_});
@@ -2224,7 +2482,7 @@ void TracePanel::placeAdaptiveControls(bool compact, bool direct) {
     const int cursor = edit ? edit->cursorPosition() : 0;
     const int start = edit ? edit->selectionStart() : -1;
     const int length = edit ? edit->selectedText().size() : 0;
-    for (auto *row : {static_cast<QLayout *>(wideFilterRow_), static_cast<QLayout *>(wideActionRow_),
+    for (auto *row : {static_cast<QLayout *>(wideActionRow_),
                       static_cast<QLayout *>(compactRow_), static_cast<QLayout *>(toolsGrid_)})
         while (auto *item = row->takeAt(0)) delete item;
     const auto add = [](QHBoxLayout *row, QWidget *widget, int stretch = 0) {
@@ -2235,7 +2493,10 @@ void TracePanel::placeAdaptiveControls(bool compact, bool direct) {
     };
     compactLayout_ = compact;
     compactDirect_ = direct;
+    static_cast<TraceHeader *>(table_->horizontalHeader())->showFilters(!compact);
     if (compact) {
+        id_->setMinimumWidth(90);
+        id_->setMaximumWidth(225);
         add(compactRow_, id_, 1);
         add(compactRow_, toolsButton_);
         if (direct) { add(compactRow_, follow_); add(compactRow_, frozenCheck_); }
@@ -2248,20 +2509,20 @@ void TracePanel::placeAdaptiveControls(bool compact, bool direct) {
         if (!direct) { grid(follow_, 5, 0, 2); grid(frozenCheck_, 5, 2); }
         grid(search_, 6, 0, 2); grid(nextButton_, 6, 2);
         grid(columnButton_, 7, 0, 2); grid(moreButton_, 7, 2);
+        grid(frameType_, 8, 0); grid(nameFilter_, 8, 1); grid(lengthFilter_, 8, 2);
+        grid(timeFilter_, 9, 0, 3);
     } else {
-        add(wideFilterRow_, channelCaption_); add(wideFilterRow_, channel_);
-        add(wideFilterRow_, directionCaption_); add(wideFilterRow_, direction_);
-        add(wideFilterRow_, id_); add(wideFilterRow_, hex_); add(wideFilterRow_, clearButton_);
-        add(wideFilterRow_, advancedButton_); add(wideFilterRow_, filterStatus_, 1);
+        directionCaption_->hide();
+        channelCaption_->hide();
         add(wideActionRow_, view_); add(wideActionRow_, changedOnly_); add(wideActionRow_, follow_);
-        add(wideActionRow_, frozenCheck_); wideActionRow_->addStretch(1);
+        add(wideActionRow_, frozenCheck_); add(wideActionRow_, clearButton_); add(wideActionRow_, advancedButton_);
+        add(wideActionRow_, filterStatus_, 1);
         add(wideActionRow_, search_); add(wideActionRow_, nextButton_);
         add(wideActionRow_, columnButton_); add(wideActionRow_, moreButton_);
     }
-    wideFilterHost_->setVisible(!compact);
     wideActionHost_->setVisible(!compact);
     compactHost_->setVisible(compact);
-    channelCaption_->setVisible(!hideDuplicateChannel());
+    channelCaption_->setVisible(compact && !hideDuplicateChannel());
     channel_->setVisible(!hideDuplicateChannel());
     // Avoid losing keyboard focus/selection when the persistent ID editor
     // changes layout parent. The original model/selection are untouched.
@@ -2279,7 +2540,7 @@ void TracePanel::placeAdaptiveControls(bool compact, bool direct) {
 }
 void TracePanel::refreshCompactSummary(const QString &cursor) {
     if (!compactLayout_ || !compactSummary_ || !status_ || !proxy_) return;
-    const bool filtered = !id_->text().trimmed().isEmpty() || !hex_->text().trimmed().isEmpty() ||
+    const bool filtered = !timeFilter_->text().isEmpty() || !nameFilter_->text().isEmpty() || !lengthFilter_->text().isEmpty() || !id_->text().trimmed().isEmpty() || !hex_->text().trimmed().isEmpty() ||
         direction_->currentText() != QStringLiteral("全部") || (!workspaceManaged_ && channel_->currentText() != QStringLiteral("全部")) ||
         frameType_->currentIndex() || idFormat_->currentIndex() || changedOnly_->isChecked();
     const auto followText = view_->currentIndex() == 1 ? QStringLiteral("固定 ID") : (follow_->isChecked() ? QStringLiteral("跟随") : QStringLiteral("暂停跟随"));
@@ -2369,7 +2630,7 @@ QJsonObject TracePanel::filterConfig() const {
     return {{"channel", workspaceManaged_ ? workspaceChannel_ : channel_->currentText()},
             {"direction", direction_->currentText()},
             {"id", id_->text()},
-            {"hex", hex_->text()},
+            {"hex", hex_->text()}, {"timePrefix", timeFilter_->text()}, {"messageName", nameFilter_->text()}, {"length", lengthFilter_->text()},
             {"idMode", idMode_->currentIndex()},
             {"frameType", frameType_->currentIndex()},
             {"idFormat", idFormat_->currentIndex()},
@@ -2390,6 +2651,9 @@ void TracePanel::applyFilterConfig(const QJsonObject &o) {
         direction_->setCurrentIndex(dir < 0 ? 0 : dir);
         id_->setText(text("id", 512));
         hex_->setText(text("hex", 512));
+        timeFilter_->setText(text("timePrefix", 24));
+        nameFilter_->setText(text("messageName", 128));
+        lengthFilter_->setText(text("length", 2));
         idMode_->setCurrentIndex(
             ix("idMode", idMode_, !o.contains("idMode") && !id_->text().isEmpty() ? 1 : 0));
         frameType_->setCurrentIndex(ix("frameType", frameType_, 0));
@@ -2441,12 +2705,11 @@ void TracePanel::resetColumns() {
         table_->setColumnWidth(i, TraceWidths[i]);
         columnWidths_[i] = TraceWidths[i];
     }
-    // The default 720px MDI viewport must show bytes without horizontal scrolling.
-    // Persisted custom header state is restored afterwards by applyConfig().
-    header->moveSection(header->visualIndex(8), header->visualIndex(3) + 1);
-    if (model_->hasNames())
-        header->moveSection(header->visualIndex(21), header->visualIndex(3) + 1);
+    // Keep model roles stable for linked views, CSV and saved layouts.
+    const int order[] = {0,1,3,21,4,2,7,8,5,6};
+    for (int pos=0;pos<10;++pos) header->moveSection(header->visualIndex(order[pos]),pos);
     updatePeriodColumns(view_->currentIndex() == 1);
+    scheduleAdaptiveLayout();
     if (!restoringConfig_)
         emit configChanged();
 }
@@ -2464,7 +2727,7 @@ void TracePanel::updatePeriodColumns(bool aggregate) {
         };
         after(9, 8);
         after(15, 9);
-        int prior = 7;
+        int prior = 15;
         for (int c = 16; c <= 20; ++c) {
             after(c, prior);
             prior = c;
@@ -2476,6 +2739,7 @@ void TracePanel::updatePeriodColumns(bool aggregate) {
         h->moveSection(h->visualIndex(9), std::min(h->count() - 1, h->visualIndex(8) + 1));
         h->moveSection(h->visualIndex(15), std::min(h->count() - 1, h->visualIndex(8) + 1));
     }
+    static_cast<TraceHeader *>(h)->alignFields();
 }
 void TracePanel::refreshColumnMenu() {
     columns_->clear();
@@ -2532,7 +2796,7 @@ void TracePanel::applyConfig(const QJsonObject &o) {
             continue;
         auto f = it.value().toObject();
         QJsonObject safe;
-        for (const char *key : {"channel", "direction", "id", "hex"})
+        for (const char *key : {"channel", "direction", "id", "hex", "timePrefix", "messageName", "length"})
             safe[key] = f.value(key).toString().left(512);
         for (const char *key : {"idMode", "frameType", "idFormat"})
             safe[key] = f.value(key).toInt(0);
@@ -2566,6 +2830,7 @@ void TracePanel::applyConfig(const QJsonObject &o) {
                                     : !essentialColumn(id) && c.value("hidden").toBool(false));
         }
     }
+    scheduleAdaptiveLayout();
     setFrozen(false);
     if (view_->currentIndex() == 0 && follow_->isChecked() && header->sortIndicatorSection() != 0)
         table_->sortByColumn(0, Qt::AscendingOrder);
@@ -3981,7 +4246,7 @@ void TerminalPanel::updateState() {
                                : QStringLiteral("%1 · UART 只接收").arg(channel_->currentText()));
     } else {
         const bool physical = hub_->externalCanTxMode();
-        const bool allow = managedCanSend() && hub_->txArmed() && !hub_->replayMode() && refreshConfig() &&
+        const bool allow = managedCanSend() && hub_->canStartCanTx() && refreshConfig() &&
                            (!hub_->externalCanActive() ||
                             (physical && hub_->externalCanChannels().contains(channel_->currentText())));
         send_->setEnabled(allow);
@@ -3991,8 +4256,8 @@ void TerminalPanel::updateState() {
                                                              : QStringLiteral("主动台架 · 请检查通道与参数"))
                         : hub_->externalCanActive() ? QStringLiteral("ZLG RX-only · TX 禁止")
                         : workspaceManaged_          ? QStringLiteral("CAN 离线 · 仅接收")
-                        : allow                     ? QStringLiteral("仿真已授权 · 回车发送")
-                                                    : QStringLiteral("TX 锁定 · 仅接收");
+                        : allow                     ? QStringLiteral("仿真 · 回车发送")
+                                                    : QStringLiteral("仅接收");
         setElidingStatus(state_, fullState, allow ? QStringLiteral("可发送")
                                                 : QStringLiteral("仅接收"));
         state_->setToolTip(state_->text());
@@ -4169,7 +4434,7 @@ void TerminalPanel::applyConfig(const QJsonObject &o) {
 }
 
 void TerminalPanel::sendCommand() {
-    if (kind_ != Kind::Console || !managedCanSend() || !hub_->txArmed() || hub_->replayMode() || !refreshConfig()) {
+    if (kind_ != Kind::Console || !managedCanSend() || !hub_->canStartCanTx() || !refreshConfig()) {
         updateState();
         return;
     }
@@ -4192,6 +4457,7 @@ void TerminalPanel::sendCommand() {
         return;
     }
     QString error;
+    if (!hub_->prepareManualCanTx() || !managedCanSend()) return;
     if (!hub_->enqueueConsole(channel, id, encoded, fd, ext, brs, &error)) {
         QMessageBox::warning(this, QStringLiteral("发送被拒绝"), error);
         return;

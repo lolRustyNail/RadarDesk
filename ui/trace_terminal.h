@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <QWidget>
+#include <functional>
 #include <QHash>
 #include <QJsonObject>
 #include <QElapsedTimer>
@@ -87,6 +88,8 @@ class TracePanel : public QWidget {
     void setDbcNames(const QString &channel, const QHash<quint64, QString> &names);
     void focusFilter(const QString &channel, quint32 id, bool extended, bool fd, bool tx);
     bool signalFrame(quint64 seq, quint64 scene, RawEvent *out) const;
+    using DecodeSignals = std::function<QList<QStringList>(const RawEvent &)>;
+    void setSignalDecoder(DecodeSignals decoder);
     bool exportVisibleCsv(const QString &path, QString *error = nullptr) const;
     bool saveFilterPreset(const QString &name, bool replace = false);
     bool applyFilterPreset(const QString &name);
@@ -112,7 +115,7 @@ class TracePanel : public QWidget {
     TraceProxy *proxy_;
     QTableView *table_;
     QComboBox *channel_, *direction_, *view_, *frameType_, *idFormat_, *idMode_, *presets_;
-    QLineEdit *id_, *hex_;
+    QLineEdit *id_, *hex_, *timeFilter_, *nameFilter_, *lengthFilter_;
     QCheckBox *frozenCheck_, *follow_, *changedOnly_;
     QTimer *filterTimer_;
     QLineEdit *search_;
@@ -129,7 +132,7 @@ class TracePanel : public QWidget {
     // Same actual controls move between wide rows and compact tools. The table,
     // proxy/model, filters and selection never change as a result of layout.
     QWidget *wideFilterHost_ = nullptr, *wideActionHost_ = nullptr, *compactHost_ = nullptr;
-    QHBoxLayout *wideFilterRow_ = nullptr, *wideActionRow_ = nullptr, *compactRow_ = nullptr;
+    QHBoxLayout *wideActionRow_ = nullptr, *compactRow_ = nullptr;
     QDialog *compactTools_ = nullptr;
     QGridLayout *toolsGrid_ = nullptr;
     QLabel *channelCaption_ = nullptr, *directionCaption_ = nullptr, *compactSummary_ = nullptr, *toolsStatus_ = nullptr;

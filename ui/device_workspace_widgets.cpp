@@ -237,9 +237,6 @@ class CompactStatus final : public QLabel {
             return full_.contains(QStringLiteral("只收")) ? QStringLiteral("回放 · 只收") : QStringLiteral("回放 · 禁发");
         if (full_.contains(QStringLiteral("未绑定")))
             return full_.contains(QStringLiteral("只收")) ? QStringLiteral("未绑定 · 只收") : QStringLiteral("未绑定");
-        if (full_ == QStringLiteral("已连接 · TX 已授权")) return QStringLiteral("在线 · TX授权");
-        if (full_ == QStringLiteral("离线 · TX 锁定")) return QStringLiteral("离线 · TX锁定");
-        if (full_ == QStringLiteral("已连接 · TX 锁定")) return QStringLiteral("在线 · TX锁定");
         if (full_ == QStringLiteral("离线 · 只收")) return QStringLiteral("离线 · 只收");
         if (full_ == QStringLiteral("已连接 · 只收")) return QStringLiteral("在线 · 只收");
         if (full_.contains(QStringLiteral("工程级控件"))) return QStringLiteral("工程级");
@@ -268,8 +265,8 @@ QSpinBox *createCanDeviceIndex(QWidget *parent, const QString &objectName, int v
     return index;
 }
 QString workbenchTxSummary(bool canArmed, bool uartArmed, bool physicalCan) {
-    if (!canArmed) return uartArmed ? QStringLiteral("UART 已授权") : QStringLiteral("锁定");
-    const auto can = physicalCan ? QStringLiteral("CAN 已授权") : QStringLiteral("仿真已许可");
+    if (!canArmed) return uartArmed ? QStringLiteral("UART 已授权") : QString();
+    const auto can = physicalCan ? QStringLiteral("CAN 主动台架") : QStringLiteral("仿真已许可");
     return uartArmed ? can + QStringLiteral(" / UART 已授权") : can;
 }
 

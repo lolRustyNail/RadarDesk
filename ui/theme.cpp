@@ -213,7 +213,6 @@ QToolBar#mainToolbar[commandGroups="true"] QToolButton::menu-button { background
 QToolBar#mainToolbar[commandGroups="true"] QToolButton::menu-button:hover { background-color:@hover@; }
 QToolBar#mainToolbar[commandGroups="true"] QToolButton::menu-button:pressed { background-color:@accentWash@; }
 QToolBar#mainToolbar[commandGroups="true"]::separator { margin:3px 3px; }
-QToolButton#workspaceTxState:disabled { color:@secondary@; background:@surface@; border:1px solid @line@; }
 /* Workspace activity rail and custom toolbar containers. */
 QWidget[rdRole="rail"] { background:@chromeStrong@; border:0; border-right:1px solid @line@; }
 QWidget[rdRole="topbar"],QWidget[rdRole="toolbar"] { background:@chrome@; border:0; border-bottom:1px solid @line@; }
@@ -255,6 +254,13 @@ QTreeView::item:selected:!active,QListView::item:selected:!active,QTableView::it
 QTreeWidget#projectTree { border:1px solid @line@; }
 QTreeWidget#projectTree:focus { border-color:@focus@; }
 QTableView { gridline-color:@grid@; }
+QWidget#traceWideFilterRow { background:@chrome@; }
+QWidget#traceWideFilterRow QLineEdit, QWidget#traceWideFilterRow QComboBox, QWidget#traceWideFilterRow QPushButton { padding:1px 3px; min-height:0; }
+QTableView#traceTable QHeaderView::section, QWidget#canTxPanel QHeaderView::section { padding:2px 4px; }
+QWidget#canTxPanel QTableView { border:1px solid @line@; }
+QWidget#canTxPanel QTableView:focus { border-color:@focus@; }
+QTableView#txSignals QLineEdit, QTableView#txSignals QComboBox { padding:1px 3px; min-height:0; }
+QTableView#txJobs::item, QTableView#traceTable::item { padding:0px 3px; }
 QTableView::item { padding:1px 4px; }
 QHeaderView { background:@chrome@; color:@secondary@; border:0; }
 QHeaderView::section { background:@chrome@; color:@secondary@; font-weight:600; border:0; border-right:1px solid @line@; border-bottom:1px solid @line@; padding:@headerpad@; }
@@ -599,7 +605,11 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         p.drawPolygon(poly);
         p.restore();
     };
-    if (n == "play" || n == "start") {
+    if (n == "moveup" || n == "movedown") {
+        if (n == "movedown") { p.translate(24,24); p.rotate(180); }
+        line(12,4,12,20);
+        path({{5,11},{12,4},{19,11}});
+    } else if (n == "play" || n == "start") {
         filled({{8, 4}, {19, 12}, {8, 20}});
     } else if (n == "pause" || n == "freeze") {
         p.save();

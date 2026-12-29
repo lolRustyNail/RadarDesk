@@ -79,17 +79,17 @@ int main(int argc,char **argv){
           help->text().contains("learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/") &&
           diagnostic->textInteractionFlags().testFlag(Qt::TextSelectableByMouse),
           "compact official driver/VC120 help and copyable diagnostics remain available");
-    check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed()&&!panel.isActiveBench(),"default Listen-only and physical TX locked");
-    check(arm && disarm && armStatus && !arm->isEnabled() && !disarm->isEnabled() && armStatus->text().contains(QStringLiteral("锁定")), "separate session grant starts locked");
+    check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxReady()&&!panel.isActiveBench(),"default Listen-only and physical TX locked");
+    check(!arm && !disarm && !armStatus, "no separate CAN TX lock controls");
     check(counters->text().contains(QStringLiteral("SDK 接受不等于"))&&counters->text().contains(QStringLiteral("ACK")),"SDK accepted is never labeled wire/ACK delivery");
     mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
     app.processEvents();
-    check(modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxArmed(),"choosing active mode warns electrical participation but does not connect or arm");
+    check(modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),"choosing active mode warns electrical participation but does not connect or arm");
     check(modeWarning->hasHeightForWidth()&&modeWarning->height()>=modeWarning->heightForWidth(modeWarning->width()),"active warning wraps without clipping");
-    check(!panel.requestPhysicalArm() && !panel.physicalTxArmed() && !hub.txArmed(),"active selection alone cannot send or arm");
+    check(!panel.physicalTxReady() && !hub.txArmed(),"active selection alone cannot send or arm");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);check(panel.grab().save(dir+"/can_active_selection_light.png"),"actual unconnected active-mode panel image");}
     panel.resetSafetyState();
-    check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxArmed(),"restore safety resets active selection and arm");
+    check(mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&!panel.physicalTxReady(),"restore safety resets active selection and arm");
     check(c0->isChecked()&&!c1->isChecked()&&a0->isEnabled()&&!a1->isEnabled(),"independent physical channel defaults");
     check(t0->currentData().toInt()==int(rd::drivers::RxTermination::Preserve)&&t1->currentData().toInt()==int(rd::drivers::RxTermination::Preserve),"both termination defaults preserve");
     const auto originalLocale=panel.locale();
@@ -123,7 +123,7 @@ int main(int argc,char **argv){
         });
         refusal.start(70);start->click();refusal.stop();
         check(!unexpectedConsent&&diagnostic->text().contains(error)&&status->text().contains(QStringLiteral("目录"))&&
-              !panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxArmed(),
+              !panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),
               "actual Connect refuses unsafe working directory before consent or any backend open");
     }
     check(rd::drivers::prepareZlgWorkingDirectory()&&rd::drivers::inspectZlgWorkingDirectory()&&
@@ -166,24 +166,12 @@ int main(int argc,char **argv){
         start->click();
         if(ready){
             check(waitFor([&]{return panel.isReceiving();}) && prompts==0 && opens==2 && sends==0 &&
-                  panel.activeDeviceIndex()==0 && panel.isActiveBench() && !panel.physicalTxArmed() && !hub.txArmed() &&
+                  panel.activeDeviceIndex()==0 && panel.isActiveBench() && panel.physicalTxReady() && !hub.txArmed() &&
                   !start->isEnabled() && stop->isEnabled() && hub.health().txDepth==0,
-                  "active connection does not authorize or send");
-            check(arm->isEnabled() && !panel.requestPhysicalArm() && prompts==1 &&
-                  !panel.physicalTxArmed() && !hub.txArmed() && sends==0,
-                  "declining the separate active-session grant keeps TX locked");
-            dismiss.stop();
-            QTimer::singleShot(0, [&]{
-                if (auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-                    if(box->defaultButton()==box->button(QMessageBox::No))
-                        box->button(QMessageBox::Yes)->click();
-                    else box->reject();
-                }
-            });
-            check(panel.requestPhysicalArm() && waitFor([&]{return panel.physicalTxArmed();}) && sends==0,
-                  "deliberate default-No grant is session-only and never enqueues a packet");
-            panel.disarmPhysicalTx();
-            check(!panel.physicalTxArmed() && !hub.txArmed() && sends==0, "Stop TX revokes without reconnecting");
+                  "active device is ready without enabling the backend or sending on connect");
+            panel.controller()->stopTx();
+            check(panel.physicalTxReady() && !hub.txArmed() && sends==0 && panel.controller()->txPending()==0,
+                  "cancelling an empty queue does not close the active device or submit anything");
             stop->click();
             check(waitFor([&]{return !panel.isBusy();}) && !hub.externalCanActive() &&
                   !hub.txArmed() && sends==0 && start->isEnabled() &&
@@ -249,7 +237,7 @@ int main(int argc,char **argv){
         churn &= panel.sessionGeneration()==generation&&panel.workspaceConfig().value("channels").toArray()==configured;
         // Even a programmatic edit of the disabled spin must not bypass it.
         index->setValue((selected+1)%32);
-        churn &= index->value()==selected&&!panel.physicalTxArmed()&&!hub.externalCanActive();
+        churn &= index->value()==selected&&!panel.physicalTxReady()&&!hub.externalCanActive();
         mode->setCurrentIndex(mode->findData(1));t0->setCurrentIndex(t0->findData(2));
         panel.setWorkspaceDevice(-1);
         churn &= panel.workspaceConfig()==defaults&&mode->currentData().toInt()==0&&
@@ -270,7 +258,7 @@ int main(int argc,char **argv){
     invalid=channel0;invalid["dataBps"]=std::numeric_limits<double>::infinity();bad["channels"]=QJsonArray{invalid,channel1};
     check(!panel.applyWorkspaceConfig(bad,&configError)&&panel.workspaceConfig()==good,"nonfinite CAN rate atomic reject");
     panel.setWorkspaceDevice(4);
-    check(panel.workspaceConfig()==defaults&&!panel.isBusy()&&!panel.physicalTxArmed(),
+    check(panel.workspaceConfig()==defaults&&!panel.isBusy()&&!panel.physicalTxReady(),
           "direct offline CAN index change resets previous device draft");
     return failures?1:0;
 }

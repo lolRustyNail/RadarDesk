@@ -337,9 +337,6 @@ void MainWindow::refreshAppearance() {
         startAction_->setIcon(
             theme::icon(active ? "stop" : deviceFirst_ ? "connect" : "play", active ? theme::Tone::Danger : theme::Tone::Success));
     }
-    if (armAction_)
-        armAction_->setIcon(theme::icon(hub_->txArmed() ? "unlock" : "lock",
-                                        hub_->txArmed() ? theme::Tone::Warning : theme::Tone::Neutral));
     if (activityTheme_)
         activityTheme_->setToolTip(theme::currentAppearance() == theme::Appearance::Dark
                                        ? QStringLiteral("切换到浅色主题")
@@ -440,7 +437,7 @@ void MainWindow::showPreferences() {
         settingLabel(QStringLiteral("Alt+1…6 切换工具 · Ctrl+B 项目 · Ctrl+Shift+I 检查器"), content, "muted"));
     auto *boundary = settingLabel(
         QStringLiteral(
-            "安全边界：真实 CAN 默认只听，隔离主动台架及 TX 须独立确认（条件构建）；主题、布局和显示密度不会开启设备或授权 TX。"),
+            "安全边界：真实 CAN 默认只听，主动台架支持手动单发（条件构建）；主题、布局和显示密度不会开启设备或发送报文。"),
         content, "pill");
     boundary->setObjectName("workbenchSafetyNotice");
     theme::setState(boundary, "warning");

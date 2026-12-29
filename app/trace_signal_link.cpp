@@ -42,8 +42,28 @@ bool inCurrentHistory(const EventHub *hub, const RawEvent &e) {
            it->can.fd == e.can.fd && it->can.brs == e.can.brs && it->can.esi == e.can.esi &&
            it->can.data == e.can.data;
 }
+QList<QStringList> decodedRows(const DbcMessage &msg, const QMap<QString,double> &values,
+                               const QMap<QString,qint64> &raw) {
+    QList<QStringList> rows;
+    for (const auto &field : msg.fields) {
+        if (!values.contains(field.name)) continue; // only the active mux branch
+        const auto it = raw.constFind(field.name);
+        rows.append(QStringList{field.name, QString::number(values.value(field.name), 'g', 12), field.unit,
+                                it == raw.cend() ? QStringLiteral("—") : QString::number(*it),
+                                it == raw.cend() ? QString() : field.choices.value(*it)});
+    }
+    return rows;
+}
 } // namespace
 void MainWindow::connectTraceSignalLink(TracePanel *panel) {
+    panel->setSignalDecoder([this](const RawEvent &e) -> QList<QStringList> {
+        const auto *db = tx_ ? tx_->databaseForChannel(e.channel) : nullptr;
+        const auto *msg = db ? db->find(e.can.id, e.can.extended) : nullptr;
+        QMap<QString,double> values;
+        QMap<QString,qint64> raw;
+        if (!msg || !db->decode(*msg, e.can.data, &values, nullptr, &raw)) return {};
+        return decodedRows(*msg, values, raw);
+    });
     connect(panel, &TracePanel::signalFrameRequested, this,
             [this, panel](quint64 seq, quint64 scene) { inspectTraceSignals(panel, seq, scene); });
 }
@@ -130,23 +150,18 @@ void MainWindow::inspectTraceSignals(TracePanel *origin, quint64 seq, quint64 sc
     table->verticalHeader()->hide();
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    if (ok)
-        for (const auto &field : msg->fields) {
-            if (!values.contains(field.name))
-                continue; // only the active mux branch
+    if (ok) {
+        const auto rows = decodedRows(*msg, values, raw);
+        for (const auto &cells : rows) {
             const int row = table->rowCount();
             table->insertRow(row);
-            const bool haveRaw = raw.contains(field.name);
-            const QStringList cells{field.name, QString::number(values.value(field.name), 'g', 12),
-                                    field.unit,
-                                    haveRaw ? QString::number(raw.value(field.name)) : QStringLiteral("—"),
-                                    haveRaw ? field.choices.value(raw.value(field.name)) : QString()};
             for (int col = 0; col < cells.size(); ++col) {
                 auto *item = new QTableWidgetItem(cells[col]);
                 item->setToolTip(cells[col]);
                 table->setItem(row, col, item);
             }
         }
+    }
     box->addWidget(table, 1);
     if (table->rowCount() == 1)
         table->setCurrentCell(0, 0);

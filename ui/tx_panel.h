@@ -109,6 +109,8 @@ class TxPanel : public QWidget {
     void refreshMessages();
     void rebuildSignalEditors();
     void refreshPreview();
+    void refreshWireTables(const CanPacket *packet);
+    void moveSelected(int delta);
     void refreshGate();
     void refreshJobs();
     void stopJob(quint64 key);
@@ -176,10 +178,11 @@ class TxPanel : public QWidget {
     QCheckBox *brs_;
     QSpinBox *interval_, *offset_;
     QStackedWidget *page_;
-    QTableWidget *signalTable_, *jobsTable_;
+    QTableWidget *signalTable_, *jobsTable_, *encodedBytes_, *decodedSignals_;
     QLabel *emptyList_, *triggerLabel_;
     QLabel *gate_, *validation_, *preview_, *dbInfo_, *notice_, *summary_, *selection_;
-    QPushButton *arm_, *add_, *single_, *stop_, *sequenceRun_, *sequenceStop_, *cancelEdit_;
+    QPushButton *add_, *single_, *stop_, *sequenceRun_, *sequenceStop_, *cancelEdit_;
+    QPushButton *moveUp_, *moveDown_;
     QPushButton *selectedStart_, *selectedStop_, *selectedEdit_, *selectedCopy_, *selectedDelete_;
     QAction *importDrafts_ = nullptr, *exportSelectedDraft_ = nullptr, *exportAllDrafts_ = nullptr;
     QMap<QString, QWidget *> signalEditors_;

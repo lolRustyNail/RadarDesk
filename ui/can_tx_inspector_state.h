@@ -26,7 +26,7 @@ struct TxInspectorFacts {
 };
 
 enum class TxInspectorMode { Offline, Replay, PhysicalTransition, ListenOnly,
-                             ActiveLocked, ActiveAuthorized, MockLocked, MockAuthorized };
+                             ActiveUnavailable, ActiveReady, MockReceiving, MockAuthorized };
 
 struct TxInspectorDescription {
     TxInspectorMode mode = TxInspectorMode::Offline;
@@ -55,27 +55,27 @@ inline TxInspectorDescription describeTxInspector(const TxInspectorFacts &f) {
                    QStringLiteral("物理 CAN 只听；主动发送禁止"), {},
                    QStringLiteral("当前仅接收，不存在物理 CAN TX 路径。")};
         } else if (!f.authorized) {
-            out = {Mode::ActiveLocked, QStringLiteral("ZLG 主动台架 · CAN TX 锁定"),
-                   QStringLiteral("真实主动台架已接收；当前未授权 CAN TX"), {},
-                   QStringLiteral("当前没有 CAN TX 许可；草稿不代表发送。")};
+            out = {Mode::ActiveUnavailable, QStringLiteral("ZLG 主动台架 · 发送不可用"),
+                   QStringLiteral("当前设备或通道尚未就绪"), {},
+                   QStringLiteral("当前发送不可用，草稿仍可编辑。")};
         } else {
-            out = {Mode::ActiveAuthorized, QStringLiteral("ZLG 主动台架 · CAN TX 已授权"),
-                   QStringLiteral("真实主动台架有 CAN TX 许可；仅支持操作者手动单发"), {},
-                   QStringLiteral("当前通道门禁仍不允许发送。")};
+            out = {Mode::ActiveReady, QStringLiteral("ZLG 主动台架 · 手动单发"),
+                   QStringLiteral("连接主动台架，支持手动单发"), {},
+                   QStringLiteral("当前通道仍不允许发送。")};
         }
     } else if (f.mockAllowed && f.mockRunning) {
-        out = {f.authorized ? Mode::MockAuthorized : Mode::MockLocked,
-               f.authorized ? QStringLiteral("独立 Mock · 仿真已许可") : QStringLiteral("独立 Mock · TX 锁定"),
+        out = {f.authorized ? Mode::MockAuthorized : Mode::MockReceiving,
+               f.authorized ? QStringLiteral("独立 Mock · 仿真收发") : QStringLiteral("独立 Mock · 只收"),
                QStringLiteral("无物理 CAN；合成总线不会向真实设备发送"), {},
-               f.authorized ? QStringLiteral("当前通道门禁仍不允许仿真发送。") : QStringLiteral("当前仿真 TX 尚未许可。")};
+               f.authorized ? QStringLiteral("当前通道仍不允许仿真发送。") : QStringLiteral("仿真发送暂不可用。")};
     } else {
-        out = {Mode::Offline, f.mockAllowed ? QStringLiteral("独立 Mock 已停止 · TX 锁定")
-                                            : QStringLiteral("设备离线 · CAN TX 锁定"),
+        out = {Mode::Offline, f.mockAllowed ? QStringLiteral("独立 Mock 已停止")
+                                            : QStringLiteral("设备离线"),
                QStringLiteral("未连接物理 CAN；当前无发送路径"), {},
                QStringLiteral("只能编辑草稿，不能发送。")};
     }
 
-    // Current draft/binding is distinct from global CAN authorization.
+    // Channel readiness also requires the exact source binding.
     const bool validChannel = f.binding.channel == QStringLiteral("CAN0") || f.binding.channel == QStringLiteral("CAN1");
     if (!validChannel) {
         out.channel = f.binding.managed ? QStringLiteral("未绑定 CAN 通道") : QStringLiteral("未选择有效 CAN 通道");
@@ -85,15 +85,15 @@ inline TxInspectorDescription describeTxInspector(const TxInspectorFacts &f) {
         if (out.mode == Mode::Replay)
             out.channel += QStringLiteral(" · 回放禁发");
         else if (f.binding.sourceAvailable &&
-                 (out.mode == Mode::ListenOnly || out.mode == Mode::ActiveLocked || out.mode == Mode::ActiveAuthorized ||
-                  (!f.binding.managed && (out.mode == Mode::MockLocked || out.mode == Mode::MockAuthorized))))
+                 (out.mode == Mode::ListenOnly || out.mode == Mode::ActiveUnavailable || out.mode == Mode::ActiveReady ||
+                  (!f.binding.managed && (out.mode == Mode::MockReceiving || out.mode == Mode::MockAuthorized))))
             out.channel += QStringLiteral(" · 当前来源可用");
         else
             out.channel += QStringLiteral(" · 当前来源不可用");
     }
     const bool ownGate = validChannel && f.binding.sourceAvailable && f.binding.channelAuthorized;
-    if (ownGate && out.mode == Mode::ActiveAuthorized) {
-        out.operation = QStringLiteral("当前通道授权门允许；每次校验草稿；点击发送一次。SDK 接受不等于线上成功。");
+    if (ownGate && out.mode == Mode::ActiveReady) {
+        out.operation = QStringLiteral("当前通道可发送；每次校验草稿；点击发送一次。SDK 接受不等于线上成功。");
     } else if (ownGate && !f.binding.managed && out.mode == Mode::MockAuthorized) {
         out.operation = QStringLiteral("当前所选通道允许按现有仿真流程操作；仅产生虚拟事件。");
     }

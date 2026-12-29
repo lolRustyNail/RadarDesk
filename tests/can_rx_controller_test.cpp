@@ -307,7 +307,7 @@ int main(int argc, char **argv) {
         CanPacket frame;
         frame.id = 0x111;
         frame.data = QByteArray::fromHex("00112233");
-        check(!ctrl.setTxArmed(true, &error) && !ctrl.queueTx(1, "CAN0", frame, &error) && probe->arms == 0 &&
+        check(!ctrl.queueTx(1, "CAN0", frame, &error) && probe->arms == 0 &&
                   probe->sends == 0,
               "listen-only cannot arm or queue");
         ctrl.requestStop();
@@ -336,43 +336,38 @@ int main(int argc, char **argv) {
                                  {id, channel, packet, accepted, time, hub.externalCanActive()});
                          });
         check(ctrl.start(activeConfig, &error), "active bench open requested");
-        check(waitFor([&] { return ctrl.isReceiving(); }) && ctrl.activeSession() && !ctrl.txArmed(),
+        check(waitFor([&] { return ctrl.isReceiving(); }) && ctrl.activeSession() && probe->arms == 0 && probe->sends == 0,
               "active mode electrically distinct but software disarmed");
         CanPacket frame;
         frame.id = 0x123;
         frame.fd = true;
         frame.brs = true;
         frame.data = QByteArray::fromHex("00112233445566778899AABB");
-        check(!ctrl.queueTx(10, "CAN0", frame, &error) && probe->sends == 0,
-              "active session cannot submit without arm");
-        check(ctrl.setTxArmed(true, &error), "explicit worker arm requested");
+        auto bad = frame;
+        bad.esi = true;
+        check(!ctrl.queueTx(9, "CAN2", frame, &error) && !ctrl.queueTx(9, "CAN0", bad, &error) &&
+              probe->arms == 0 && probe->sends == 0, "validate before preparing the backend");
+        check(ctrl.queueTx(10, "CAN0", frame, &error), "single explicit frame request queued");
         if (behavior == Behavior::SlowArm) {
-            check(waitFor([&] { return probe->arms == 1; }) && ctrl.txArming() && !ctrl.txArmed(),
-                  "pending arm not yet authorized");
+            check(waitFor([&] { return probe->arms == 1; }) && ctrl.txPending()==1 && !probe->sends,
+                  "pending backend preparation has not transmitted");
             ctrl.stopTx();
-            check(!ctrl.txArming() && !ctrl.txArmed() && !ctrl.queueTx(10, "CAN0", frame, &error),
-                  "stop wins in-flight arm race");
             probe->release = true;
-            check(waitFor([&] { return probe->disarms == 1; }) && probe->sends == 0,
-                  "backend disarmed after in-flight authorization");
+            check(waitFor([&] { return probe->disarms == 1 && completions.size()==1; }) &&
+                  !completions[0].accepted && probe->sends == 0 && ctrl.txPending()==0,
+                  "stop during preparation cancels the exact request");
         } else if (behavior == Behavior::ArmFailure) {
-            check(waitFor([&] { return ctrl.state() == CanRxState::Fault; }) && !ctrl.txArmed() &&
+            check(waitFor([&] { return ctrl.state() == CanRxState::Fault; }) && ctrl.txPending()==0 &&
                       probe->sends == 0 && probe->closes == 1,
                   "arm refusal closes without submission");
         } else {
-            check(waitFor([&] { return ctrl.txArmed(); }), "backend-confirmed arm");
-            auto bad = frame;
-            bad.esi = true;
-            check(!ctrl.queueTx(9, "CAN2", frame, &error) && !ctrl.queueTx(9, "CAN0", bad, &error),
-                  "invalid TX channel and RX-only ESI rejected");
-            check(ctrl.queueTx(10, "CAN0", frame, &error), "explicit valid request queued");
             if (behavior == Behavior::SlowSend) {
                 check(waitFor([&] { return probe->sends == 1; }), "single in-flight submission");
                 check(!ctrl.queueTx(10, "CAN1", frame, &error), "duplicate outstanding ID blocked");
                 check(ctrl.queueTx(11, "CAN1", frame, &error) && ctrl.queueTx(12, "CAN0", frame, &error),
                       "pending requests queued");
                 ctrl.requestStop();
-                check(!ctrl.txArmed() && !ctrl.queueTx(13, "CAN0", frame, &error) && hub.externalCanActive(),
+                check(!ctrl.isReceiving() && !ctrl.queueTx(13, "CAN0", frame, &error) && hub.externalCanActive(),
                       "stop revokes immediately; gate still held");
                 probe->release = true;
                 check(waitFor([&] { return !ctrl.isBusy(); }) && completions.size() == 3,
@@ -390,7 +385,7 @@ int main(int argc, char **argv) {
             } else if (behavior == Behavior::SendFailure) {
                 check(waitFor([&] { return ctrl.state() == CanRxState::Fault; }) && completions.size() == 1 &&
                           !completions[0].accepted && completions[0].gate && probe->sends == 1 &&
-                          !ctrl.txArmed(),
+                          ctrl.txPending()==0,
                       "failed submission no retry, exact failure before gate release");
             } else {
                 check(waitFor([&] { return completions.size() == 1; }) && completions[0].accepted &&
@@ -400,8 +395,11 @@ int main(int argc, char **argv) {
                 check(waitFor([&] { return ctrl.counters().unsupported >= 3; }) && hub.snapshot().size() == 2,
                       "echo excluded from RX events");
                 ctrl.stopTx();
-                check(!ctrl.txArmed() && !ctrl.queueTx(11, "CAN0", frame, &error),
-                      "disarm blocks further sends");
+                check(probe->arms == 1 && probe->disarms == 1 && ctrl.txPending()==0 &&
+                      ctrl.queueTx(11, "CAN0", frame, &error) &&
+                      waitFor([&] { return completions.size()==2; }) && completions[1].accepted &&
+                      probe->arms == 2 && probe->disarms == 2 && probe->sends==2,
+                      "each new explicit send has a separate backend permit, including after stop");
             }
         }
         ctrl.requestStop();
@@ -422,9 +420,8 @@ int main(int argc, char **argv) {
                 if (!accepted && time == -1 && hub.externalCanActive())
                     ++cancelled;
             });
-        check(ctrl.start(activeConfig, &error) && waitFor([&] { return ctrl.isReceiving(); }) &&
-                  ctrl.setTxArmed(true, &error) && waitFor([&] { return ctrl.txArmed(); }),
-              "bounded/unplug test armed");
+        check(ctrl.start(activeConfig, &error) && waitFor([&] { return ctrl.isReceiving(); }) && probe->arms == 0,
+              "bounded/unplug test active without a send");
         probe->holdRead = true;
         check(waitFor([&] { return probe->readBlocked.load(); }), "worker blocked in isolated fake read");
         CanPacket frame;
@@ -438,7 +435,7 @@ int main(int argc, char **argv) {
         probe->unplug = true;
         probe->holdRead = false;
         check(waitFor([&] { return ctrl.state() == CanRxState::Fault; }) && completed == 256 &&
-                  cancelled == 256 && !ctrl.txArmed() && !hub.externalCanActive() && probe->sends == 0,
+                  cancelled == 256 && ctrl.txPending()==0 && !hub.externalCanActive() && probe->sends == 0,
               "pending requests cancelled before any send after RX disconnect");
         check(ctrl.counters().txNotAccepted == 256 && ctrl.counters().txAccepted == 0 &&
                   ctrl.txPending() == 0,

@@ -350,7 +350,7 @@ class MainWindow final : public QMainWindow {
     QMenu *viewMenu_ = nullptr;
     QComboBox *workspaceCombo_ = nullptr;
     QAction *startAction_ = nullptr, *recordAction_ = nullptr, *replayAction_ = nullptr,
-            *armAction_ = nullptr, *freezeAction_ = nullptr, *timelineAction_ = nullptr,
+            *freezeAction_ = nullptr, *timelineAction_ = nullptr,
             *archiveSearchAction_ = nullptr;
     QLabel *simLabel_ = nullptr, *healthLabel_ = nullptr, *timeLabel_ = nullptr;
     QVector<QDockWidget *> extraDocks_;

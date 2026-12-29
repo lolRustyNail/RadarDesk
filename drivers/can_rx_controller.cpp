@@ -47,16 +47,16 @@ struct CanRxController::Worker {
     const int capacity;
     const bool active;
     QSet<int> channels;
+    quint64 hubGeneration = 0;
     // Guarded by mutex. Stop cancels every unclaimed request. The sole
     // already-claimed call may complete and is accounted honestly.
-    bool armDesired = false, backendArmed = false, armCall = false, txInFlight = false;
-    quint64 armGeneration = 0;
+    // Invalidates a request while the worker is preparing the backend.
+    quint64 stopGeneration = 0;
     std::deque<Request> txQueue;
     std::deque<Completion> txResults;
     QSet<quint64> outstanding;
     void cancelTx(const QString &why) {
-        armDesired = false;
-        ++armGeneration;
+        ++stopGeneration;
         while (!txQueue.empty()) {
             CanTxResult result;
             result.error = why;
@@ -183,6 +183,7 @@ bool CanRxController::start(const CanRxConfig &config, QString *error) {
         m_state = previous;
         return reject(why);
     }
+    worker->hubGeneration = m_hub->externalCanGeneration();
     m_counters = {};
     m_accounted = 0;
     m_error.clear();
@@ -198,8 +199,6 @@ bool CanRxController::start(const CanRxConfig &config, QString *error) {
         setState(CanRxState::Fault);
         return reject(m_error);
     }
-    m_reportedArmed = m_reportedArming = false;
-    m_reportedPending = 0;
     m_timer.start();
     emit stateChanged();
     emit countersChanged();
@@ -218,21 +217,13 @@ void CanRxController::requestStop() {
 bool CanRxController::activeSession() const {
     return m_worker && m_worker->active;
 }
-bool CanRxController::txArmed() const {
-    auto w = m_worker;
-    if (!w || m_state != CanRxState::Receiving)
+bool CanRxController::readyForTx() const {
+    const auto w = m_worker;
+    if (!w || !w->active || !isReceiving() || m_destroying || !m_hub || !m_hub->externalCanTxMode() ||
+        !w->hubGeneration || w->hubGeneration != m_hub->externalCanGeneration())
         return false;
     std::lock_guard<std::mutex> lock(w->mutex);
-    return w->active && w->armDesired && w->backendArmed && !w->armCall && !w->fatal &&
-           !w->stop.load(std::memory_order_acquire);
-}
-bool CanRxController::txArming() const {
-    auto w = m_worker;
-    if (!w)
-        return false;
-    std::lock_guard<std::mutex> lock(w->mutex);
-    return w->active && w->armDesired && (!w->backendArmed || w->armCall) && !w->fatal &&
-           !w->stop.load(std::memory_order_acquire);
+    return !w->fatal && !w->done && !w->stop.load(std::memory_order_acquire);
 }
 int CanRxController::txPending() const {
     auto w = m_worker;
@@ -240,49 +231,6 @@ int CanRxController::txPending() const {
         return 0;
     std::lock_guard<std::mutex> lock(w->mutex);
     return int(w->outstanding.size());
-}
-void CanRxController::reportTxState() {
-    const bool armed = txArmed(), arming = txArming();
-    const int pending = txPending();
-    if (armed == m_reportedArmed && arming == m_reportedArming && pending == m_reportedPending)
-        return;
-    m_reportedArmed = armed;
-    m_reportedArming = arming;
-    m_reportedPending = pending;
-    if (!m_destroying)
-        emit txArmChanged();
-}
-bool CanRxController::setTxArmed(bool armed, QString *error) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    if (error)
-        error->clear();
-    if (!armed) {
-        stopTx();
-        return true;
-    }
-    auto reject = [&](const QString &why) {
-        if (error)
-            *error = why;
-        return false;
-    };
-    auto w = m_worker;
-    if (!w || !w->active || !isReceiving() || !m_hub || !m_hub->externalCanActive() || m_hub->replayMode() ||
-        m_destroying)
-        return reject(QStringLiteral("Arm requires an explicitly opened Active bench session"));
-    {
-        std::lock_guard<std::mutex> lock(w->mutex);
-        if (w->fatal || w->stop.load(std::memory_order_acquire))
-            return reject(QStringLiteral("Physical CAN is stopping or faulted"));
-        if (w->armDesired)
-            return true;
-        if (w->backendArmed || w->armCall || w->txInFlight || !w->outstanding.isEmpty())
-            return reject(QStringLiteral("Previous stop is still draining; arm only after it has completed"));
-        w->armDesired = true;
-        ++w->armGeneration;
-    }
-    w->cv.notify_all();
-    reportTxState();
-    return true;
 }
 void CanRxController::stopTx() {
     Q_ASSERT(QThread::currentThread() == thread());
@@ -294,7 +242,6 @@ void CanRxController::stopTx() {
         w->cancelTx(QStringLiteral("Stopped before SDK submission"));
     }
     w->cv.notify_all();
-    reportTxState();
 }
 bool CanRxController::queueTx(quint64 requestId, const QString &channel, const CanPacket &packet,
                               QString *error) {
@@ -307,8 +254,7 @@ bool CanRxController::queueTx(quint64 requestId, const QString &channel, const C
         return false;
     };
     auto w = m_worker;
-    if (!w || !w->active || !isReceiving() || !m_hub || !m_hub->externalCanActive() || m_hub->replayMode() ||
-        m_destroying)
+    if (!readyForTx() || !m_hub->externalCanChannels().contains(channel))
         return reject(QStringLiteral("Active CAN TX session not available"));
     const int index = channel == "CAN0" ? 0 : channel == "CAN1" ? 1 : -1;
     QString why;
@@ -316,16 +262,14 @@ bool CanRxController::queueTx(quint64 requestId, const QString &channel, const C
         return reject(why.isEmpty() ? QStringLiteral("Invalid request, channel, or RX-only ESI flag") : why);
     {
         std::lock_guard<std::mutex> lock(w->mutex);
-        if (!w->armDesired || !w->backendArmed || w->armCall || w->fatal ||
-            w->stop.load(std::memory_order_acquire))
-            return reject(QStringLiteral("Physical TX is not armed"));
+        if (w->fatal || w->done || w->stop.load(std::memory_order_acquire))
+            return reject(QStringLiteral("Physical CAN is stopping or faulted"));
         if (w->outstanding.contains(requestId) || w->outstanding.size() >= TxLimit)
             return reject(QStringLiteral("Duplicate request or bounded TX mailbox full"));
         w->outstanding.insert(requestId);
         w->txQueue.push_back({requestId, index, packet});
     }
     w->cv.notify_all();
-    reportTxState();
     return true;
 }
 void CanRxController::run(const std::shared_ptr<Worker> &w, BackendFactory factory,
@@ -393,53 +337,52 @@ void CanRxController::run(const std::shared_ptr<Worker> &w, BackendFactory facto
             }
             // Read first so a known disconnect prevents any new TX request.
             if (w->active && fatalError.isEmpty()) {
-                bool doArmCall = false, desired = false;
+                bool pending = false;
                 quint64 generation = 0;
                 {
                     std::lock_guard<std::mutex> lock(w->mutex);
                     if (w->stop.load(std::memory_order_acquire))
                         w->cancelTx(QStringLiteral("Stopped before SDK submission"));
                     else if (!batch.error.isEmpty())
-                        w->cancelTx(QStringLiteral("RX reported an error; TX disarmed"));
-                    if (w->armDesired != w->backendArmed) {
-                        doArmCall = true;
-                        desired = w->armDesired;
-                        generation = w->armGeneration;
-                        w->armCall = true;
-                    }
+                        w->cancelTx(QStringLiteral("RX reported an error; TX cancelled"));
+                    pending = !w->txQueue.empty();
+                    generation = w->stopGeneration;
                 }
-                if (doArmCall) {
-                    QString why;
-                    bool ok = false;
-                    try {
-                        ok = backend->setTransmitAuthorized(desired, &why);
-                    } catch (...) {
-                        why = QStringLiteral("Backend arm/disarm exception");
-                    }
-                    std::lock_guard<std::mutex> lock(w->mutex);
-                    w->armCall = false;
-                    w->backendArmed = ok && desired;
-                    if (!ok) {
-                        w->cancelTx(QStringLiteral("Backend arm/disarm refused; not submitted"));
-                        fault(why.isEmpty() ? QStringLiteral("Backend arm/disarm refused") : why);
-                    } else if (generation != w->armGeneration) {
-                        // Stop raced SDK arm call. Never dispatch; next loop disarms.
-                        w->armDesired = false;
-                    }
+                if (!pending) {
+                    std::unique_lock<std::mutex> lock(w->mutex);
+                    w->cv.wait_for(lock, batch.frames.isEmpty() ? 2ms : 1ms, [&] {
+                        return !w->txQueue.empty() || w->stop.load(std::memory_order_acquire);
+                    });
+                    continue;
                 }
+
+                // A backend permit lives for one validated request only. Opening
+                // the device never enables transmit, even on an active bench.
+                QString why;
+                bool prepared = false;
+                try {
+                    prepared = backend->setTransmitAuthorized(true, &why);
+                } catch (...) {
+                    why = QStringLiteral("Backend TX preparation exception");
+                }
+                if (!prepared)
+                    fault(why.isEmpty() ? QStringLiteral("Backend refused TX request") : why);
+
                 Worker::Request request;
                 bool claimed = false;
                 {
                     std::lock_guard<std::mutex> lock(w->mutex);
-                    if (fatalError.isEmpty() && !w->stop.load(std::memory_order_acquire) && w->armDesired &&
-                        w->backendArmed && !w->armCall && !w->txQueue.empty()) {
+                    // Stop or a binding change during preparation invalidates the
+                    // entire old queue, including a subsequently reused CAN ID.
+                    if (prepared && !w->stop.load(std::memory_order_acquire) &&
+                        generation == w->stopGeneration && !w->txQueue.empty()) {
                         request = std::move(w->txQueue.front());
                         w->txQueue.pop_front();
-                        w->txInFlight = claimed = true;
+                        claimed = true;
                     }
                 }
+                CanTxResult result;
                 if (claimed) {
-                    CanTxResult result;
                     try {
                         result = backend->transmit(request.channel, request.packet);
                     } catch (...) {
@@ -461,9 +404,17 @@ void CanRxController::run(const std::shared_ptr<Worker> &w, BackendFactory facto
                                            ? QStringLiteral("SDK accepted; wire delivery not verified")
                                            : QStringLiteral("SDK did not confirm acceptance; no retry");
                     result.error = clip(result.error);
-                    {
-                        std::lock_guard<std::mutex> lock(w->mutex);
-                        w->txInFlight = false;
+                }
+                try {
+                    why.clear();
+                    if (!backend->setTransmitAuthorized(false, &why))
+                        fault(QStringLiteral("Backend TX cleanup failed: ") + why);
+                } catch (...) {
+                    fault(QStringLiteral("Backend TX cleanup exception"));
+                }
+                {
+                    std::lock_guard<std::mutex> lock(w->mutex);
+                    if (claimed) {
                         w->txResults.push_back({std::move(request), result});
                         if (result.accepted)
                             w->counters.txAccepted = sat(w->counters.txAccepted, 1);
@@ -475,6 +426,7 @@ void CanRxController::run(const std::shared_ptr<Worker> &w, BackendFactory facto
                             fault(result.error);
                         }
                     }
+                    if (!fatalError.isEmpty()) w->fatal = true;
                 }
             }
             // Always yield when polling, including unsupported-only bursts.
@@ -490,23 +442,11 @@ void CanRxController::run(const std::shared_ptr<Worker> &w, BackendFactory facto
     // close() is mandatory even after partial open failure, and on this same
     // worker thread. A failed close leaves the physical reservation quarantined.
     bool cleanupFailed = false;
-    bool shouldDisarm = false;
     {
         std::lock_guard<std::mutex> lock(w->mutex);
         w->cancelTx(QStringLiteral("Session ended before SDK submission"));
         w->fatal = !fatalError.isEmpty();
         w->error = fatalError;
-        shouldDisarm = w->active && w->backendArmed;
-        w->backendArmed = false;
-    }
-    if (backend && shouldDisarm) {
-        try {
-            QString why;
-            if (!backend->setTransmitAuthorized(false, &why))
-                fault(QStringLiteral("Backend disarm failed: ") + why);
-        } catch (...) {
-            fault(QStringLiteral("Backend disarm exception"));
-        }
     }
     if (backend) {
         try {
@@ -590,7 +530,6 @@ void CanRxController::drain() {
         emit txFinished(r.id, QStringLiteral("CAN%1").arg(r.channel), r.packet, outcome.accepted,
                         outcome.captureSteadyNs, outcome.error);
     }
-    reportTxState();
     if (done && empty) {
         m_timer.stop();
         if (m_thread.joinable())

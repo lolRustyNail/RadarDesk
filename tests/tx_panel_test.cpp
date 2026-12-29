@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
     check(theme::currentAppearance() == theme::Appearance::Dark &&
               theme::tokens().surfaceAlt != lightSurface &&
               preview->styleSheet().contains(theme::tokens().surfaceAlt.name()) &&
-              preview->text() == initialHex && !hub.txArmed() && !send->isEnabled(),
+              preview->text() == initialHex && !hub.txArmed() && send->isEnabled(),
           "dark appearance recolors preview without changing DBC draft or TX authorization");
     if (qEnvironmentVariableIsSet("RD_TX_DARK_SCREENSHOT"))
         panel.grab().save(qEnvironmentVariable("RD_TX_DARK_SCREENSHOT"));
@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
     check(preview && preview->text().contains("32 01 03 E8"),
           "synthetic DBC physical values encode to initial preview");
     check(table && table->rowCount() >= 2 && !hub.txArmed(), "initial rows are drafts only");
-    check(!send->isEnabled(), "unarmed direct send disabled");
+    check(send->isEnabled() && !hub.health().txDepth, "running simulation permits a manual send without queuing on open");
     if (table->rowCount() > 1) {
         table->cellWidget(1, 7)->findChild<QPushButton *>("txEditJob")->click();
         check(mode->currentIndex() == 0 && preview->text().contains("32 01 03 E8"),
@@ -192,9 +192,7 @@ int main(int argc, char **argv) {
     auto *selectedStart = panel.findChild<QPushButton *>("txStartSelected");
     auto *selectedStop = panel.findChild<QPushButton *>("txStopSelected");
     table->setCurrentCell(0, 0);
-    check(!selectedStart->isEnabled(), "selected task cannot start without explicit arm");
-    hub.setTxArmed(true);
-    check(selectedStart->isEnabled(), "selected start reflects current safe single draft");
+    check(selectedStart->isEnabled() && !hub.txArmed(), "selected Mock task needs no separate unlock");
     selectedStart->click();
     waitMs(100);
     bool accepted = false;
@@ -285,7 +283,7 @@ int main(int argc, char **argv) {
               panel.findChild<QLabel *>("txValidation")->text().contains("DLC 9"),
           "real editor controls and pinned validation/preview reflect CAN1 DBC");
     check(panel.config() == oldConfig && !panel.findChild<QPushButton *>("txCancelEdit")->isVisible() &&
-              !hub.txArmed() && !send->isEnabled() && hub.health().txDepth == oldDepth && txCount() == oldTx,
+              !hub.txArmed() && send->isEnabled() && hub.health().txDepth == oldDepth && txCount() == oldTx,
           "prefill exits saved-task edit without changing plan, authorization or queue");
     auto invalid = storyValues;
     invalid["DemoLevel"] = 500;
@@ -321,12 +319,11 @@ int main(int argc, char **argv) {
     hub.stopMock();
     cfg["jobs"] = QJsonArray{singleDraft, periodicDraft, job("CAN0", "0x226", 20)};
     panel.applyConfig(cfg);
-    auto *arm = panel.findChild<QPushButton *>("txArm");
-    check(hub.beginExternalCan({"CAN0"}, false, &error) && !arm->isEnabled() && !send->isEnabled(),
+    auto *arm = panel.findChild<QPushButton *>("txMockEnable");
+    check(hub.beginExternalCan({"CAN0"}, false, &error) && !arm && !send->isEnabled(),
           "physical listen-only UI cannot arm or send");
     hub.endExternalCan();
-    check(hub.beginExternalCan({"CAN0"}, true, &error) && !arm->isEnabled() && !send->isEnabled() &&
-              arm->isHidden(),
+    check(hub.beginExternalCan({"CAN0"}, true, &error) && !arm && !send->isEnabled(),
           "active bench UI cannot independently authorize physical TX");
     QVector<CanPacket> observed;
     QObject::connect(&hub, &EventHub::physicalCanTxRequested, &panel,
@@ -342,7 +339,7 @@ int main(int argc, char **argv) {
     check(!selectedStart->isEnabled() && !table->cellWidget(1, 7)->findChild<QPushButton *>("txStartJob")->isEnabled() && !startSequence->isEnabled(),
           "active physical periodic and sequence controls locked even after authorization");
     table->setCurrentCell(0, 0);
-    check(selectedStart->isEnabled() && arm->isHidden() && !arm->isEnabled(), "active single draft is enabled without an unlock button");
+    check(selectedStart->isEnabled() && !arm, "active single draft is enabled without an unlock button");
     int confirmations = 0;
     QTimer dialogGuard;
     QObject::connect(&dialogGuard,&QTimer::timeout,&panel,[&]{
@@ -409,7 +406,7 @@ int main(int argc, char **argv) {
         auto *mstart = managed.findChild<QPushButton *>("txStartSelected");
         auto *msequence = managed.findChild<QPushButton *>("txRunSequence");
         auto *marm = managed.findChild<QPushButton *>("txArm");
-        check(!managed.databaseForChannel("CAN0") && mt->rowCount() == 0 && mid->text().isEmpty() && mhex->text().isEmpty() && !mc->isEnabled() && !ma->isEnabled() && !ms->isEnabled() && !marm->isEnabled(),
+        check(!managed.databaseForChannel("CAN0") && mt->rowCount() == 0 && mid->text().isEmpty() && mhex->text().isEmpty() && !mc->isEnabled() && !ma->isEnabled() && !ms->isEnabled() && !marm,
               "fresh managed TX empty, unbound, locked even without explicit setup call");
         const auto initialInspector=managed.inspectorBinding();
         check(initialInspector.managed && initialInspector.channel.isEmpty() &&
@@ -436,17 +433,17 @@ int main(int argc, char **argv) {
         check(normal.beginExternalCan({"CAN0"},true,&reason), "fake physical open remains possible with mock disabled");
         const auto gen=normal.externalCanGeneration();
         normal.setExternalCanTxAuthorized(true);
-        check(normal.txArmed() && !ms->isEnabled() && !marm->isEnabled(), "actual arm never implicitly binds a disconnected view");
+        check(normal.txArmed() && !ms->isEnabled() && !marm, "actual arm never implicitly binds a disconnected view");
         managed.setWorkspaceBinding("CAN1", true, gen);
         normal.setExternalCanTxAuthorized(true);
-        check(!ms->isEnabled() && !marm->isEnabled(), "wrong physical alias never sends even with forged online flag and arm");
+        check(!ms->isEnabled() && !marm, "wrong physical alias never sends even with forged online flag and arm");
         check(!managed.findChild<QLabel *>("txGateState")->text().contains(QStringLiteral("已授权")),
               "unavailable endpoint never displays another channel's permission");
         const auto wrongInspector=managed.inspectorBinding();
         check(wrongInspector.channel=="CAN1" && !wrongInspector.sourceAvailable && !wrongInspector.channelAuthorized,
               "Inspector rejects unavailable alias despite unrelated global authorization");
         managed.setWorkspaceBinding("CAN0",true,gen);
-        check(!normal.txArmed() && !ms->isEnabled() && marm->isHidden(),"new binding locks TX and clears stale authorization");
+        check(!normal.txArmed() && !ms->isEnabled() && !marm,"new binding locks TX and clears stale authorization");
         const auto lockedInspector=managed.inspectorBinding();
         check(lockedInspector.channel=="CAN0" && lockedInspector.sourceAvailable && !lockedInspector.channelAuthorized,
               "Inspector distinguishes connected and authorized");

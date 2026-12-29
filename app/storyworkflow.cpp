@@ -369,7 +369,7 @@ void MainWindow::finishStory() {
     storyPanel_->setArtifacts(storyTracePath_, storyProjectPath_, true);
     storyGuide_.summary = QStringLiteral(
         "录制期间 Trace 筛选 CAN1、Log 和 UART 独立文本筛选，18/18 原始 RX 逐项核对一致。入口/显示/录制丢弃 "
-        "0；已保存工程、记录、两条准确书签；TX 锁定。请逐步查看证据。");
+        "0；已保存工程、记录、两条准确书签；发送已停止。请逐步查看证据。");
     storyPanel_->setSummary(storyGuide_.summary);
     updateStoryStep(DemoGuideStep{"start",
                                   DemoGuideStatus::Pass,
@@ -412,7 +412,7 @@ void MainWindow::finishStory() {
                                   {}});
     updateStoryStep(DemoGuideStep{"stop",
                                   DemoGuideStatus::Pass,
-                                  QStringLiteral("记录已完整结束；Mock 停止 / TX 锁定 / 待发送 0"),
+                                  QStringLiteral("记录已完整结束；Mock 停止 / 发送已停止 / 待发送 0"),
                                   true,
                                   0,
                                   {}});
@@ -549,7 +549,7 @@ bool MainWindow::runAcceptanceAction(const QString &key, QString *error) {
             return bad(QStringLiteral("锁定/停止状态未确认"));
         updateStoryStep(DemoGuideStep{"stop",
                                       DemoGuideStatus::Pass,
-                                      QStringLiteral("TX 锁定 · 模拟采集停止 · 待 TX 0 · 未录制"),
+                                      QStringLiteral("发送已停止 · 模拟采集停止 · 待 TX 0 · 未录制"),
                                       true,
                                       0,
                                       {}});

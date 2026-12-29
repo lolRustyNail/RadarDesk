@@ -31,10 +31,8 @@ class CanRxController final : public QObject {
     bool isBusy() const;
     bool isReceiving() const;
     bool activeSession() const;
-    bool setTxArmed(bool armed, QString *error = nullptr);
+    bool readyForTx() const;
     void stopTx();
-    bool txArmed() const;
-    bool txArming() const;
     int txPending() const;
     bool queueTx(quint64 requestId, const QString &channel, const CanPacket &, QString *error = nullptr);
     CanRxState state() const {
@@ -53,7 +51,6 @@ class CanRxController final : public QObject {
   signals:
     void stateChanged();
     void countersChanged();
-    void txArmChanged();
     void txFinished(quint64 requestId, const QString &channel, const rd::CanPacket &packet, bool accepted,
                     qint64 captureSteadyNs, const QString &detail);
 
@@ -73,8 +70,5 @@ class CanRxController final : public QObject {
     CanRxCounters m_counters;
     quint64 m_accounted = 0;
     bool m_destroying = false, m_draining = false;
-    bool m_reportedArmed = false, m_reportedArming = false;
-    int m_reportedPending = 0;
-    void reportTxState();
 };
 } // namespace rd::drivers

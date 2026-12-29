@@ -194,7 +194,7 @@ bool toolbarAudit(MainWindow &w,Checks &check,const QString &label,bool longLabe
     auto *bar=w.findChild<QToolBar *>("mainToolbar");
     auto *stop=button(w,"stopAllTx"),*arm=button(w,"workspaceArmAction");
     const QStringList ids{"workspaceNewProject","workspaceOpenProject","workspaceSaveProject","measurementToggle",
-        "recordingToggle","workspaceReplayAction","workspaceBookmarkAction","workspacePreferences","workspaceArmAction",
+        "recordingToggle","workspaceReplayAction","workspaceBookmarkAction","workspacePreferences",
         "stopAllTx","workspaceViewAction_tx","workspaceConfigureDevice","manageDbcMappings","workspaceViewAction_trace","workspaceViewAction_uartDock",
         "workspaceViewAction_scope","workspaceViewAction_stats"};
     QList<QRect> rectangles;bool all=true;
@@ -209,11 +209,11 @@ bool toolbarAudit(MainWindow &w,Checks &check,const QString &label,bool longLabe
         const auto conn=QObject::connect(stop->defaultAction(),&QAction::triggered,[&]{++stopped;});
         click(stop,stop->rect().center());QObject::disconnect(conn);
     }
-    const bool safe=stop&&arm&&stop->isEnabled()&&stop->toolButtonStyle()!=Qt::ToolButtonIconOnly&&
-        arm->toolButtonStyle()!=Qt::ToolButtonIconOnly&&stopped==1&&idle(w);
+    const bool safe=stop&&!arm&&stop->isEnabled()&&stop->toolButtonStyle()!=Qt::ToolButtonIconOnly&&
+        stopped==1&&idle(w);
     check(all&&bar&&bar->height()<= (w.height()>=800 ? 90 : 60),
           label+" all grouped command buttons visibly reachable and disjoint in a bounded row");
-    check(safe, label+" written stop/lock and real pointer hit on emergency stop, no TX");
+    check(safe, label+" written stop, no lock control and real pointer hit on emergency stop, no TX");
     if(!longLabels)return all&&safe;
     return all&&safe;
 }
@@ -383,8 +383,8 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     }
     // Worst-width active labels, purely QAction text fixtures, not an arm or
     // device open. Exercise the exact same QToolButton layout/no-overflow path.
-    const QStringList labelIds{"measurementToggle","recordingToggle","workspaceReplayAction","workspaceArmAction"};
-    const QStringList longTexts{QStringLiteral("停止采集"),QStringLiteral("停止记录"),QStringLiteral("退出回放"),QStringLiteral("CAN TX 已授权")};
+    const QStringList labelIds{"measurementToggle","recordingToggle","workspaceReplayAction"};
+    const QStringList longTexts{QStringLiteral("停止采集"),QStringLiteral("停止记录"),QStringLiteral("退出回放")};
     QStringList originals;
     for(int i=0;i<labelIds.size();++i){
         auto *action=w.findChild<QAction *>(labelIds[i]);if(!action)return 1;
@@ -435,7 +435,7 @@ int runWorkspaceNavigationAudit(MainWindow &w,const QString &screens) {
     auto *rxTable=rxPane?rxPane->findChild<QTableView *>("traceTable"):nullptr;
     auto *rxMode=rxPane?rxPane->findChild<QComboBox *>("traceView"):nullptr;
     auto *rxCount=rxPane?rxPane->findChild<QLabel *>("traceStatus"):nullptr;
-    if(!check(rxMode&&rxTable&&rxCount&&rxTable->isVisible()&&trace->defaultAction()->iconText()=="CAN RX"&&
+    if(!check(rxMode&&rxTable&&rxCount&&rxTable->isVisible()&&trace->defaultAction()->iconText()==QStringLiteral("报文接收")&&
               rxCount->text().contains("RX 3 / TX 0"),"CAN RX toolbar reaches actual bound archive monitor with honest counts"))return 1;
     rxMode->setCurrentIndex(1);settle();
     check(rxTable->horizontalHeader()->sortIndicatorSection()==3&&rxTable->model()->rowCount()==3&&

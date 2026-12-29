@@ -17,7 +17,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QJsonArray>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
@@ -49,7 +48,6 @@ QString terminationName(RxTermination term){
     }
     return QStringLiteral("无效");
 }
-QString bpsText(quint32 n){return n>=1000000?QStringLiteral("%1 Mbps").arg(double(n)/1000000.0,0,'g',5):QStringLiteral("%1 kbps").arg(double(n)/1000.0,0,'g',5);}
 bool platformSupportsRealCan(){
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
     return true;
@@ -68,7 +66,7 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);outer->addWidget(scroll,1);
     auto *body=new QWidget(scroll);scroll->setWidget(body);
     auto *layout=new QVBoxLayout(body);layout->setContentsMargins(0,0,4,0);layout->setSpacing(8);
-    auto *warning=textLabel(QStringLiteral("仅限授权隔离台架；不扫描、不自动连接或重连。默认只听。主动模式即使 TX 锁定也可能参与 ACK 和错误处理，非被动监听。"),body);
+    auto *warning=textLabel(QStringLiteral("仅限隔离台架。默认监听，不自动连接或重连。"),body);
     theme::setState(warning,"warning");layout->addWidget(warning);
     configWidget_=new QWidget(body);auto *cfg=new QVBoxLayout(configWidget_);cfg->setContentsMargins(0,0,0,0);cfg->setSpacing(6);
     cfg->addWidget(heading(QStringLiteral("接口配置"),configWidget_));
@@ -118,23 +116,15 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     auto *loss=textLabel(QStringLiteral("仅统计软件丢弃和无效记录，无法判断硬件、总线或驱动是否丢帧。设备时标与 PC 不保证同步。"),body,"muted");layout->addWidget(loss);layout->addStretch(1);
     state_=textLabel(QString(),this);state_->setObjectName("canStateStatus");outer->addWidget(state_);
     auto *actions=new QHBoxLayout;start_=new QPushButton(theme::icon("connect"),QStringLiteral("确认连接 RX"),this);start_->setObjectName("canStart");theme::setRole(start_,"primary");stop_=new QPushButton(theme::icon("stop"),QStringLiteral("取消 / 停止"),this);stop_->setObjectName("canStop");theme::setRole(stop_,"danger");actions->addWidget(start_,1);actions->addWidget(stop_);outer->addLayout(actions);
-    armStatus_=textLabel(QString(),this);armStatus_->setObjectName("canPhysicalArmStatus");outer->addWidget(armStatus_);
-    auto *armActions=new QHBoxLayout;
-    arm_=new QPushButton(theme::icon("unlock"),QStringLiteral("授权物理 TX"),this);arm_->setObjectName("canPhysicalArm");theme::setRole(arm_,"danger");
-    disarm_=new QPushButton(theme::icon("lock"),QStringLiteral("锁定 / 停止 TX"),this);disarm_->setObjectName("canPhysicalDisarm");theme::setRole(disarm_,"tool");
-    arm_->setToolTip(QStringLiteral("仅主动台架连接后手动授权；不会自动发送。"));
-    disarm_->setToolTip(QStringLiteral("撤销物理发送授权并取消待处理请求；已交给 SDK 的请求无法保证撤回。"));
-    armActions->addWidget(arm_,1);armActions->addWidget(disarm_);outer->addLayout(armActions);
     buildOk_=platformSupportsRealCan()&&zlgBackendBuilt();
     connect(start_,&QPushButton::clicked,this,&CanDevicePanel::startReceive);
     connect(stop_,&QPushButton::clicked,this,&CanDevicePanel::requestStop);
     connect(index_,qOverload<int>(&QSpinBox::valueChanged),this,&CanDevicePanel::configurationChanged);
     connect(mode_,qOverload<int>(&QComboBox::currentIndexChanged),this,&CanDevicePanel::configurationChanged);
-    connect(arm_,&QPushButton::clicked,this,[this]{requestPhysicalArm();});connect(disarm_,&QPushButton::clicked,this,&CanDevicePanel::disarmPhysicalTx);
     connect(controller_,&CanRxController::stateChanged,this,[this]{
         const bool busy=isBusy();
         if(wasBusy_&&!busy){
-            ++sessionGeneration_;armRequested_=false;activeConfig_=CanRxConfig{};resetSelectedMode();
+            ++sessionGeneration_;activeConfig_=CanRxConfig{};resetSelectedMode();
             if(workspaceManaged_){
                 {QSignalBlocker b(index_);index_->setValue(qMax(0,workspaceDeviceIndex_));}
                 if(workspaceResetPending_){
@@ -144,16 +134,11 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
             }
         }
         wasBusy_=busy;
-        if(!isReceiving())armRequested_=false;
-        refresh();refreshCounters();emit stateChanged();
-    });
-    connect(controller_,&CanRxController::txArmChanged,this,[this]{
-        if(!controller_->txArmed()&&!controller_->txArming())armRequested_=false;
         refresh();refreshCounters();emit stateChanged();
     });
     connect(controller_,&CanRxController::countersChanged,this,&CanDevicePanel::refreshCounters);
     if(hub_)connect(hub_.data(),&EventHub::stateChanged,this,[this]{
-        const bool wrongLive=hub_&&(hub_->replayMode()||hub_->isMockRunning())&&(isBusy()||armRequested_);
+        const bool wrongLive=hub_&&(hub_->replayMode()||hub_->isMockRunning())&&(isBusy());
         const bool replaySelected=hub_&&hub_->replayMode()&&mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
         if(wrongLive||replaySelected){resetSafetyState();return;}
         refresh();
@@ -181,7 +166,7 @@ void CanDevicePanel::setWorkspaceDevice(int index){
     workspaceResetPending_=true;
     ++sessionGeneration_;
     clearLocalError();
-    // A changed owning profile cannot inherit any previous connection/arm.
+    // A changed owning profile cannot inherit any previous connection.
     // Request asynchronous stop; retain actual activeConfig during stopping.
     if(isBusy()&&(!wasManaged||activeDeviceIndex()!=index)){
         resetSafetyState();
@@ -189,7 +174,6 @@ void CanDevicePanel::setWorkspaceDevice(int index){
     }
     if(!isBusy()){
         {QSignalBlocker b(index_);index_->setValue(qMax(0,index));}
-        armRequested_=false;
         workspaceResetPending_=false;
         // Identity/index changes must never inherit another profile's timing
         // or a pending resistor change. MainWindow may then apply saved safe
@@ -207,20 +191,19 @@ QJsonObject CanDevicePanel::workspaceConfig() const {
                                             {"dataBps",int(c.data->currentData().toUInt())},
                                             {"nonIso",c.iso->currentData().toBool()}});
     }
-    // Never persist active mode, arm, SDK path or a physical termination write.
+    // Never persist active mode, SDK path or a physical termination write.
     return QJsonObject{{"schema",1},{"channels",channelSettings}};
 }
 bool CanDevicePanel::applyWorkspaceConfig(const QJsonObject &json,QString *error){
     if(error)error->clear();
     auto reject=[&](const QString &why){if(error)*error=why;return false;};
-    if(isBusy()||armRequested_)
-        return reject(QStringLiteral("请先断开真实 CAN 并锁定 TX，再应用工作区参数。"));
+    if(isBusy())
+        return reject(QStringLiteral("请先断开真实 CAN，再应用工作区参数。"));
     std::array<WorkspaceCanFormat,2> values{};
     if(!parseWorkspaceCanFormat(json,&values,error))return false;
     // All fields were validated above; commit the draft atomically without
     // invoking configuration callbacks or vendor probe/load.
     ++sessionGeneration_;
-    armRequested_=false;
     resetSelectedMode();
     for(int i=0;i<2;++i){
         auto &c=channels_[i];const auto &v=values[i];
@@ -237,38 +220,10 @@ bool CanDevicePanel::applyWorkspaceConfig(const QJsonObject &json,QString *error
     refresh();
     return true;
 }
-bool CanDevicePanel::physicalTxArmed()const{
-    if(workspaceManaged_&&(workspaceDeviceIndex_<0||activeDeviceIndex()!=workspaceDeviceIndex_))return false;
-    return armRequested_&&isActiveBench()&&controller_->txArmed()&&hub_&&hub_->externalCanTxMode()&&!hub_->replayMode()&&!hub_->isMockRunning();
-}
-QString CanDevicePanel::armBlocker()const{
-    if(workspaceManaged_&&(workspaceDeviceIndex_<0||activeDeviceIndex()!=workspaceDeviceIndex_))
-        return QStringLiteral("须先添加并连接当前工作区的 ZLG 200U。");
-    if(!buildOk_)return QStringLiteral("本构建无真实设备接入能力。");
-    if(!hub_||hub_->replayMode()||hub_->isMockRunning())return QStringLiteral("须退出回放或 Mock。");
-    if(!isActiveBench()||!hub_->externalCanTxMode())return QStringLiteral("须先显式打开隔离主动台架，监听模式不允许物理 TX。");
-    if(hub_->txArmed()&&!controller_->txArmed())return QStringLiteral("中心发送状态未锁定，请先执行停止 TX。");
-    if(controller_->txArmed()||controller_->txArming())return QStringLiteral("授权已生效或正在等待确认。");
-    return {};
-}
-bool CanDevicePanel::requestPhysicalArm(){
-    clearLocalError();
-    QString blocker=armBlocker();if(!blocker.isEmpty()){localError_=blocker;refresh();return false;}
-    const quint64 generation=sessionGeneration_;
-    const QString details=QStringLiteral("本会话将允许后续由操作者明确触发的物理 CAN 发送请求。本次授权本身不会发送，也不会启动任何任务。\n\n%1\n\nSDK 接受不代表已上总线、被 ACK 或送达。确认仅在隔离、授权、可安全发送的台架授权物理 TX？").arg(configSummary(activeConfig_));
-    if(QMessageBox::warning(this,QStringLiteral("授权真实 CAN TX（本次会话）"),details,QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return false;
-    if(generation!=sessionGeneration_){localError_=QStringLiteral("连接或配置已改变，请重新确认发送授权。");refresh();return false;}
-    blocker=armBlocker();if(!blocker.isEmpty()){localError_=blocker;refresh();return false;}
-    armRequested_=true;clearLocalError();QString error;
-    const bool accepted=controller_->setTxArmed(true,&error);
-    if(!accepted){armRequested_=false;localError_=error.isEmpty()?QStringLiteral("物理发送授权请求被拒绝。"):error;}
-    refresh();emit stateChanged();return accepted;
-}
-void CanDevicePanel::disarmPhysicalTx(){
-    ++sessionGeneration_;armRequested_=false;clearLocalError();
-    if(hub_&&hub_->externalCanActive())hub_->setExternalCanTxAuthorized(false);
-    if(controller_)controller_->stopTx();
-    refresh();emit stateChanged();
+bool CanDevicePanel::physicalTxReady() const {
+    if (workspaceManaged_ && (workspaceDeviceIndex_ < 0 || activeDeviceIndex() != workspaceDeviceIndex_))
+        return false;
+    return !resettingSafety_ && controller_ && controller_->readyForTx() && hub_ && !hub_->isMockRunning();
 }
 void CanDevicePanel::resetSelectedMode(){
     if(mode_){QSignalBlocker b(mode_);mode_->setCurrentIndex(mode_->findData(int(CanBusMode::ListenOnly)));}
@@ -277,28 +232,25 @@ void CanDevicePanel::resetSafetyState(){
     if(resettingSafety_)return;
     QScopedValueRollback<bool> guard(resettingSafety_,true);
     const bool busy=isBusy();
-    ++sessionGeneration_;armRequested_=false;clearLocalError();
+    ++sessionGeneration_;clearLocalError();
     if(hub_&&hub_->externalCanActive())hub_->setExternalCanTxAuthorized(false);
     if(controller_){controller_->stopTx();if(busy)controller_->requestStop();}
     if(!busy){activeConfig_=CanRxConfig{};resetSelectedMode();}
     refresh();emit stateChanged();
 }
 void CanDevicePanel::configurationChanged(){
-    // Programmatic edits and project restore cannot leave a physical session
-    // armed against changed settings. A real session must explicitly reconnect.
+    // A changed configuration always requires a new connection.
     ++sessionGeneration_;clearLocalError();
     if(workspaceManaged_&&workspaceDeviceIndex_>=0&&index_->value()!=workspaceDeviceIndex_){
         // Programmatic edits cannot defeat the locked workspace index.
         QSignalBlocker b(index_);index_->setValue(workspaceDeviceIndex_);
     }
-    if(isBusy()||armRequested_){resetSafetyState();return;}
+    if(isBusy()){resetSafetyState();return;}
     refresh();
 }
 void CanDevicePanel::refreshTheme(){
     if(start_)start_->setIcon(theme::icon("connect",mode_&&mode_->currentData().toInt()==int(CanBusMode::ActiveBench)?theme::color(theme::Tone::Danger):theme::tokens().foregroundOnAccent));
     if(stop_)stop_->setIcon(theme::icon("stop",theme::Tone::Danger));
-    if(arm_)arm_->setIcon(theme::icon("unlock",theme::Tone::Danger));
-    if(disarm_)disarm_->setIcon(theme::icon("lock"));
 }
 void CanDevicePanel::changeEvent(QEvent *event){
     QWidget::changeEvent(event);
@@ -306,7 +258,7 @@ void CanDevicePanel::changeEvent(QEvent *event){
 }
 QString CanDevicePanel::stateText()const{
     if(!controller_)return QStringLiteral("未连接");
-    if(isActiveBench())return physicalTxArmed()?QStringLiteral("主动台架 · TX 授权"):QStringLiteral("主动台架 · TX 锁定");
+    if(isActiveBench())return QStringLiteral("主动台架 · 已连接");
     return controller_->stateText();
 }
 void CanDevicePanel::requestStop(){resetSafetyState();}
@@ -328,26 +280,10 @@ QString CanDevicePanel::connectionBlocker()const{
     if(hub_->recording())return QStringLiteral("请先结束当前录制。");
     if(hub_->replayMode())return QStringLiteral("请先退出离线回放。");
     if(hub_->externalCanActive())return QStringLiteral("已有真实 CAN 接收源，禁止重复开启。");
-    if(hub_->txArmed())return QStringLiteral("请先恢复 TX 锁定状态。");
     const auto config=configuration();
     if(config.channels.isEmpty())return QStringLiteral("请至少启用一个通道。");
     QString error;if(!validateCanRxConfig(config,&error))return error.isEmpty()?QStringLiteral("接口配置不满足要求。"):error;
     return {};
-}
-QString CanDevicePanel::configSummary(const CanRxConfig &config)const{
-    QStringList rows;rows.append(QStringLiteral("USBCANFD-200U · 设备索引 %1").arg(config.deviceIndex));
-    bool physicalChange=false;
-    for(const auto &c:config.channels){
-        rows.append(QStringLiteral("CAN%1 · 仲裁 %2 / 数据 %3 · %4 · 终端电阻 %5")
-            .arg(c.index).arg(bpsText(c.arbitrationBps),bpsText(c.dataBps),c.nonIso?QStringLiteral("Non-ISO"):QStringLiteral("ISO"),terminationName(c.termination)));
-        if(c.termination!=RxTermination::Preserve)physicalChange=true;
-    }
-    if(config.mode==CanBusMode::ActiveBench)
-        rows.append(QStringLiteral("模式：Active bench（隔离主动台架）。即使应用 TX 保持锁定，控制器仍可能参与 ACK/错误处理；不是被动监听。实机行为未验证。连接不会授权发送。"));
-    else rows.append(QStringLiteral("模式：Listen-only（默认监听）。禁止物理 TX；硬件静默及 ACK 语义实机尚未验证。"));
-    if(physicalChange)rows.append(QStringLiteral("注意：本配置明确请求改变至少一路物理终端电阻。"));
-    rows.append(QStringLiteral("确认设备、接口、速率正确，并已授权在隔离安全台架操作？"));
-    return rows.join('\n');
 }
 void CanDevicePanel::startReceive(){
     clearLocalError();
@@ -371,11 +307,10 @@ void CanDevicePanel::startReceive(){
     refresh();
     if(!localError_.isEmpty())return;
     // The operator explicitly clicked Connect. The bus mode may participate in ACK;
-    // this is never permission to enqueue a TX frame. Arm remains session-scoped.
+    // connecting never queues a frame or enables the backend transmitter.
     if(generation!=sessionGeneration_)return;
     reason=connectionBlocker();if(!reason.isEmpty()){localError_=reason;refresh();return;}
-    // Connection and TX authorization are independent. Never inherit any arm.
-    ++sessionGeneration_;armRequested_=false;controller_->stopTx();activeConfig_=config;
+    ++sessionGeneration_;controller_->stopTx();activeConfig_=config;
     clearLocalError();QString error;if(!controller_->start(config,&error)){
         localError_=error.isEmpty()?QStringLiteral("接收控制器拒绝连接。"):error;activeConfig_=CanRxConfig{};resetSelectedMode();
     }
@@ -388,20 +323,12 @@ void CanDevicePanel::refresh(){
                                           QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
     const bool requestedActive=mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
     const bool liveActive=isActiveBench();
-    const bool armed=physicalTxArmed(),arming=controller_->txArming();
     modeBadge_->setText(liveActive?QStringLiteral("主动台架"):isReceiving()?QStringLiteral("监听中"):busy?QStringLiteral("正在连接"):requestedActive?QStringLiteral("主动配置"):QStringLiteral("默认监听"));
     theme::setState(modeBadge_,liveActive||requestedActive?"warning":"info");
-    modeWarning_->setText(requestedActive?QStringLiteral("主动台架可能参与 ACK / 错误处理，即使 TX 锁定。必须隔离、授权；另有独立发送授权。"):QStringLiteral("默认监听：禁止物理发送。设备真正静默行为须实机验证。"));
+    modeWarning_->setText(requestedActive?QStringLiteral("主动台架可手动发送，控制器可能参与 ACK 和错误处理。"):QStringLiteral("只听模式禁止发送。"));
     theme::setState(modeWarning_,requestedActive?"warning":"muted");
     start_->setText(requestedActive?QStringLiteral("连接主动台架"):QStringLiteral("连接监听"));
     theme::setRole(start_,requestedActive?"danger":"primary");refreshTheme();
-    const QString armWhy=armBlocker();
-    arm_->setEnabled(armWhy.isEmpty());disarm_->setEnabled(liveActive);theme::setRole(disarm_,armed||arming||controller_->txPending()>0?"danger":"tool");
-    arm_->setToolTip(armWhy.isEmpty()?QStringLiteral("手动授权后续操作；不会自动发送。"):armWhy);
-    QString armText=armed?QStringLiteral("物理 TX：已授权 · 仅本次会话"):arming?QStringLiteral("物理 TX：等待 SDK 授权确认"):QStringLiteral("物理 TX：锁定");
-    if(liveActive&&!armed&&!arming)armText+=QStringLiteral(" · 主动连接仍可能参与总线");
-    if(!armed&&controller_->txPending()>0)armText+=QStringLiteral(" · 已提交请求可能尚未结束");
-    armStatus_->setText(armText);theme::setState(armStatus_,armed?"danger":arming?"warning":"muted");
     for(auto &ch:channels_)ch.fields->setEnabled(!busy&&ch.enabled->isChecked());
     const QString reason=connectionBlocker();start_->setEnabled(!busy&&reason.isEmpty());stop_->setEnabled(busy);
     if(busy){guard_->setText(QStringLiteral("连接期间参数已锁定；需要修改请先停止。"));theme::setState(guard_,"info");}

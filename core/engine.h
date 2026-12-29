@@ -104,6 +104,10 @@ class EventHub : public QObject {
     void stopMock();
     bool isMockRunning() const;
     bool replayMode() const;
+    // User-facing availability follows the live source. Mock dispatch is
+    // initialized lazily on a user action, never by restoring an editor.
+    bool canStartCanTx() const;
+    bool prepareManualCanTx();
     bool txArmed() const;
     void setTxArmed(bool);
     bool enqueueCan(const QString &channel, const CanPacket &, QString *error = nullptr);

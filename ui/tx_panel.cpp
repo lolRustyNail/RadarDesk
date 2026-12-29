@@ -304,7 +304,7 @@ class PayloadEditor final : public QWidget {
         grid_->setLocale(QLocale::c());
         QStringList headings;
         for (int col = 0; col < 8; ++col)
-            headings.append(QStringLiteral("+%1").arg(col));
+            headings.append(QStringLiteral("%1").arg(col,2,16,QLatin1Char('0')));
         grid_->setHorizontalHeaderLabels(headings);
         layout->addWidget(grid_);
         layout->addStretch();
@@ -354,7 +354,7 @@ class PayloadEditor final : public QWidget {
         grid_->setRowCount(rows);
         for (int row=0;row<rows;++row) {
             if (!grid_->verticalHeaderItem(row))
-                grid_->setVerticalHeaderItem(row,new QTableWidgetItem(QString::number(8*row)));
+                grid_->setVerticalHeaderItem(row,new QTableWidgetItem(QStringLiteral("%1").arg(8*row,2,16,QLatin1Char('0')).toUpper()));
             for (int col=0;col<8;++col) {
                 const int pos=row*8+col;
                 auto *cell=grid_->item(row,col);
@@ -383,15 +383,13 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     Q_ASSERT(hub_);
     setObjectName(QStringLiteral("canTxPanel"));
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(9, 7, 9, 7);
+    root->setContentsMargins(4, 3, 4, 3);
     root->setSpacing(4);
     gate_ = new QLabel;
     gate_->setObjectName(QStringLiteral("txGateState"));
     gate_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     gate_->setMinimumWidth(0);
-    arm_ = button(QStringLiteral("授权仿真"), QStringLiteral("txArm"), this);
     stop_ = button(QStringLiteral("停止发送"), QStringLiteral("txStopAll"), this);
-    annotate(arm_, QStringLiteral("lock"), theme::Tone::Neutral, false, QStringLiteral("primary"));
     annotate(stop_, QStringLiteral("stop"), theme::Tone::Danger, false, QStringLiteral("danger"));
     sequenceRun_ = button(QStringLiteral("启动序列…"), QStringLiteral("txRunSequence"), this);
     sequenceStop_ = button(QStringLiteral("停止序列"), QStringLiteral("txStopSequence"), this);
@@ -401,11 +399,8 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
         auto *bar = new QHBoxLayout;
         bar->addWidget(gate_);
         bar->addStretch();
-        bar->addWidget(arm_);
         bar->addWidget(stop_);
         root->addLayout(bar);
-    } else {
-        arm_->hide();
     }
     auto *splitter = new QSplitter(Qt::Vertical, this);
     splitter->setObjectName(QStringLiteral("txWorkbenchSplit"));
@@ -413,16 +408,17 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     auto *plan = new QWidget(splitter);
     auto *planLayout = new QVBoxLayout(plan);
     planLayout->setContentsMargins(0, 0, 0, 0);
-    planLayout->setSpacing(4);
+    planLayout->setSpacing(2);
     auto *planBar = new QHBoxLayout;
-    planBar->addWidget(caption(QStringLiteral("发送列表"), plan, QStringLiteral("section")));
+    planBar->setSpacing(3);
+    planBar->addWidget(caption(QStringLiteral("报文发送"), plan, QStringLiteral("section")));
     summary_ = new TxSummaryLabel;
     summary_->setObjectName(QStringLiteral("txPlanSummary"));
     summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     theme::setRole(summary_, QStringLiteral("muted"));
     planBar->addWidget(summary_, 1);
     auto *newDraft = button(QStringLiteral("新建"), QStringLiteral("txNewDraft"), plan);
-    annotate(newDraft, QStringLiteral("plus"), theme::Tone::Primary);
+    annotate(newDraft, QStringLiteral("plus"), theme::Tone::Primary, !demoExamples_);
     if (demoExamples_) {
         planBar->addWidget(sequenceRun_);
         planBar->addWidget(sequenceStop_);
@@ -447,17 +443,20 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     exportAllDrafts_->setObjectName(QStringLiteral("txExportAllDrafts"));
     exchange->setMenu(exchangeMenu);
     connect(exchangeMenu,&QMenu::aboutToShow,this,&TxPanel::refreshDraftExchange);
+    annotate(exchange, QStringLiteral("folder"), theme::Tone::Neutral, !demoExamples_);
+    exchange->setToolTip(QStringLiteral("导入 / 导出草稿"));
+    if (!demoExamples_) exchange->setFixedWidth(36);
     planBar->addWidget(exchange);
     planLayout->addLayout(planBar);
     jobsTable_ = new TxJobsTable(plan);
     jobsTable_->setObjectName(QStringLiteral("txJobs"));
     jobsTable_->setHorizontalHeaderLabels({QStringLiteral("名称"), QStringLiteral("通道"),
-                                          QStringLiteral("CAN ID"), QStringLiteral("字节/DLC"),
+                                          QStringLiteral("ID (HEX)"), QStringLiteral("长度/DLC"),
                                           QStringLiteral("触发"), QStringLiteral("入队/结果"),
-                                          QStringLiteral("状态"), QStringLiteral("操作"),
-                                          QStringLiteral("帧格式"), QStringLiteral("数据 HEX")});
+                                          QStringLiteral("状态"), QStringLiteral("执行"),
+                                          QStringLiteral("类型"), QStringLiteral("数据 HEX")});
     // Keep stable logical columns for project and automation users.
-    const int order[] = {7,1,2,0,8,3,9,4,5,6};
+    const int order[] = {7,0,2,1,8,3,4,5,6,9};
     auto *columns = jobsTable_->horizontalHeader();
     for (int pos=0; pos<10; ++pos)
         columns->moveSection(columns->visualIndex(order[pos]),pos);
@@ -474,7 +473,9 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     emptyList_->setAttribute(Qt::WA_TransparentForMouseEvents);
     theme::setRole(emptyList_,"muted");
     emptyLayout->addWidget(emptyList_);
-    jobsTable_->verticalHeader()->hide();
+    jobsTable_->verticalHeader()->setVisible(!demoExamples_);
+    jobsTable_->verticalHeader()->setMinimumSectionSize(24);
+    jobsTable_->verticalHeader()->setMinimumWidth(26);
     jobsTable_->setAlternatingRowColors(true);
     jobsTable_->setWordWrap(false);
     jobsTable_->setTextElideMode(Qt::ElideRight);
@@ -484,9 +485,9 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     jobsTable_->horizontalHeader()->setStretchLastSection(false);
     jobsTable_->setMinimumHeight(77);
     jobsTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-    jobsTable_->verticalHeader()->setDefaultSectionSize(32);
+    jobsTable_->verticalHeader()->setDefaultSectionSize(demoExamples_ ? 32 : 28);
     jobsTable_->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Fixed);
-    jobsTable_->setColumnWidth(7, demoExamples_ ? 132 : 74);
+    jobsTable_->setColumnWidth(7, demoExamples_ ? 132 : 70);
     jobsTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     jobsTable_->setContextMenuPolicy(Qt::CustomContextMenu);
     planLayout->addWidget(jobsTable_, 1);
@@ -510,9 +511,9 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     selectedDelete_ = button(QStringLiteral("删除"), QStringLiteral("txDeleteSelected"), plan);
     annotate(selectedStart_, QStringLiteral("play"), theme::Tone::Success);
     annotate(selectedStop_, QStringLiteral("stop"), theme::Tone::Danger);
-    annotate(selectedEdit_, QStringLiteral("edit"), theme::Tone::Neutral);
-    annotate(selectedCopy_, QStringLiteral("copy"), theme::Tone::Neutral);
-    annotate(selectedDelete_, QStringLiteral("trash"), theme::Tone::Danger);
+    annotate(selectedEdit_, QStringLiteral("edit"), theme::Tone::Neutral, !demoExamples_);
+    annotate(selectedCopy_, QStringLiteral("copy"), theme::Tone::Neutral, !demoExamples_);
+    annotate(selectedDelete_, QStringLiteral("trash"), theme::Tone::Danger, !demoExamples_);
     if (demoExamples_) {
         selectedBar->addWidget(selectedStart_);
         selectedBar->addWidget(selectedStop_);
@@ -523,7 +524,21 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     }
     for (auto *b : {selectedEdit_, selectedCopy_, selectedDelete_})
         selectedBar->addWidget(b);
-    if (!demoExamples_) planBar->addWidget(stop_);
+    moveUp_ = button(QStringLiteral("上移"), "txMoveUp", plan);
+    moveDown_ = button(QStringLiteral("下移"), "txMoveDown", plan);
+    annotate(moveUp_, "moveUp", theme::Tone::Neutral, true);
+    annotate(moveDown_, "moveDown", theme::Tone::Neutral, true);
+    connect(moveUp_, &QPushButton::clicked, this, [this] { moveSelected(-1); });
+    connect(moveDown_, &QPushButton::clicked, this, [this] { moveSelected(1); });
+    if (!demoExamples_) {
+        planBar->addWidget(moveUp_);
+        planBar->addWidget(moveDown_);
+        planBar->addSpacing(4);
+        planBar->addWidget(stop_);
+    } else {
+        moveUp_->hide();
+        moveDown_->hide();
+    }
     auto *editorScroll = new QScrollArea(splitter);
     editorScroll->setObjectName(QStringLiteral("txDraftScroll"));
     editorScroll->setFrameShape(QFrame::NoFrame);
@@ -540,7 +555,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     editLayout->setSpacing(4);
     auto *nameBar = new QHBoxLayout;
     nameBar->setSpacing(6);
-    nameBar->addWidget(caption(QStringLiteral("报文编辑"), editor, QStringLiteral("section")));
+    nameBar->addWidget(caption(QStringLiteral("报文"), editor, QStringLiteral("section")));
     name_ = new QLineEdit;
     name_->setObjectName(QStringLiteral("txJobName"));
     name_->setPlaceholderText(QStringLiteral("未填写时使用报文名"));
@@ -603,7 +618,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     id_->setMaximumWidth(105);
     idFormat_->setMaximumWidth(130);
     frame_->setMaximumWidth(115);
-    frameBar->addWidget(caption(QStringLiteral("ID"), editor));
+    frameBar->addWidget(caption(QStringLiteral("ID (HEX)"), editor));
     frameBar->addWidget(id_);
     frameBar->addWidget(idFormat_);
     frameBar->addWidget(frame_);
@@ -627,6 +642,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     auto *dbcPage = new QWidget;
     auto *dbcLayout = new QVBoxLayout(dbcPage);
     dbcLayout->setContentsMargins(0, 0, 0, 0);
+    dbcLayout->setSpacing(3);
     auto *dbBar = new QHBoxLayout;
     dbInfo_ = new QLabel;
     dbInfo_->setObjectName(QStringLiteral("txDbInfo"));
@@ -641,28 +657,68 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     dbBar->addWidget(caption(QStringLiteral("DBC"), dbcPage, QStringLiteral("section")));
     dbBar->addWidget(dbInfo_, 1);
     dbBar->addWidget(message_, 3);
-    annotate(import, QStringLiteral("import"), theme::Tone::Neutral);
+    annotate(import, QStringLiteral("import"), theme::Tone::Neutral, !demoExamples_);
     dbBar->addWidget(import);
     dbcLayout->addLayout(dbBar);
-    signalTable_ = new QTableWidget(0, 5, dbcPage);
+    dbcLayout->addWidget(caption(QStringLiteral("数据字节 (HEX)"), dbcPage, "section"));
+    encodedBytes_ = new QTableWidget(1, 8, dbcPage);
+    encodedBytes_->setObjectName("txEncodedBytes");
+    encodedBytes_->setAccessibleName(QStringLiteral("DBC 编码后的字节，只读"));
+    encodedBytes_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    encodedBytes_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    encodedBytes_->verticalHeader()->setDefaultSectionSize(24);
+    encodedBytes_->verticalHeader()->setMinimumWidth(36);
+    encodedBytes_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    encodedBytes_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    for (int col=0; col<8; ++col)
+        encodedBytes_->setHorizontalHeaderItem(col, new QTableWidgetItem(QStringLiteral("%1").arg(col,2,16,QLatin1Char('0'))));
+    dbcLayout->addWidget(encodedBytes_);
+    dbcLayout->addWidget(caption(QStringLiteral("信号"),dbcPage,"section"));
+    signalTable_ = new QTableWidget(0, 8, dbcPage);
     signalTable_->setObjectName(QStringLiteral("txSignals"));
-    signalTable_->setHorizontalHeaderLabels({QStringLiteral("信号/单位"), QStringLiteral("物理值"),
+    signalTable_->setHorizontalHeaderLabels({QStringLiteral("信号名"), QStringLiteral("物理值"),
                                              QStringLiteral("范围"), QStringLiteral("比例/偏移"),
-                                             QStringLiteral("格式")});
+                                             QStringLiteral("格式"), QStringLiteral("原始值"),
+                                             QStringLiteral("起始位"), QStringLiteral("位长")});
+    const int signalOrder[] = {0,1,5,6,7,2,3,4};
+    for (int i=0; i<8; ++i) {
+        auto *header = signalTable_->horizontalHeader();
+        header->moveSection(header->visualIndex(signalOrder[i]),i);
+    }
     signalTable_->verticalHeader()->hide();
     signalTable_->setAlternatingRowColors(true);
     signalTable_->setShowGrid(false);
     signalTable_->verticalHeader()->setDefaultSectionSize(28);
     signalTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     signalTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    signalTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    signalTable_->horizontalHeader()->setMinimumSectionSize(52);
+    signalTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    signalTable_->setColumnWidth(0,172);
+    signalTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     signalTable_->horizontalHeader()->setStretchLastSection(false);
     signalTable_->setMinimumHeight(116);
-    signalTable_->setMaximumHeight(170);
+    signalTable_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Expanding);
     dbcLayout->addWidget(signalTable_);
     rawHex_ = new QLineEdit(demoExamples_ ? QStringLiteral("32 01 03 E8 00 00 00 00 00 00 00 00") : QString());
     rawHex_->setObjectName(QStringLiteral("txRawHex"));
     auto *rawPage = new PayloadEditor(rawHex_, frame_);
+    decodedSignals_ = new QTableWidget(0, 6, rawPage);
+    decodedSignals_->setObjectName("txDecodedSignals");
+    decodedSignals_->setAccessibleName(QStringLiteral("当前 HEX 草稿的 DBC 信号，只读"));
+    decodedSignals_->setHorizontalHeaderLabels({QStringLiteral("信号名"),QStringLiteral("物理值"),
+        QStringLiteral("原始值"),QStringLiteral("单位"),QStringLiteral("起始位"),QStringLiteral("位长")});
+    decodedSignals_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    decodedSignals_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    decodedSignals_->horizontalHeader()->setSectionResizeMode(0,QHeaderView::Stretch);
+    decodedSignals_->horizontalHeader()->setMinimumSectionSize(66);
+    decodedSignals_->verticalHeader()->hide();
+    decodedSignals_->verticalHeader()->setDefaultSectionSize(24);
+    decodedSignals_->setAlternatingRowColors(true);
+    decodedSignals_->setShowGrid(false);
+    decodedSignals_->setMinimumHeight(110);
+    decodedSignals_->hide();
+    auto *rawLayout = static_cast<QVBoxLayout *>(rawPage->layout());
+    rawLayout->insertWidget(rawLayout->count()-1, decodedSignals_, 1);
     page_->addWidget(dbcPage);
     page_->addWidget(rawPage);
     editLayout->addWidget(page_);
@@ -681,14 +737,17 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     stateRow->addWidget(validation_,1);
     if (!demoExamples_) stateRow->addWidget(gate_);
     root->addLayout(stateRow);
+    // The byte grids are the persistent wire preview. Keep the full
+    // selectable text for the separate simulation workflow.
     root->addWidget(preview_);
+    preview_->setVisible(demoExamples_);
     auto *actions = new QHBoxLayout;
     add_ = button(QStringLiteral("加入列表"), QStringLiteral("txAddJob"), editor);
     annotate(add_, QStringLiteral("save"), theme::Tone::Neutral);
     single_ = button(QStringLiteral("仿真单发"), QStringLiteral("txSendOnce"), editor);
     annotate(single_, QStringLiteral("send"), theme::Tone::OnDark, false, QStringLiteral("primary"));
     single_->setMinimumWidth(104);
-    single_->setToolTip(QStringLiteral("直接发送下方编辑器中的当前报文一次，不修改列表"));
+    single_->setToolTip(QStringLiteral("发送当前编辑的报文一次，不修改列表"));
     single_->setAutoDefault(false);
     add_->setToolTip(QStringLiteral("仅保存编辑内容，不发送"));
     cancelEdit_ = button(QStringLiteral("取消编辑"), QStringLiteral("txCancelEdit"), editor);
@@ -706,7 +765,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     actions->addWidget(single_);
     root->addLayout(actions);
     editorScroll->setWidget(editor);
-    splitter->setSizes({175, 187});
+    splitter->setSizes({175, 275});
     connect(newDraft, &QPushButton::clicked, this, [this] {
         resetEditor();
         id_->setFocus();
@@ -790,19 +849,6 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
         if (!loadDbc(channel_->currentText(), path, &error))
             QMessageBox::warning(this, QStringLiteral("DBC 导入失败"), error);
     });
-    connect(arm_, &QPushButton::clicked, this, [this] {
-        if (gateEnabled()) {
-            stopAll();
-            return;
-        }
-        if (managedBinding_ || !hub_->mockAllowed() || !hub_->isMockRunning() || hub_->replayMode() || hub_->externalCanActive())
-            return;
-        if (QMessageBox::question(
-                this, QStringLiteral("授权模拟发送"),
-                QStringLiteral("授权仅在当前模拟会话生效，不会访问真实硬件。每条任务仍需主动启动。继续？")) ==
-            QMessageBox::Yes)
-            hub_->setTxArmed(true);
-    });
     connect(stop_, &QPushButton::clicked, this, &TxPanel::stopAll);
     connect(sequenceRun_, &QPushButton::clicked, this, &TxPanel::runSequence);
     connect(sequenceStop_, &QPushButton::clicked, this, &TxPanel::cancelSequence);
@@ -812,6 +858,7 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
     });
     connect(add_, &QPushButton::clicked, this, &TxPanel::addJob);
     connect(single_, &QPushButton::clicked, this, [this] {
+        if (!canTransmitChannel(channel_->currentText()) || !hub_->prepareManualCanTx()) return;
         CanPacket p;
         QString c, n, e;
         if (dbcEdit_ == DbcEdit::Review || !readDraft(p, c, n, e) || !canTransmitChannel(c))
@@ -832,6 +879,12 @@ TxPanel::TxPanel(EventHub *hub, QWidget *parent, bool demoExamples)
         }
     });
     connect(hub_, &EventHub::stateChanged, this, &TxPanel::refreshGate);
+    // Stop applies to every sender sharing this hub. The connection can stay
+    // available, so a readiness change alone cannot retire the queued rows.
+    connect(hub_, &EventHub::physicalTxStopRequested, this, [this] {
+        cancelTimers();
+        refreshJobs();
+    });
     connect(hub_, &EventHub::physicalCanTxReceipt, this, &TxPanel::onPhysicalReceipt);
     connect(hub_, &EventHub::eventBatch, this, [this](const QVector<RawEvent> &events) {
         if (hub_->replayMode())
@@ -959,7 +1012,7 @@ bool TxPanel::draftChannelAllowed(const QString &channel) const {
            (!managedBinding_ || channel == bindingChannel_);
 }
 bool TxPanel::canTransmitChannel(const QString &channel) const {
-    if (!draftChannelAllowed(channel) || !hub_->txArmed() || hub_->replayMode())
+    if (!draftChannelAllowed(channel) || !hub_->canStartCanTx())
         return false;
     if (managedBinding_)
         return bindingOnline_ && bindingGeneration_ != 0 && bindingGeneration_ == hub_->externalCanGeneration() &&
@@ -992,7 +1045,7 @@ bool TxPanel::gateEnabled() const {
 }
 bool TxPanel::mockSequenceAllowed() const {
     return !managedBinding_ && hub_->mockAllowed() && hub_->isMockRunning() &&
-           hub_->txArmed() && !hub_->replayMode() && !hub_->externalCanActive();
+           !hub_->replayMode() && !hub_->externalCanActive();
 }
 void TxPanel::setWorkspaceBinding(const QString &requested, bool online, quint64 generation) {
     const QString channel = requested == QStringLiteral("CAN0") || requested == QStringLiteral("CAN1")
@@ -1010,7 +1063,7 @@ void TxPanel::setWorkspaceBinding(const QString &requested, bool online, quint64
     bindingGeneration_ = generation;
     ++bindingRevision_;
     lastSingleKey_ = 0;
-    // Rebinding cancels pending work and revokes the previous grant. Never
+    // Rebinding cancels pending work. Never
     // reinterpret an old unmanaged/demo draft or editor as a new physical alias.
     cancelTimers();
     hub_->stopAllTx();
@@ -1532,6 +1585,9 @@ void TxPanel::rebuildSignalEditors() {
                                      .arg(s.intel ? QStringLiteral("Intel") : QStringLiteral("Motorola"),
                                           s.isSigned ? QStringLiteral("S") : QStringLiteral("U"))
                                      .arg(s.bitLength)));
+        signalTable_->setItem(i, 5, new QTableWidgetItem(QStringLiteral("—")));
+        signalTable_->setItem(i, 6, new QTableWidgetItem(QString::number(s.startBit)));
+        signalTable_->setItem(i, 7, new QTableWidgetItem(QString::number(s.bitLength)));
         if (!s.choices.isEmpty()) {
             auto *field = new QComboBox;
             field->setObjectName(QStringLiteral("signal_") + s.name);
@@ -1687,6 +1743,66 @@ void TxPanel::refreshMuxEditors() {
             ed->setToolTip(ed->isEnabled() ? QString() : QStringLiteral("非当前复用分支"));
         }
 }
+void TxPanel::refreshWireTables(const CanPacket *packet) {
+    // Never feed the display decode back into the draft. In particular, an
+    // unbound channel, wrong length or invalid mux cannot reuse stale values.
+    const bool dbc = mode_->currentIndex() == 0;
+    const auto &db = databases_[currentDbIndex()];
+    const auto *msg = packet ? db.find(packet->id, packet->extended) : nullptr;
+    QMap<QString,double> values;
+    QMap<QString,qint64> raw;
+    const bool decoded = msg && msg->decodable && msg->length == packet->data.size() &&
+                         db.decode(*msg, packet->data, &values, nullptr, &raw);
+    const auto cell = [](QTableWidget *table, int row, int col, const QString &text) {
+        auto *item = table->item(row,col);
+        if (!item) {
+            item = new QTableWidgetItem;
+            item->setTextAlignment(Qt::AlignCenter);
+            table->setItem(row,col,item);
+        }
+        if (item->text() != text) item->setText(text);
+    };
+    if (!dbc) {
+        int row = 0;
+        if (decoded) {
+            for (const auto &field : msg->fields) {
+                if (!values.contains(field.name) || !raw.contains(field.name)) continue;
+                if (row >= decodedSignals_->rowCount()) decodedSignals_->insertRow(row);
+                cell(decodedSignals_,row,0,field.name);
+                cell(decodedSignals_,row,1,QString::number(values.value(field.name),'g',12));
+                cell(decodedSignals_,row,2,QString::number(raw.value(field.name)));
+                cell(decodedSignals_,row,3,field.unit);
+                cell(decodedSignals_,row,4,QString::number(field.startBit));
+                cell(decodedSignals_,row,5,QString::number(field.bitLength));
+                ++row;
+            }
+        }
+        decodedSignals_->setRowCount(row);
+        decodedSignals_->setVisible(row > 0);
+        return;
+    }
+    const int size = packet ? int(packet->data.size()) : 0;
+    const int rows = qMax(1,(size+7)/8);
+    encodedBytes_->setRowCount(rows);
+    for (int row=0; row<rows; ++row) {
+        if (!encodedBytes_->verticalHeaderItem(row))
+            encodedBytes_->setVerticalHeaderItem(row, new QTableWidgetItem(
+                QStringLiteral("%1").arg(8*row,2,16,QLatin1Char('0')).toUpper()));
+        for (int col=0; col<8; ++col) {
+            const int offset = row*8+col;
+            cell(encodedBytes_,row,col,offset < size
+                 ? QStringLiteral("%1").arg(quint8(packet->data.at(offset)),2,16,QLatin1Char('0')).toUpper()
+                 : QStringLiteral("·"));
+        }
+    }
+    // Keep signals reachable on 64-byte FD messages.
+    encodedBytes_->setFixedHeight(encodedBytes_->horizontalHeader()->sizeHint().height() +
+        qMin(rows,3)*encodedBytes_->verticalHeader()->defaultSectionSize() + 2*encodedBytes_->frameWidth()+2);
+    for (int row=0; row<signalTable_->rowCount(); ++row) {
+        const auto name = decoded && row < msg->fields.size() ? msg->fields.at(row).name : QString();
+        cell(signalTable_,row,5,decoded && raw.contains(name) ? QString::number(raw.value(name)) : QStringLiteral("—"));
+    }
+}
 void TxPanel::refreshPreview() {
     const bool showTrigger = (!managedBinding_ && !hub_->externalCanActive()) || trigger_->currentIndex() != 0;
     triggerLabel_->setVisible(showTrigger);
@@ -1695,6 +1811,7 @@ void TxPanel::refreshPreview() {
     CanPacket p;
     QString c, n, e;
     bool valid = readDraft(p, c, n, e);
+    refreshWireTables(valid ? &p : nullptr);
     const bool emptyRaw = managedBinding_ && !valid && mode_->currentIndex()==1 && id_->text().trimmed().isEmpty() && rawHex_->text().trimmed().isEmpty();
     validation_->setText(valid ? QStringLiteral("%1  ·  %2  ·  %3  ·  %4 B  /  DLC %5")
                                      .arg(c, formatId(p.id), frameDescription(p))
@@ -1706,11 +1823,12 @@ void TxPanel::refreshPreview() {
                             : emptyRaw ? QStringLiteral("等待草稿") : QStringLiteral("不可发送"));
     add_->setEnabled(
         valid && (editingKey_ ? findJob(editingKey_) && !active(*findJob(editingKey_)) : jobs_.size() < 64));
+    validation_->setToolTip(preview_->text());
     single_->setEnabled(valid && dbcEdit_ != DbcEdit::Review && canTransmitChannel(c));
 }
 void TxPanel::refreshGate() {
     const bool enabled = gateEnabled();
-    if (!enabled)
+    if (!enabled || !hub_->txArmed())
         cancelTimers();
     const bool physical = hub_->externalCanTxMode();
     const QString mode = hub_->replayMode() ? QStringLiteral("回放")
@@ -1723,19 +1841,9 @@ void TxPanel::refreshGate() {
         : hub_->mockAllowed() ? QStringLiteral("模拟停止") : QStringLiteral("设备离线");
     single_->setText(physical || managedBinding_ ? QStringLiteral("发送一次") : QStringLiteral("仿真单发"));
     trigger_->setToolTip(QStringLiteral("周期和序列仅支持独立仿真，真实 CAN 只支持手动单发。"));
-    const auto endpoint = inspectorBinding();
-    const QString grant = !physical || !endpoint.sourceAvailable ? QString()
-        : endpoint.channelAuthorized ? QStringLiteral(" · 已授权") : QStringLiteral(" · 锁定，请在设备页授权");
-    gate_->setText(mode + grant + (hub_->recording() ? QStringLiteral(" · 录制中") : QString()));
+    gate_->setText(mode + (hub_->recording() ? QStringLiteral(" · 录制中") : QString()));
     gate_->setToolTip(gate_->text());
     theme::setState(gate_, enabled ? QStringLiteral("success") : QStringLiteral("warning"));
-    const bool mockControls = !managedBinding_ && !hub_->externalCanActive() && hub_->mockAllowed();
-    arm_->setVisible(mockControls);
-    arm_->setText(enabled ? QStringLiteral("撤销许可") : QStringLiteral("授权仿真"));
-    arm_->setProperty("txGlyph", enabled ? QStringLiteral("unlock") : QStringLiteral("lock"));
-    arm_->setIcon(theme::icon(arm_->property("txGlyph").toString(), theme::Tone::OnDark));
-    arm_->setProperty("txTone", int(theme::Tone::OnDark));
-    arm_->setEnabled(mockControls && !hub_->replayMode() && hub_->isMockRunning());
     refreshPreview();
     refreshJobs();
 }
@@ -1799,9 +1907,9 @@ void TxPanel::stopAll() {
     hub_->stopAllTx();
     refreshGate();
     notice_->setText(hub_->externalCanActive()
-                         ? QStringLiteral("发送许可已撤销，待发帧已取消；已交给驱动的请求不可撤回")
-                         : managedBinding_ ? QStringLiteral("待发任务已停止，发送许可已撤销")
-                                           : QStringLiteral("所有模拟任务已停止，发送许可已撤销"));
+                         ? QStringLiteral("待发帧已取消；已交给驱动的请求不可撤回")
+                         : managedBinding_ ? QStringLiteral("待发任务已停止")
+                                           : QStringLiteral("所有模拟任务已停止"));
 }
 void TxPanel::clearWorkspaceDrafts() {
     // Invalidate the old generation and never reuse previous draft owner keys.
@@ -1985,7 +2093,7 @@ void TxPanel::refreshDraftExchange() {
     importDrafts_->setEnabled(idle && jobs_.size()<txdraft::MaxRows);
     exportSelectedDraft_->setEnabled(idle && selectedKey()!=0);
     exportAllDrafts_->setEnabled(idle && !jobs_.isEmpty());
-    const auto why=idle?QStringLiteral("仅处理离线草稿文件；不改变设备或发送许可"):
+    const auto why=idle?QStringLiteral("仅处理离线草稿文件；不改变连接"):
         QStringLiteral("请先断开设备并停止模拟、录制、回放及发送，再交换草稿");
     for (auto *action : {importDrafts_,exportSelectedDraft_,exportAllDrafts_})
         action->setToolTip(why);
@@ -2336,7 +2444,7 @@ void TxPanel::runSequence() {
                 QStringLiteral("\n仅模拟，按相对偏移提交中央 FIFO；不保证硬实时。继续？")) !=
         QMessageBox::Yes)
         return;
-    if (!mockSequenceAllowed())
+    if (!mockSequenceAllowed() || !hub_->prepareManualCanTx() || managedBinding_)
         return;
     for (auto key : keys)
         if (auto *j = findJob(key)) {
@@ -2361,6 +2469,8 @@ void TxPanel::runSequence() {
     notice_->setText(QStringLiteral("序列已计划；等待任务可逐行或整体停止"));
 }
 void TxPanel::startJob(quint64 key) {
+    const auto *selected = findJob(key);
+    if (!selected || !canTransmitChannel(selected->channel) || !hub_->prepareManualCanTx()) return;
     auto *j = findJob(key);
     const bool physical = hub_->externalCanTxMode();
     if (!j || editingKey_ == key || active(*j) || j->sequence || !dbcReady(*j) || !canTransmitChannel(j->channel) ||
@@ -2540,7 +2650,7 @@ void TxPanel::refreshJobs() {
             connect(del, &QPushButton::clicked, this, [this, k] { removeJob(k); });
             connect(edit, &QPushButton::clicked, this, [this, k] { editJob(k); });
             connect(copy, &QPushButton::clicked, this, [this, k] { copyJob(k); });
-            annotate(go, demoExamples_ ? QStringLiteral("play") : QStringLiteral("send"), theme::Tone::Primary, demoExamples_);
+            annotate(go, QStringLiteral("play"), theme::Tone::Success, demoExamples_);
             go->setAutoDefault(false);
             annotate(halt, QStringLiteral("stop"), theme::Tone::Danger, true);
             annotate(edit, QStringLiteral("edit"), theme::Tone::Neutral, true);
@@ -2613,6 +2723,16 @@ void TxPanel::refreshSummary() {
         QStringLiteral(
             "\n入队/结果：真实设备按独立 SDK 回执计数，不代表总线 ACK；仿真按界面观测计数。"));
 }
+void TxPanel::moveSelected(int delta) {
+    const int from = jobsTable_->currentRow(), to = from + delta;
+    if (demoExamples_ || from < 0 || from >= jobs_.size() || to < 0 || to >= jobs_.size() ||
+        active(jobs_.at(from)) || active(jobs_.at(to))) return;
+    jobs_.move(from,to);
+    ++draftRevision_;
+    refreshJobs();
+    jobsTable_->setCurrentCell(to,0);
+}
+
 void TxPanel::refreshSelection() {
     auto *j = findJob(selectedKey());
     const bool enabled = gateEnabled();
@@ -2645,5 +2765,8 @@ void TxPanel::refreshSelection() {
     selectedEdit_->setEnabled(j && !active(*j) && draftChannelAllowed(j->channel));
     selectedCopy_->setEnabled(j && jobs_.size() < 64 && draftChannelAllowed(j->channel));
     selectedDelete_->setEnabled(j && !active(*j));
+    const int row = jobsTable_->currentRow();
+    moveUp_->setEnabled(j && !active(*j) && row>0 && !active(jobs_.at(row-1)));
+    moveDown_->setEnabled(j && !active(*j) && row+1<jobs_.size() && !active(jobs_.at(row+1)));
 }
 } // namespace rd
