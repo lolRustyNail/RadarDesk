@@ -1779,7 +1779,7 @@ void MainWindow::workspaceTreeMenu(const QPoint &pos) {
         auto *unlink=menu.addAction(QStringLiteral("清除工程记录引用（不删除原文件）"));
         unlink->setEnabled(!hub_->recording()&&!hub_->replayMode());
         const auto choice=menu.exec(tree_->viewport()->mapToGlobal(pos));
-        if(choice==open){QString e;if(!openReplayAt(referencedRecordPath_,&e))QMessageBox::warning(this,QStringLiteral("无法打开记录"),warnText(e));}
+        if(choice==open){QString e;if(!openReplayWithView(referencedRecordPath_,&e,ReplayOpenView::PreserveWorkspace))QMessageBox::warning(this,QStringLiteral("无法打开记录"),warnText(e));}
         else if(choice==unlink&&!hub_->recording()&&!hub_->replayMode()){referencedRecordPath_.clear();recordPath_.clear();updateWorkspaceTree();}
     }else if(key=="add-device"||key=="group:devices"){
         if(menu.exec(tree_->viewport()->mapToGlobal(pos),menu.addAction(QStringLiteral("添加设备…"))))chooseWorkspaceDevice();

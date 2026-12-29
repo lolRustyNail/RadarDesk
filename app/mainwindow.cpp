@@ -1749,7 +1749,7 @@ void MainWindow::buildTree() {
                 // Same path is not evidence that it is already open in that state.
                 if(hub_->replayMode()&&hub_->replayArchive()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
                 QString error;
-                if(!openReplayAt(referencedRecordPath_,&error))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
+                if(!openReplayWithView(referencedRecordPath_,&error,ReplayOpenView::PreserveWorkspace))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
             }
             return;
         }
@@ -3046,6 +3046,9 @@ void MainWindow::chooseRecord() {
         QMessageBox::warning(this, QStringLiteral("记录失败"), error);
 }
 bool MainWindow::openReplayAt(const QString &path, QString *error) {
+    return openReplayWithView(path, error, ReplayOpenView::ShowTrace);
+}
+bool MainWindow::openReplayWithView(const QString &path, QString *error, ReplayOpenView view) {
     if (error) error->clear();
     // The progress dialog runs a nested event loop. Commands arriving during
     // validation may not install a competing file or change the requested seek.
@@ -3132,7 +3135,11 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     recordStartSeq_ = recordEndSeq_ = 0;
     activateBookmarks();
     syncSessionUi(&quickBefore);
-    showTrace();
+    // Reopening an explicit project reference restores a source, not a
+    // reader. Keep every existing window, selection of the active control,
+    // and hidden state; ordinary imports retain their convenient Trace.
+    if (!deviceFirst_ || view == ReplayOpenView::ShowTrace)
+        showTrace();
     updateTree();
     replayOpening_ = false;
     updateReplayControls();

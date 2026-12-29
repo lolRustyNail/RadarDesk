@@ -7,6 +7,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDebug>
 #include <QDockWidget>
 #include <QEventLoop>
@@ -17,6 +19,9 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMdiSubWindow>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPointer>
 #include <QMouseEvent>
 #include <QStatusBar>
 #include <QTabBar>
@@ -88,6 +93,61 @@ bool doubleBookmark(MainWindow &w, quint64 seq) {
     mouse(tree->viewport(),QEvent::MouseButtonRelease,pt);
     settle(60);
     return true;
+}
+// Open the visible linked-record row's actual actions, not private slots.
+bool activateLinkedRecording(MainWindow &w,bool contextMenu) {
+    auto *tree=w.findChild<QTreeWidget *>("projectTree");
+    if(!tree||!tree->isVisible())return false;
+    const auto linked=[&]() -> QTreeWidgetItem * {
+        for(QTreeWidgetItemIterator it(tree);*it;++it)
+            if((*it)->data(0,Qt::UserRole).toString()==QStringLiteral("record:linked"))return *it;
+        return nullptr;
+    };
+    auto *item=linked();
+    if(!item)return false;
+    for(auto *p=item->parent();p;p=p->parent())p->setExpanded(true);
+    tree->scrollToItem(item);settle(30);
+    item=linked();
+    const QRect row=item?tree->visualItemRect(item).intersected(tree->viewport()->rect()):QRect{};
+    if(!row.isValid()||tree->itemAt(row.center())!=item)return false;
+    bool warning=false,menuReached=false,commandReached=false,menuTimedOut=false;
+    QTimer messages,poll,guard;
+    messages.setInterval(20);poll.setInterval(25);guard.setSingleShot(true);
+    QObject::connect(&messages,&QTimer::timeout,&messages,[&]{
+        if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget())){
+            warning=true;box->reject();
+        }
+    });
+    QObject::connect(&guard,&QTimer::timeout,&guard,[&]{
+        if(auto *popup=qobject_cast<QMenu *>(QApplication::activePopupWidget())){
+            menuTimedOut=true;popup->hide();
+        }
+    });
+    QObject::connect(&poll,&QTimer::timeout,&poll,[&]{
+        auto *menu=qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if(!menu||!menu->isVisible())return;
+        menuReached=true;
+        for(auto *action:menu->actions())if(action->text()==QStringLiteral("打开只读回放")&&action->isEnabled()){
+            const auto geometry=menu->actionGeometry(action);
+            if(!geometry.isValid()||!menu->rect().contains(geometry))return;
+            commandReached=true;poll.stop();
+            menu->setActiveAction(action);
+            QKeyEvent choose(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+            QApplication::sendEvent(menu,&choose);
+            return;
+        }
+    });
+    messages.start();
+    bool clicked=false;
+    if(contextMenu){
+        poll.start();guard.start(3000);
+        QContextMenuEvent event(QContextMenuEvent::Mouse,row.center(),tree->viewport()->mapToGlobal(row.center()));
+        QApplication::sendEvent(tree->viewport(),&event);
+        clicked=menuReached&&commandReached&&!menuTimedOut&&!QApplication::activePopupWidget();
+    }else clicked=click(tree->viewport(),row.center());
+    settle(80);
+    poll.stop();guard.stop();messages.stop();
+    return clicked&&!warning;
 }
 bool closeTab(MainWindow &w,const QString &id) {
     auto *tabs=w.findChild<QTabWidget *>("primaryTabs");
@@ -245,6 +305,127 @@ int runBookmarkWindowRegression(MainWindow &w) {
     if (!check(!w.hub()->txArmed() && !w.hub()->externalCanActive() && !w.hub()->isMockRunning() &&
                w.hub()->replayMode() && QCryptographicHash::hash(bytes(archive),QCryptographicHash::Sha256)==digest,
                "original recording unchanged, no physical or TX activity")) return 1;
+    // A direct import from a fresh blank workspace may create its convenient
+    // reader. The linked-record command restores a source in an existing
+    // project, not a different window or a new control.
+    bool restoredLayout=true;
+    const auto safe=[&](MainWindow &window) {
+        const auto *hub=window.hub();
+        return !hub->externalCanActive()&&!hub->txArmed()&&!hub->isMockRunning()&&hub->health().txDepth==0;
+    };
+    const auto leaveReplay=[&] {
+        auto *action=w.findChild<QAction *>("workspaceReplayAction");
+        if(!action||!action->isEnabled()||!w.hub()->replayMode())return false;
+        action->trigger();settle(70);
+        return !w.hub()->replayMode()&&safe(w);
+    };
+    const auto reopenProject=[&](const QString &file) {
+        if(!leaveReplay()||!w.openProject(file,&why))return false;
+        settle(80); // permit deferred old-pane deletion before identity checks
+        return !w.hub()->replayMode()&&safe(w);
+    };
+    const auto pane=[&](const QString &id) {return w.findChild<QWidget *>("workspacePane_"+id);};
+    const auto source=[&](const QString &id) {
+        auto *p=pane(id);return p?p->findChild<QComboBox *>("sourceBindingCombo"):nullptr;
+    };
+    const auto selectedTab=[&](const QString &id) {
+        auto *tabs=w.findChild<QTabWidget *>("primaryTabs");
+        return tabs&&pane(id)&&tabs->currentWidget()==pane(id);
+    };
+    const auto verified=[&](MainWindow &window) {
+        auto *hub=window.hub();
+        return hub->replayMode()&&!hub->replayPlaying()&&hub->replayArchive()&&
+               EventHub::replayFilePath(hub->replayArchive())==archive&&
+               EventHub::replayFileSha256(hub->replayArchive())==digest&&hub->snapshot().size()==4&&
+               QCryptographicHash::hash(bytes(archive),QCryptographicHash::Sha256)==digest&&safe(window);
+    };
+    const auto routeName=[](bool context) {
+        return context?QStringLiteral("right-click menu"):QStringLiteral("left click");
+    };
+    const auto dualProject=dir.filePath("restore-two-traces.rdp");
+    if(!check(w.removeWorkspaceView(uart)&&w.workspaceRegistry().views().size()==2,
+              "prepare two existing offline Trace readers only"))return 1;
+    w.showWorkspaceView(second);w.showWorkspaceView(first);w.showWorkspaceView(second);settle(60);
+    if(!check(clickSeq(tableFor(second),other)&&w.selectedSeq()==other&&markFromUi(w)&&
+              closeTab(w,first)&&selectedTab(second)&&w.saveProject(dualProject,&why),
+              "real bookmark in selected second reader, native close first tab, save project"))return 1;
+    const auto dualBytes=bytes(dualProject);
+    const auto dualRegistry=w.workspaceRegistry().toJson();
+    const auto dualPresentation=QJsonDocument::fromJson(dualBytes).object().value("workspacePresentation").toObject();
+    if(!check(!dualBytes.isEmpty()&&dualPresentation.value("selected").toString()==second&&
+              !dualPresentation.value("views").toObject().value(first).toObject().value("visible").toBool(),
+              "own saved v5 metadata explicitly hides first Trace and selects second"))return 1;
+    for(bool context:{false,true}){
+        const auto route=routeName(context);
+        if(!check(reopenProject(dualProject)&&w.workspaceRegistry().toJson()==dualRegistry&&
+                  !w.workspaceViewVisible(first)&&w.workspaceViewVisible(second)&&selectedTab(second),
+                  route+": actual project reopen restores hidden/selected Trace layout without opening archive"))return 1;
+        const QPointer<QWidget> oldFirst=pane(first),oldSecond=pane(second);
+        if(!check(oldFirst&&oldSecond&&activateLinkedRecording(w,context)&&verified(w),
+                  route+": same original linked record strictly opens as read-only, without modifying original bytes"))return 1;
+        // Check the product before any test selects a reader or rebinds its
+        // per-archive alias. Report both routes independently on a red.
+        const bool layout=w.workspaceRegistry().toJson()==dualRegistry&&!w.workspaceViewVisible(first)&&
+             w.workspaceViewVisible(second)&&selectedTab(second)&&oldFirst==pane(first)&&oldSecond==pane(second);
+        qInfo()<<"LINKED_RESTORE traces route/current/hidden/count"<<route
+               <<(selectedTab(second)?QStringLiteral("second"):selectedTab(first)?QStringLiteral("first"):QStringLiteral("other"))
+               <<!w.workspaceViewVisible(first)<<w.workspaceRegistry().views().size();
+        restoredLayout&=check(layout,route+": linked archive reopen preserves both instances, hidden first Trace and active second");
+        if(!check(source(first)&&source(second)&&source(first)->currentData().toString().isEmpty()&&
+                  source(second)->currentData().toString().isEmpty()&&source(second)->findData("replay:CAN0")>=0&&
+                  bytes(dualProject)==dualBytes,
+                  route+": original replay alias stays transient; project is not silently rewritten"))return 1;
+        if(!check(w.bindWorkspaceView(second,"replay:CAN0",&why)&&doubleBookmark(w,other)&&
+                  selectedOn(second)==other&&w.selectedSeq()==other&&verified(w)&&bytes(dualProject)==dualBytes,
+                  route+": explicit source choice still locates the saved second-reader bookmark with exact identity"))return 1;
+    }
+
+    // A valid UART-only project must not grow an unrequested Trace just
+    // because the linked recording contains both CAN and serial data.
+    const auto previousReaders=w.workspaceRegistry().views();
+    for(const auto &v:previousReaders)
+        if(!check(w.removeWorkspaceView(v.id),"remove test reader before independent UART-only fixture"))return 1;
+    if(!check(w.workspaceRegistry().views().isEmpty(),"no unrelated controls remain"))return 1;
+    const QString onlyUart=QStringLiteral("restore-uart-only");
+    const auto uartProject=dir.filePath("restore-uart-only.rdp");
+    w.setWorkspaceFreeLayout(true);
+    if(!check(w.addWorkspaceView(ViewKind::Uart,onlyUart,"Only UART reader",nullptr,&why)&&
+              w.bindWorkspaceView(onlyUart,"replay:COM7",&why)&&w.workspaceFreeCanvas()->activeControl()==onlyUart&&
+              w.saveProject(uartProject,&why),
+              "actual UART-only free-canvas project with its stored linked mixed recording"))return 1;
+    const auto uartBytes=bytes(uartProject);
+    const auto uartRegistry=w.workspaceRegistry().toJson();
+    for(bool context:{false,true}){
+        const auto route=routeName(context);
+        if(!check(reopenProject(uartProject)&&w.workspaceRegistry().toJson()==uartRegistry&&w.workspaceFreeLayout()&&
+                  w.workspaceFreeCanvas()->activeControl()==onlyUart&&w.workspaceViewVisible(onlyUart),
+                  route+": actual saved UART-only project opens with exact active native window"))return 1;
+        auto *canvas=w.workspaceFreeCanvas();
+        const QPointer<QMdiSubWindow> originalUart=canvas->window(onlyUart);
+        const QPointer<QWidget> originalPane=pane(onlyUart);
+        const auto canvasBefore=canvas->presentation();
+        if(!check(originalUart&&originalPane&&activateLinkedRecording(w,context)&&verified(w),
+                  route+": explicitly reopen same strictly verified mixed archive in existing UART workspace"))return 1;
+        const bool layout=w.workspaceRegistry().toJson()==uartRegistry&&canvas==w.workspaceFreeCanvas()&&
+            originalUart==canvas->window(onlyUart)&&originalPane==pane(onlyUart)&&
+            canvas->activeControl()==onlyUart&&canvas->activeSubWindow()==originalUart&&
+            canvas->presentation()==canvasBefore&&w.workspaceViewVisible(onlyUart);
+        qInfo()<<"LINKED_RESTORE uart route/active/count"<<route<<canvas->activeControl()<<w.workspaceRegistry().views().size();
+        restoredLayout&=check(layout,route+": no new unbound Trace or geometry/focus change in UART-only project");
+        if(!check(source(onlyUart)&&source(onlyUart)->currentData().toString().isEmpty()&&
+                  source(onlyUart)->findData("replay:COM7")>=0&&bytes(uartProject)==uartBytes,
+                  route+": file-only alias remains explicit, same saved project untouched"))return 1;
+    }
+    {
+        MainWindow blank;
+        blank.resize(w.size());blank.show();settle(50);
+        if(!check(blank.workspaceRegistry().views().isEmpty()&&blank.openReplayAt(archive,&why)&&verified(blank)&&
+                  blank.workspaceRegistry().views().size()==1&&
+                  blank.workspaceRegistry().views().first().kind==ViewKind::Trace&&blank.workspaceViewVisible("trace"),
+                  "ordinary first direct import in a genuinely new blank workbench still opens a convenient Trace"))return 1;
+        blank.close();settle(40);
+    }
+    if(!restoredLayout)return 1;
     qInfo()<<"RADARDESK BOOKMARK WINDOW PASS"<<checked;
     return 0;
 }
