@@ -14,6 +14,7 @@
 #include <QTableView>
 #include <QTableWidget>
 #include <QTimer>
+#include <algorithm>
 #include <cstdlib>
 
 using namespace rd;
@@ -24,6 +25,25 @@ void check(bool ok, const char *name) {
         std::exit(1);
     }
     qInfo() << "PASS" << name;
+}
+// A header's full and abbreviated strings can differ by one channel level
+// on an edge blended into the background (Qt 6.4 / FreeType 2.13, 150%).
+// Compare every pixel in place, without allowing shifts or missing strokes.
+// Require strong visible ink in both halves: blank crops never count.
+int colorDistance(QRgb a, QRgb b) {
+    return std::max({qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b)),
+                     qAbs(qBlue(a) - qBlue(b)), qAbs(qAlpha(a) - qAlpha(b))});
+}
+bool sameVisiblePrefix(const QImage &actual, const QImage &reference, const QImage &background) {
+    if (actual.isNull() || actual.size() != reference.size() || actual.size() != background.size()) return false;
+    int strong[2]{};
+    for (int y = 0; y < actual.height(); ++y)
+        for (int x = 0; x < actual.width(); ++x) {
+            const QRgb pixel = actual.pixel(x, y);
+            if (colorDistance(pixel, reference.pixel(x, y)) > 2) return false;
+            if (colorDistance(pixel, background.pixel(x, y)) >= 32) ++strong[x >= actual.width() / 2];
+        }
+    return strong[0] >= 6 && strong[1] >= 6;
 }
 void settle() {
     QEventLoop loop;
@@ -131,7 +151,7 @@ int main(int argc, char **argv) {
                         const QImage title = crop(0, prefixWidth);
                         const QImage shortName = snapWith(0, prefix, prefixWidth);
                         const QImage empty = snapWith(0, {}, prefixWidth);
-                        check(title == shortName && title != empty && nameItem->toolTip() == fullName,
+                        check(sameVisiblePrefix(title, shortName, empty) && nameItem->toolTip() == fullName,
                               "narrow signal heading retains its leading Han characters and full accessible tooltip");
                         snapWith(0, fullName, prefixWidth);
                         inlineView->setCurrentCell(5, 0);
