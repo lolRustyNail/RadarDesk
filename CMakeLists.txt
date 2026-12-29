@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.18 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.19 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")

@@ -22,6 +22,9 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTemporaryDir>
+#include <QSettings>
+#include <QUuid>
+#include <QKeyEvent>
 namespace {
 // Exercise the real button and file preflight without ever loading the vendor driver.
 struct ConnectionProbe final : rd::drivers::ICanRxBackend {
@@ -260,5 +263,76 @@ int main(int argc,char **argv){
     panel.setWorkspaceDevice(4);
     check(panel.workspaceConfig()==defaults&&!panel.isBusy()&&!panel.physicalTxReady(),
           "direct offline CAN index change resets previous device draft");
+    // Isolated QSettings: no real product preferences or hardware.
+    QTemporaryDir preferences;
+    check(preferences.isValid(),"temporary local preference store");
+    app.setOrganizationName("RadarDeskModeTest");app.setApplicationName("RadarDeskModeTest");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,preferences.path());
+    const QString profile=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString other=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString key=QStringLiteral("devices/zlg200u/mode/%1/0").arg(profile);
+    const auto passive=int(rd::drivers::CanBusMode::ListenOnly);
+    const auto active=int(rd::drivers::CanBusMode::ActiveBench);
+    auto selected=[](rd::drivers::CanDevicePanel &p){return p.findChild<QComboBox*>("canBusMode");};
+    auto choose=[&](rd::drivers::CanDevicePanel &p,Qt::Key keyCode){
+        QKeyEvent event(QEvent::KeyPress,keyCode,Qt::NoModifier);
+        QApplication::sendEvent(selected(p),&event);app.processEvents();
+    };
+    const auto oldOpens=opens.load(),oldSends=sends.load();
+    auto factory=[&]{return std::make_unique<ConnectionProbe>(opens,sends);};
+    {
+        rd::EventHub localHub;
+        rd::drivers::CanDevicePanel first(&localHub,nullptr,factory);
+        first.setWorkspaceDevice(0,profile);first.show();app.processEvents();
+        check(selected(first)->currentData().toInt()==passive && !localHub.externalCanActive(),"fresh profile starts listen-only");
+        first.applyWorkspaceConfig(requested);
+        check(selected(first)->currentData().toInt()==passive,"project-provided active mode is ignored");
+        selected(first)->setCurrentIndex(selected(first)->findData(active));
+        check(!QSettings().contains(key),"programmatic selection never persists a preference");
+        selected(first)->setCurrentIndex(selected(first)->findData(passive));
+        choose(first,Qt::Key_Down);
+        check(selected(first)->currentData().toInt()==active&&QSettings().value(key).toString()=="activeBench"&&
+              !first.isBusy()&&!first.physicalTxReady()&&!localHub.externalCanActive(),"user selection persists local draft only");
+        first.requestStop();
+        check(selected(first)->currentData().toInt()==active&&!first.isBusy()&&!first.physicalTxReady(),"stop preserves requested mode but disconnects permission");
+        check(!first.workspaceConfig().contains("mode")&&!first.workspaceConfig().contains("armed"),"project remains portable without local mode or permission");
+        first.setWorkspaceDevice(0,other);
+        check(selected(first)->currentData().toInt()==passive,"same numeric index in a different profile does not inherit active preference");
+        first.setWorkspaceDevice(1,profile);
+        check(selected(first)->currentData().toInt()==passive,"changed index does not inherit active preference");
+        first.setWorkspaceDevice(-1);
+        check(selected(first)->currentData().toInt()==passive,"no owning profile stays passive");
+    }
+    {
+        rd::EventHub reopenedHub;
+        rd::drivers::CanDevicePanel reopened(&reopenedHub,nullptr,factory);
+        reopened.setWorkspaceDevice(0,profile);reopened.applyWorkspaceConfig(requested);
+        reopened.show();app.processEvents();
+        check(selected(reopened)->currentData().toInt()==active&&!reopened.isBusy()&&!reopened.physicalTxReady()&&
+              !reopenedHub.externalCanActive()&&!reopenedHub.txArmed(),"new panel and restored same project remember active draft, not authorization");
+        reopenedHub.startMock();
+        const QString recordPath=preferences.filePath("offline-test.rdl");
+        const bool recorded=reopenedHub.startRecording(recordPath,&configError);
+        QElapsedTimer timer;timer.start();while(timer.elapsed()<150){app.processEvents();QThread::msleep(5);}
+        reopenedHub.stopRecording();reopenedHub.stopMock();
+        check(recorded&&reopenedHub.loadReplay(recordPath,&configError)&&reopenedHub.replayMode(),"synthetic replay entered");
+        check(selected(reopened)->currentData().toInt()==passive&&!selected(reopened)->isEnabled()&&
+              !reopened.physicalTxReady()&&!reopenedHub.externalCanActive(),"replay forces passive draft and disables mode selection");
+        reopenedHub.leaveReplay();
+        check(selected(reopened)->currentData().toInt()==active&&selected(reopened)->isEnabled()&&!reopened.isBusy(),"leaving replay restores local draft without a link");
+        choose(reopened,Qt::Key_Up);
+        check(selected(reopened)->currentData().toInt()==passive&&QSettings().value(key).toString()=="listenOnly","explicit listen selection overwrites previous local preference");
+    }
+    {
+        rd::EventHub finalHub;
+        rd::drivers::CanDevicePanel reopened(&finalHub,nullptr,factory);
+        reopened.setWorkspaceDevice(0,profile);
+        check(selected(reopened)->currentData().toInt()==passive,"listen preference survives another panel recreation");
+        QSettings settings;settings.setValue(key,"invalid");settings.sync();
+        reopened.applyWorkspaceConfig({});
+        check(selected(reopened)->currentData().toInt()==passive&&!reopened.physicalTxReady(),"unknown settings value falls back to listen-only");
+    }
+    check(opens==oldOpens&&sends==oldSends,"all preference tests performed zero extra backend opens and sends");
     return failures?1:0;
 }

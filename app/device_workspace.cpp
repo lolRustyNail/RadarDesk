@@ -838,12 +838,12 @@ bool MainWindow::removeWorkspaceDevice(const QString &id,QString *error) {
     syncWorkspaceDevices();refreshWorkspaceBindings();updateWorkspaceTree();syncWorkspaceCanvas();return true;
 }
 void MainWindow::syncWorkspaceDevices() {
-    int index=-1;QStringList serial;
+    int index=-1;QString profileId;QStringList serial;
     for(const auto &d:registry_.devices()){
-        if(d.kind==DeviceKind::Zlg200U)index=d.canIndex;
+        if(d.kind==DeviceKind::Zlg200U){index=d.canIndex;profileId=d.id;}
         if(d.kind==DeviceKind::Serial)serial<<"SERIAL:"+d.port;
     }
-    if(canDevicePanel_)canDevicePanel_->setWorkspaceDevice(index);
+    if(canDevicePanel_)canDevicePanel_->setWorkspaceDevice(index,profileId);
 #ifdef RADARDESK_HAVE_SERIALPORT
     if(serialPanel_)serialPanel_->setWorkspaceSources(serial);
 #endif
@@ -958,7 +958,7 @@ void MainWindow::showWorkspaceDevice(const QString &id) {
     }
     QDockWidget *dock=nullptr;
     if(d->kind==DeviceKind::Zlg200U&&canDevicePanel_){
-        canDevicePanel_->setWorkspaceDevice(d->canIndex);dock=canDeviceDock_;
+        canDevicePanel_->setWorkspaceDevice(d->canIndex,d->id);dock=canDeviceDock_;
     }
 #ifdef RADARDESK_HAVE_SERIALPORT
     if(d->kind==DeviceKind::Serial&&serialPanel_){

@@ -22,6 +22,8 @@
 #include <QSpinBox>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
+#include <QSettings>
+#include <QUuid>
 #include <QVBoxLayout>
 namespace rd::drivers {
 namespace {
@@ -66,7 +68,7 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);outer->addWidget(scroll,1);
     auto *body=new QWidget(scroll);scroll->setWidget(body);
     auto *layout=new QVBoxLayout(body);layout->setContentsMargins(0,0,4,0);layout->setSpacing(8);
-    auto *warning=textLabel(QStringLiteral("仅限隔离台架。默认监听，不自动连接或重连。"),body);
+    auto *warning=textLabel(QStringLiteral("仅限隔离台架。首次默认监听，记住本机选择，不自动连接或重连。"),body);
     theme::setState(warning,"warning");layout->addWidget(warning);
     configWidget_=new QWidget(body);auto *cfg=new QVBoxLayout(configWidget_);cfg->setContentsMargins(0,0,0,0);cfg->setSpacing(6);
     cfg->addWidget(heading(QStringLiteral("接口配置"),configWidget_));
@@ -74,7 +76,7 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     index_=createCanDeviceIndex(configWidget_,QStringLiteral("canDeviceIndex"));index_->setToolTip(QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
     devRow->addRow(QStringLiteral("设备索引"),index_);
     mode_=new QComboBox(configWidget_);mode_->setObjectName("canBusMode");
-    mode_->addItem(QStringLiteral("Listen-only · 默认监听"),int(CanBusMode::ListenOnly));
+    mode_->addItem(QStringLiteral("Listen-only · 只听"),int(CanBusMode::ListenOnly));
     mode_->addItem(QStringLiteral("Active bench · 隔离台架"),int(CanBusMode::ActiveBench));
     mode_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);mode_->setMinimumContentsLength(12);
     devRow->addRow(QStringLiteral("连接模式"),mode_);
@@ -121,10 +123,13 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     connect(stop_,&QPushButton::clicked,this,&CanDevicePanel::requestStop);
     connect(index_,qOverload<int>(&QSpinBox::valueChanged),this,&CanDevicePanel::configurationChanged);
     connect(mode_,qOverload<int>(&QComboBox::currentIndexChanged),this,&CanDevicePanel::configurationChanged);
+    // Only a deliberate selection writes a local preference; project JSON and
+    // programmatic resets cannot set or change it.
+    connect(mode_,qOverload<int>(&QComboBox::activated),this,[this](int){rememberSelectedMode();});
     connect(controller_,&CanRxController::stateChanged,this,[this]{
         const bool busy=isBusy();
         if(wasBusy_&&!busy){
-            ++sessionGeneration_;activeConfig_=CanRxConfig{};resetSelectedMode();
+            ++sessionGeneration_;activeConfig_=CanRxConfig{};restoreSelectedMode();
             if(workspaceManaged_){
                 {QSignalBlocker b(index_);index_->setValue(qMax(0,workspaceDeviceIndex_));}
                 if(workspaceResetPending_){
@@ -138,9 +143,13 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     });
     connect(controller_,&CanRxController::countersChanged,this,&CanDevicePanel::refreshCounters);
     if(hub_)connect(hub_.data(),&EventHub::stateChanged,this,[this]{
-        const bool wrongLive=hub_&&(hub_->replayMode()||hub_->isMockRunning())&&(isBusy());
-        const bool replaySelected=hub_&&hub_->replayMode()&&mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
+        const bool replay=hub_&&hub_->replayMode();
+        const bool exitedReplay=wasReplay_&&!replay;
+        wasReplay_=replay;
+        const bool wrongLive=hub_&&(replay||hub_->isMockRunning())&&isBusy();
+        const bool replaySelected=replay&&mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
         if(wrongLive||replaySelected){resetSafetyState();return;}
+        if(exitedReplay&&!isBusy())restoreSelectedMode();
         refresh();
     });
     refreshTheme();refresh();refreshCounters();
@@ -158,26 +167,29 @@ int CanDevicePanel::workspaceDeviceIndex()const{
 int CanDevicePanel::activeDeviceIndex()const{
     return isBusy()&&!activeConfig_.channels.isEmpty()?int(activeConfig_.deviceIndex):-1;
 }
-void CanDevicePanel::setWorkspaceDevice(int index){
+void CanDevicePanel::setWorkspaceDevice(int index,const QString &profileId){
     if(index<0||index>31)index=-1;
+    const QUuid uuid(profileId);
+    const QString stableId=index>=0&&!uuid.isNull()&&uuid.toString(QUuid::WithoutBraces)==profileId?profileId:QString();
     const bool wasManaged=workspaceManaged_;
-    if(wasManaged&&workspaceDeviceIndex_==index)return;
-    workspaceManaged_=true;workspaceDeviceIndex_=index;
+    const bool identityChanged=workspaceProfileId_!=stableId;
+    if(wasManaged&&workspaceDeviceIndex_==index&&!identityChanged)return;
+    workspaceManaged_=true;workspaceDeviceIndex_=index;workspaceProfileId_=stableId;
     workspaceResetPending_=true;
     ++sessionGeneration_;
     clearLocalError();
     // A changed owning profile cannot inherit any previous connection.
     // Request asynchronous stop; retain actual activeConfig during stopping.
-    if(isBusy()&&(!wasManaged||activeDeviceIndex()!=index)){
+    if(isBusy()&&(!wasManaged||activeDeviceIndex()!=index||identityChanged)){
         resetSafetyState();
         return;
     }
     if(!isBusy()){
         {QSignalBlocker b(index_);index_->setValue(qMax(0,index));}
         workspaceResetPending_=false;
-        // Identity/index changes must never inherit another profile's timing
-        // or a pending resistor change. MainWindow may then apply saved safe
-        // config for the new stable device ID.
+        // Identity/index changes must never inherit another profile's timing,
+        // mode preference or a pending resistor change. MainWindow may then
+        // apply the saved safe config for this stable device ID.
         applyWorkspaceConfig({});
     }
     refresh();emit stateChanged();
@@ -191,7 +203,7 @@ QJsonObject CanDevicePanel::workspaceConfig() const {
                                             {"dataBps",int(c.data->currentData().toUInt())},
                                             {"nonIso",c.iso->currentData().toBool()}});
     }
-    // Never persist active mode, SDK path or a physical termination write.
+    // Never export local mode preference, SDK path or a physical termination write.
     return QJsonObject{{"schema",1},{"channels",channelSettings}};
 }
 bool CanDevicePanel::applyWorkspaceConfig(const QJsonObject &json,QString *error){
@@ -204,7 +216,7 @@ bool CanDevicePanel::applyWorkspaceConfig(const QJsonObject &json,QString *error
     // All fields were validated above; commit the draft atomically without
     // invoking configuration callbacks or vendor probe/load.
     ++sessionGeneration_;
-    resetSelectedMode();
+    restoreSelectedMode();
     for(int i=0;i<2;++i){
         auto &c=channels_[i];const auto &v=values[i];
         QSignalBlocker enabled(c.enabled),arb(c.arbitration),data(c.data),iso(c.iso),term(c.termination);
@@ -225,8 +237,27 @@ bool CanDevicePanel::physicalTxReady() const {
         return false;
     return !resettingSafety_ && controller_ && controller_->readyForTx() && hub_ && !hub_->isMockRunning();
 }
-void CanDevicePanel::resetSelectedMode(){
-    if(mode_){QSignalBlocker b(mode_);mode_->setCurrentIndex(mode_->findData(int(CanBusMode::ListenOnly)));}
+QString CanDevicePanel::modePreferenceKey() const {
+    if(!workspaceManaged_||workspaceDeviceIndex_<0||workspaceProfileId_.isEmpty())return {};
+    return QStringLiteral("devices/zlg200u/mode/%1/%2").arg(workspaceProfileId_).arg(workspaceDeviceIndex_);
+}
+void CanDevicePanel::rememberSelectedMode(){
+    const QString key=modePreferenceKey();
+    if(key.isEmpty()||isBusy()||(hub_&&hub_->replayMode()))return;
+    const auto value=mode_->currentData().toInt();
+    if(value!=int(CanBusMode::ListenOnly)&&value!=int(CanBusMode::ActiveBench))return;
+    QSettings settings;
+    settings.setValue(key,value==int(CanBusMode::ActiveBench)?QStringLiteral("activeBench"):QStringLiteral("listenOnly"));
+}
+void CanDevicePanel::restoreSelectedMode(){
+    if(!mode_)return;
+    auto value=CanBusMode::ListenOnly;
+    const QString key=modePreferenceKey();
+    if(!key.isEmpty()&&!(hub_&&hub_->replayMode())){
+        const QSettings settings;
+        if(settings.value(key).toString()==QStringLiteral("activeBench"))value=CanBusMode::ActiveBench;
+    }
+    QSignalBlocker b(mode_);mode_->setCurrentIndex(mode_->findData(int(value)));
 }
 void CanDevicePanel::resetSafetyState(){
     if(resettingSafety_)return;
@@ -235,7 +266,7 @@ void CanDevicePanel::resetSafetyState(){
     ++sessionGeneration_;clearLocalError();
     if(hub_&&hub_->externalCanActive())hub_->setExternalCanTxAuthorized(false);
     if(controller_){controller_->stopTx();if(busy)controller_->requestStop();}
-    if(!busy){activeConfig_=CanRxConfig{};resetSelectedMode();}
+    if(!busy){activeConfig_=CanRxConfig{};restoreSelectedMode();}
     refresh();emit stateChanged();
 }
 void CanDevicePanel::configurationChanged(){
@@ -312,18 +343,19 @@ void CanDevicePanel::startReceive(){
     reason=connectionBlocker();if(!reason.isEmpty()){localError_=reason;refresh();return;}
     ++sessionGeneration_;controller_->stopTx();activeConfig_=config;
     clearLocalError();QString error;if(!controller_->start(config,&error)){
-        localError_=error.isEmpty()?QStringLiteral("接收控制器拒绝连接。"):error;activeConfig_=CanRxConfig{};resetSelectedMode();
+        localError_=error.isEmpty()?QStringLiteral("接收控制器拒绝连接。"):error;activeConfig_=CanRxConfig{};restoreSelectedMode();
     }
     refresh();refreshCounters();
 }
 void CanDevicePanel::refresh(){
     const bool busy=isBusy();configWidget_->setEnabled(!busy);
+    mode_->setEnabled(!busy&&!(hub_&&hub_->replayMode()));
     index_->setEnabled(!busy&&!workspaceManaged_);
     index_->setToolTip(workspaceManaged_?QStringLiteral("设备索引由工作区配置锁定；请在设备管理器修改。"):
                                           QStringLiteral("由操作者明确选择的 200U 设备索引；不会扫描。"));
     const bool requestedActive=mode_->currentData().toInt()==int(CanBusMode::ActiveBench);
     const bool liveActive=isActiveBench();
-    modeBadge_->setText(liveActive?QStringLiteral("主动台架"):isReceiving()?QStringLiteral("监听中"):busy?QStringLiteral("正在连接"):requestedActive?QStringLiteral("主动配置"):QStringLiteral("默认监听"));
+    modeBadge_->setText(liveActive?QStringLiteral("主动台架"):isReceiving()?QStringLiteral("监听中"):busy?QStringLiteral("正在连接"):requestedActive?QStringLiteral("主动配置"):QStringLiteral("只听配置"));
     theme::setState(modeBadge_,liveActive||requestedActive?"warning":"info");
     modeWarning_->setText(requestedActive?QStringLiteral("主动台架可手动发送，控制器可能参与 ACK 和错误处理。"):QStringLiteral("只听模式禁止发送。"));
     theme::setState(modeWarning_,requestedActive?"warning":"muted");

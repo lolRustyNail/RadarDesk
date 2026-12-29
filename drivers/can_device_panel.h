@@ -33,7 +33,7 @@ class CanDevicePanel final : public QWidget {
     void refreshTheme();
     // Workspace ownership binds connection consent to one configured index.
     // Legacy unmanaged construction remains available for isolated tools/tests.
-    void setWorkspaceDevice(int index);
+    void setWorkspaceDevice(int index, const QString &profileId = {});
     int workspaceDeviceIndex() const;
     int activeDeviceIndex() const;
     quint64 sessionGeneration() const { return sessionGeneration_; }
@@ -61,13 +61,17 @@ class CanDevicePanel final : public QWidget {
     quint64 sessionGeneration_=0;
     bool workspaceManaged_=false,workspaceResetPending_=false;
     int workspaceDeviceIndex_=-1;
+    QString workspaceProfileId_;
+    bool wasReplay_=false;
     CanRxConfig activeConfig_;
     QString localError_, localDiagnostic_;
     void clearLocalError() { localError_.clear(); localDiagnostic_.clear(); }
     CanRxConfig configuration()const;
     QString connectionBlocker()const;
     void configurationChanged();
-    void resetSelectedMode();
+    void restoreSelectedMode();
+    QString modePreferenceKey() const;
+    void rememberSelectedMode();
     void startReceive();
     void refresh();
     void refreshCounters();

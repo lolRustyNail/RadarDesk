@@ -520,6 +520,17 @@ int main(int argc, char **argv) {
             auto *selectedTermination=canSettings?canSettings->findChild<QComboBox*>("canTermination0"):nullptr;
             check(selectedMode&&selectedMode->currentIndex()==0&&selectedTermination&&selectedTermination->currentIndex()==0,
                   "restored CAN remains Listen-only with unchanged physical termination");
+            // Only an explicit local user selection is remembered for this
+            // profile, never the imported project's runtime flags.
+            if(selectedMode){
+                selectedMode->setCurrentIndex(1);
+                QMetaObject::invokeMethod(selectedMode,"activated",Qt::DirectConnection,Q_ARG(int,1));
+                check(w.openProject(portablePath,&error)&&offline()&&selectedMode->currentIndex()==1&&
+                      !canSettings->physicalTxReady(),"same saved profile restores local active draft without opening or authorizing");
+                selectedMode->setCurrentIndex(0);
+                QMetaObject::invokeMethod(selectedMode,"activated",Qt::DirectConnection,Q_ARG(int,0));
+                QSettings().remove(QStringLiteral("devices/zlg200u/mode/%1/0").arg(can));
+            }
 
             // Non-default control/draft state must remain live while a bad
             // project is refused. A rejected load must not emit reset, stop

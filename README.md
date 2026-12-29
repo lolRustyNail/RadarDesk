@@ -1,3 +1,8 @@
+# RadarDesk 0.10.19-preview — Remember CANFD-200U connection mode
+
+- Remember the last deliberately selected Listen-only or Active bench mode locally for the same saved device profile and index. New profiles, changed indices and unknown settings start in Listen-only. Project files do not contain the local preference or runtime permission.
+- Reopening the project, restarting and disconnecting restore only the offline selection; no automatic connect, reconnect or submission. Replay remains read-only. Active connection requires an explicit click on an authorized isolated bench; SDK acceptance is not bus ACK.
+
 # RadarDesk 0.10.18-preview — CAN receive and transmit workspaces
 
 - Filter received frames by time, channel, ID, name, frame type, direction, byte length and data. Click a mapped message name to inspect signals under the frame using the current DBC. Double-click for full details.
