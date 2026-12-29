@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "core/engine.h"
+#include "core/replay_search_acceleration.h"
 #include "tests/archive_find_fixture.h"
 #include <QCoreApplication>
 #include <QTemporaryDir>
@@ -30,12 +31,71 @@ bool found(const Result &r, int i, const EventHub::ReplayArchivePtr &a) {
 bool hasStatus(const Result &r, Status status, quint64 examined) {
     return r && r->status == status && r->examined == examined && !r->match.seq;
 }
+// Native byte-limited index blocks with only UART rows. Even a query
+// guaranteed not to match these blocks must verify their raw SHA before
+// reporting any later CAN hit or an honest negative.
+constexpr int UartPrefix = 24;
+constexpr int UartThenCanCount = UartPrefix + 3;
+bool writeUartThenCan(const QString &path, int count = UartThenCanCount, int largeUartRows = UartPrefix) {
+    const int prefix = count - 3;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+    const auto header = fx::line({{"type", "radardesk"}, {"schema", 2}, {"source", "mock"}});
+    if (f.write(header) != header.size()) return false;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const auto large = QString::fromLatin1(QByteArray(64 * 1024, 'x').toBase64());
+    for (int i = 0; i < count; ++i) {
+        QJsonObject row = fx::event(1);
+        row["seq"] = QString::number(fx::seq(i));
+        row["sourceSeq"] = QString::number(i + 1);
+        row["monoNs"] = QString::number(fx::stamp(i));
+        row["captureMonoNs"] = QString::number(fx::stamp(i));
+        if (i < prefix) {
+            row["serial"] = true;
+            row["data64"] = i < largeUartRows ? large : QStringLiteral("eA==");
+            for (auto key : {"id", "fd", "extended", "brs"}) row.remove(QString::fromLatin1(key));
+        } else if (i == prefix + 1) {
+            row["extended"] = true; // same numeric ID and payload, wrong IDE
+        } else if (i == prefix + 2) {
+            row["channel"] = "CAN1"; // same numeric ID and payload, wrong channel
+        }
+        const auto bytes = fx::line(row);
+        if (f.write(bytes) != bytes.size()) return false;
+        hash.addData(bytes);
+    }
+    const auto footer = fx::line({{"type", "footer"}, {"count", QString::number(count)},
+        {"dropped", "0"}, {"sha256", QString::fromLatin1(hash.result().toHex())}});
+    return f.write(footer) == footer.size() && f.flush();
+}
 }
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
     QTemporaryDir temp;
     QString why;
     Query q;
+    namespace acceleration = rd::replay_search_acceleration;
+    check(!acceleration::eligibleNative(0, acceleration::MinNativeBytes) &&
+          !acceleration::eligibleNative(3, acceleration::MinNativeBytes) &&
+          !acceleration::eligibleNative(1, acceleration::MinNativeBytes - 1) &&
+          !acceleration::eligibleNative(2, acceleration::MinNativeBytes - 1) &&
+          acceleration::eligibleNative(1, acceleration::MinNativeBytes) &&
+          acceleration::eligibleNative(2, acceleration::MinNativeBytes),
+          "fixed native-only 64 MiB construction gate; small/ASC/unsupported never eligible");
+    check(!acceleration::worthwhileCoverage(acceleration::MinRangeRows - 1, acceleration::MinRangeRows - 1) &&
+          !acceleration::worthwhileCoverage(acceleration::MinRangeRows, acceleration::MinNegativeRows - 1) &&
+          acceleration::worthwhileCoverage(acceleration::MinRangeRows, acceleration::MinNegativeRows) &&
+          !acceleration::worthwhileCoverage(acceleration::MinRangeRows + 1, acceleration::MinNegativeRows) &&
+          acceleration::worthwhileCoverage(acceleration::MinRangeRows + 1, acceleration::MinNegativeRows + 1) &&
+          !acceleration::worthwhileCoverage(acceleration::MinRangeRows, acceleration::MinRangeRows + 1),
+          "fixed minimum range and half-coverage gate, including exact/odd boundaries");
+    acceleration::CanFingerprint fingerprint;
+    const auto maxHash = acceleration::CanFingerprint::keyHash("CAN1", 0x1fffffff, true);
+    check(!fingerprint.mayContain(maxHash), "new complete native all-UART summary is a definite negative");
+    fingerprint.observe("CAN1", 0x1fffffff, true);
+    fingerprint.observe("CAN0", 0, false);
+    check(fingerprint.mayContain(maxHash) &&
+          fingerprint.mayContain(acceleration::CanFingerprint::keyHash("CAN0", 0, false)),
+          "observed exact full-range keys always remain possible candidates");
     check(EventHub::parseReplayCanQuery("CAN0", "801", false, "12 ?? 34", &q, &why) &&
           q.id == 0x321 && q.payload == QVector<int>({0x12, -1, 0x34}), "strict decimal ID and whole-byte wildcard query");
     Query compact;
@@ -137,12 +197,117 @@ int main(int argc, char **argv) {
     auto legacyHit = EventHub::findReplayCan(replacement, q, 0, 1, Direction::Next);
     check(legacyHit && legacyHit->status == Status::Found && legacyHit->match.seq == 77 && legacyHit->match.index == 0 &&
           first->archive != replacement, "legacy match remains exact and previous result token cannot belong to new archive");
+    check(hasStatus(EventHub::findReplayCan(replacement, absent, 0, 1, Direction::Next),
+                    Status::NotFound, 1),
+          "strictly parsed native schema1 exact absent ID retains honest negative count");
     hub.rejectPreparedReplayRead(archive, "old search read error");
     check(hub.replayArchive() == replacement && !hub.txArmed(), "stale read failure does not invalidate current archive");
     const auto serial = temp.filePath("legacy-uart.jsonl");
     check(fx::writeLegacy(serial, true) && hub.loadReplay(serial, &why) && hub.replaySources().can.isEmpty() &&
           hasStatus(EventHub::findReplayCan(hub.replayArchive(), q, 0, 1, Direction::Next), Status::InvalidQuery, 0),
           "UART alias CAN0 and unobserved CAN declarations never become CAN query sources");
+
+    const auto negativeBlocks = temp.filePath("uart-then-can.jsonl");
+    const auto negativeArchive = writeUartThenCan(negativeBlocks)
+        ? EventHub::prepareReplay(negativeBlocks, &why) : EventHub::ReplayArchivePtr{};
+    if (!check(bool(negativeArchive), "verify byte-limited all-UART initial blocks and later CAN rows"))
+        return 1;
+    for (auto d : {Direction::Next, Direction::Previous}) {
+        qint64 lastProgress = -1;
+        bool honestProgress = true;
+        const auto negative = EventHub::findReplayCan(negativeArchive, q, 3, 21, d, {},
+            [&](qint64 done, qint64 total) {
+                honestProgress &= done >= lastProgress && done <= total && total == 18;
+                lastProgress = done;
+            });
+        check(hasStatus(negative, Status::NotFound, 18) && honestProgress && lastProgress == 18,
+              "verified partial negative ranges straddling byte-limited blocks keep exact progress/count");
+    }
+    const auto afterUart = EventHub::findReplayCan(negativeArchive, q, 0, UartThenCanCount, Direction::Next);
+    const auto beforeWrongSource = EventHub::findReplayCan(negativeArchive, q, 0, UartThenCanCount, Direction::Previous);
+    check(afterUart && beforeWrongSource && afterUart->status == Status::Found &&
+          beforeWrongSource->status == Status::Found && afterUart->match.index == UartPrefix &&
+          beforeWrongSource->match.index == UartPrefix && afterUart->examined == UartPrefix + 1 &&
+          beforeWrongSource->examined == 3 && afterUart->match.seq == fx::seq(UartPrefix) &&
+          afterUart->match.can.data == fx::hitData(1),
+          "skip no-candidate UART blocks logically, retain exact hit/channel/IDE in both directions");
+    int cancelChecks = 0;
+    const auto midBlockCancel = EventHub::findReplayCan(negativeArchive, q, 0, UartPrefix,
+        Direction::Next, [&] { return ++cancelChecks >= 5; });
+    check(hasStatus(midBlockCancel, Status::Cancelled, 2) && cancelChecks == 5,
+          "per-row cooperative cancellation still applies to verified negative blocks");
+    // Positive fingerprint bits can collide, even for unrelated channels and
+    // IDE formats. Actual predicate checks must always decide the final result.
+    bool exactNegatives = true;
+    for (quint32 id = 0x500; id < 0x540; ++id) {
+        Query noCandidate{"CAN0", id, false, {}};
+        exactNegatives &= hasStatus(EventHub::findReplayCan(negativeArchive, noCandidate, UartPrefix,
+                                                           UartThenCanCount, Direction::Next), Status::NotFound, 3);
+    }
+    check(exactNegatives, "64 distinct absent IDs never falsely match another native row");
+    if (!check(fx::corruptFirstBlock(negativeBlocks),
+               "alter same-size/same-mtime byte-limited block with no CAN candidates")) return 1;
+    const auto damagedNegative = EventHub::findReplayCan(negativeArchive, q, 0, UartThenCanCount, Direction::Next);
+    const auto damagedReverse = EventHub::findReplayCan(negativeArchive, absent, 0, UartThenCanCount, Direction::Previous);
+    const auto damagedPartial = EventHub::findReplayCan(negativeArchive, q, 0, 1, Direction::Previous);
+    check(hasStatus(damagedNegative, Status::ReadFailure, 0) && damagedReverse &&
+          damagedReverse->status == Status::ReadFailure && !damagedReverse->match.seq &&
+          hasStatus(damagedPartial, Status::ReadFailure, 0),
+          "hash mismatch in zero-CAN block catches corruption before a later hit or negative result");
+
+    // Deliberately meet both preregistered activation thresholds. The first
+    // 768 UART rows alone are >64 MiB with native metadata; all but the last
+    // three logical events are UART, so >50% of the real query range is
+    // guaranteed negative independent of fingerprint collisions.
+    constexpr int EligibleRows = 73728;
+    constexpr int EligiblePrefix = EligibleRows - 3;
+    const auto eligiblePath = temp.filePath("large-eligible-negative-blocks.jsonl");
+    const auto eligibleArchive = writeUartThenCan(eligiblePath, EligibleRows, 768)
+        ? EventHub::prepareReplay(eligiblePath, &why) : EventHub::ReplayArchivePtr{};
+    if (!check(bool(eligibleArchive) && QFileInfo(eligiblePath).size() >= acceleration::MinNativeBytes &&
+               acceleration::worthwhileCoverage(EligibleRows, EligiblePrefix - 512),
+               "strictly verified >64 MiB / 73728 rows with definitely negative byte-limited blocks"))
+        return 1;
+    const auto eligibleHit = EventHub::findReplayCan(eligibleArchive, q, 0, EligibleRows, Direction::Next);
+    const auto eligibleReverse = EventHub::findReplayCan(eligibleArchive, q, 0, EligibleRows, Direction::Previous);
+    check(eligibleHit && eligibleReverse && eligibleHit->status == Status::Found &&
+          eligibleReverse->status == Status::Found && eligibleHit->match.index == EligiblePrefix &&
+          eligibleReverse->match.index == EligiblePrefix && eligibleHit->match.seq == fx::seq(EligiblePrefix) &&
+          eligibleHit->match.can.data == fx::hitData(1) && eligibleHit->examined == EligiblePrefix + 1 &&
+          eligibleReverse->examined == 3,
+          "eligible sparse exact hit crosses verified negative blocks and wrong IDE/source, preserving order/count");
+    for (auto d : {Direction::Next, Direction::Previous}) {
+        qint64 progressRows = -1;
+        bool truthful = true;
+        const auto partial = EventHub::findReplayCan(eligibleArchive, q, 3, 3 + acceleration::MinRangeRows,
+            d, {}, [&](qint64 done, qint64 total) {
+                truthful &= total == qint64(acceleration::MinRangeRows) && done >= progressRows && done <= total;
+                progressRows = done;
+            });
+        check(hasStatus(partial, Status::NotFound, acceleration::MinRangeRows) && truthful &&
+              progressRows == qint64(acceleration::MinRangeRows),
+              "eligible partial negative range retains every checked ordinal and monotonic progress in each direction");
+    }
+    int eligibleCancelChecks = 0;
+    const auto eligibleCancel = EventHub::findReplayCan(eligibleArchive, q, 0, EligibleRows, Direction::Next,
+        [&] { return ++eligibleCancelChecks >= 5; });
+    check(hasStatus(eligibleCancel, Status::Cancelled, 2) && eligibleCancelChecks == 5,
+          "eligible route decision adds no cancel callback and preserves within-negative-block cancellation");
+    const auto eligibleMiss = EventHub::findReplayCan(eligibleArchive, absent, 0, EligibleRows, Direction::Next);
+    check(hasStatus(eligibleMiss, Status::NotFound, EligibleRows),
+          "eligible complete miss counts every CAN/UART logical row");
+    if (!check(fx::corruptFirstBlock(eligiblePath),
+               "alter same size/mtime in a guaranteed negative block of the eligible archive")) return 1;
+    const auto eligibleBad = EventHub::findReplayCan(eligibleArchive, q, 0, EligibleRows, Direction::Next);
+    const auto eligibleBadReverse = EventHub::findReplayCan(eligibleArchive, absent, 0, EligibleRows,
+                                                            Direction::Previous);
+    const auto eligibleBadPartial = EventHub::findReplayCan(eligibleArchive, q, 3,
+        3 + acceleration::MinRangeRows, Direction::Next);
+    check(hasStatus(eligibleBad, Status::ReadFailure, 0) &&
+          eligibleBadReverse && eligibleBadReverse->status == Status::ReadFailure &&
+          !eligibleBadReverse->match.seq && eligibleBadReverse->examined < EligibleRows &&
+          hasStatus(eligibleBadPartial, Status::ReadFailure, 0),
+          "eligible sparse route still detects corrupt negative raw SHA in forward, backward and partial scans");
 
     const auto damaged = temp.filePath("damaged-separate-copy.jsonl");
     if (!check(QFile::copy(path, damaged) && hub.loadReplay(damaged, &why) && fx::corruptFirstBlock(damaged),

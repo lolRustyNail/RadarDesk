@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "engine.h"
 #include "core/asc_import.h"
+#include "core/replay_search_acceleration.h"
 #include <QDateTime>
 #include <QFileInfo>
 #include <QTemporaryFile>
@@ -30,8 +31,10 @@
 #include <atomic>
 #include <cmath>
 #include <algorithm>
+#include <type_traits>
 
 namespace rd {
+namespace replayAccel = replay_search_acceleration;
 namespace {
 constexpr int PendingLimit = 4096;
 constexpr int TxLimit = 1024;
@@ -1587,6 +1590,9 @@ struct EventHub::ReplayArchive {
     bool hasIngressDeclaration = false, hasDisplayDeclaration = false, hasExternalDeclaration = false;
     QVector<RawEvent> tail;
     qint64 tailBytes = 0;
+    // Separate optional immutable vector: preserve the original Block
+    // layout and parser hot path. Empty for small/native-ineligible and ASC.
+    QVector<replayAccel::CanFingerprint> canSearchFingerprints;
 
     bool open(QFile &f, QString *error) const {
         const QFileInfo info(path);
@@ -1651,6 +1657,25 @@ struct EventHub::ReplayArchive {
         const auto it = std::upper_bound(blocks.cbegin(), blocks.cend(), index,
                                          [](quint64 i, const Block &b) { return i < b.firstIndex; });
         return int(it - blocks.cbegin()) - 1;
+    }
+    bool worthwhileCanSearch(quint64 begin, quint64 end, std::size_t keyHash) const {
+        if (!replayAccel::eligibleNative(schema, size) || begin >= end || end > count ||
+            !replayAccel::eligibleRange(end - begin) || canSearchFingerprints.isEmpty() ||
+            canSearchFingerprints.size() != blocks.size())
+            return false;
+        const int lo = blockForIndex(begin), hi = blockForIndex(end - 1);
+        if (lo < 0 || hi < lo || hi >= blocks.size()) return false;
+        quint64 negativeRows = 0;
+        // Choose a route using only complete, previously validated metadata.
+        // This bounded scan neither reads original bytes nor changes results
+        // or the existing per-row cancellation/progress callback sequence.
+        for (int n = lo; n <= hi; ++n) {
+            if (canSearchFingerprints.at(n).mayContain(keyHash)) continue;
+            const auto &b = blocks.at(n);
+            negativeRows += qMin(end, b.firstIndex + quint64(b.count)) - qMax(begin, b.firstIndex);
+            if (replayAccel::worthwhileCoverage(end - begin, negativeRows)) return true;
+        }
+        return false;
     }
     bool verifySuffix(quint64 begin, quint64 end, QString *error) const {
         QFile f;
@@ -1831,12 +1856,20 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         whole(QCryptographicHash::Sha256);
     whole.addData(a->header);
     ReplayArchive::Block block;
+    // This is only reached after the strict native header validation. For
+    // small recordings do not hash keys or allocate a summary vector.
+    const bool buildCanFingerprints = replayAccel::eligibleNative(a->schema, a->size);
+    replayAccel::CanFingerprint canFingerprint;
     QQueue<RawEvent> tail;
     auto finishBlock = [&] {
         if (!block.count)
             return;
         block.digest = blockHash.result();
         a->blocks.append(block);
+        if (buildCanFingerprints) {
+            a->canSearchFingerprints.append(canFingerprint);
+            canFingerprint = replayAccel::CanFingerprint{};
+        }
         block = ReplayArchive::Block{};
         blockHash.reset();
     };
@@ -1903,6 +1936,8 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         }
         block.bytes += line.size();
         ++block.count;
+        if (buildCanFingerprints && !e.serial)
+            canFingerprint.observe(e.channel, e.can.id, e.can.extended);
         block.lastNs = e.monoNs;
         block.lastSeq = e.seq;
         blockHash.addData(line);
@@ -2079,45 +2114,77 @@ EventHub::ReplayCanSearchResultPtr EventHub::findReplayCan(const ReplayArchivePt
         }
         return false;
     };
-    // Do not touch the archive's cached tail or add a per-event/per-ID index.
-    // Only a single validated block (<= 512 rows / 1 MiB) and one CAN hit
-    // are held. Strict reading checks every examined block's original SHA.
-    QVector<RawEvent> rows;
-    if (begin != end) {
-        const int lo = a->blockForIndex(begin), hi = a->blockForIndex(end - 1);
-        for (int n = forward ? lo : hi; n >= lo && n <= hi; n += forward ? 1 : -1) {
-            if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-            if (!a->readBlock(source, n, rows, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
-            const auto base = a->blocks[n].firstIndex;
-            const auto first = qMax(begin, base) - base;
-            const auto last = qMin(end, base + quint64(rows.size())) - base;
-            for (quint64 j = first; j < last; ++j) {
-                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-                const auto rowIndex = forward ? j : last - 1 - (j - first);
-                const auto &e = rows.at(qsizetype(rowIndex));
-                ++result->examined;
-                if (!matches(e)) continue;
-                if (progress) progress(qint64(result->examined), total);
-                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-                // Catch replacement/change between worker reading the block
-                // and publishing this preview. Never expose a speculative hit.
-                QFile proof;
-                QByteArray proofBytes;
-                if (!a->open(proof, &why) || !a->checkBlock(proof, n, proofBytes, &why))
-                    return finish(ReplayMatchStatus::ReadFailure, why);
-                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-                result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs, e.channel,
-                                               e.can,           e.tx,  e.archivedEsiDeclared};
-                return finish(ReplayMatchStatus::Found);
-            }
-            if (progress) progress(qint64(result->examined), total);
-        }
+    // Select a specialized route once, not a new hot-loop branch for ordinary
+    // searches. Small/ASC/incomplete summaries, common IDs and ranges with
+    // too few provable negative rows execute the original scan instantiation.
+    std::size_t keyHash = 0;
+    bool accelerate = false;
+    if (!a->canSearchFingerprints.isEmpty()) {
+        keyHash = replayAccel::CanFingerprint::keyHash(query.channel, query.id, query.extended);
+        accelerate = a->worthwhileCanSearch(begin, end, keyHash);
     }
-    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-    QFile proof;
-    if (!a->open(proof, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
-    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-    return finish(ReplayMatchStatus::NotFound);
+    const auto scan = [&](auto allowNegative) -> ReplayCanSearchResultPtr {
+        // Do not touch the archive's cached tail or add a per-event/per-ID index.
+        // Only a single validated block (<= 512 rows / 1 MiB) and one CAN hit
+        // are held. Strict reading checks every examined block's original SHA.
+        QVector<RawEvent> rows;
+        if (begin != end) {
+            const int lo = a->blockForIndex(begin), hi = a->blockForIndex(end - 1);
+            for (int n = forward ? lo : hi; n >= lo && n <= hi; n += forward ? 1 : -1) {
+                if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                if constexpr (decltype(allowNegative)::value) {
+                    if (!a->canSearchFingerprints.at(n).mayContain(keyHash)) {
+                        // Digest-verified bytes were fully parsed on opening.
+                        // Even a proven negative block must be re-read and
+                        // checked against its original SHA, before reporting
+                        // any examined rows or a later match.
+                        QByteArray bytes;
+                        if (!a->checkBlock(source, n, bytes, &why))
+                            return finish(ReplayMatchStatus::ReadFailure, why);
+                        const auto &block = a->blocks.at(n);
+                        const auto first = qMax(begin, block.firstIndex) - block.firstIndex;
+                        const auto last = qMin(end, block.firstIndex + quint64(block.count)) - block.firstIndex;
+                        for (quint64 j = first; j < last; ++j) {
+                            if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                            ++result->examined;
+                        }
+                        if (progress) progress(qint64(result->examined), total);
+                        continue;
+                    }
+                }
+                if (!a->readBlock(source, n, rows, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
+                const auto base = a->blocks[n].firstIndex;
+                const auto first = qMax(begin, base) - base;
+                const auto last = qMin(end, base + quint64(rows.size())) - base;
+                for (quint64 j = first; j < last; ++j) {
+                    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                    const auto rowIndex = forward ? j : last - 1 - (j - first);
+                    const auto &e = rows.at(qsizetype(rowIndex));
+                    ++result->examined;
+                    if (!matches(e)) continue;
+                    if (progress) progress(qint64(result->examined), total);
+                    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                    // Catch replacement/change between worker reading the block
+                    // and publishing this preview. Never expose a speculative hit.
+                    QFile proof;
+                    QByteArray proofBytes;
+                    if (!a->open(proof, &why) || !a->checkBlock(proof, n, proofBytes, &why))
+                        return finish(ReplayMatchStatus::ReadFailure, why);
+                    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                    result->match = ReplayCanMatch{base + rowIndex, e.seq, e.monoNs - a->firstNs, e.channel,
+                                                   e.can,           e.tx,  e.archivedEsiDeclared};
+                    return finish(ReplayMatchStatus::Found);
+                }
+                if (progress) progress(qint64(result->examined), total);
+            }
+        }
+        if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+        QFile proof;
+        if (!a->open(proof, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
+        if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+        return finish(ReplayMatchStatus::NotFound);
+    };
+    return accelerate ? scan(std::true_type{}) : scan(std::false_type{});
 }
 EventHub::PreparedSeekPtr EventHub::prepareReplaySeek(const ReplayArchivePtr &a, qint64 pos, QString *error,
                                                       ReplayCancel cancel, ReplayProgress progress) {
