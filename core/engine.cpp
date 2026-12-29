@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cmath>
 #include <algorithm>
+#include <bitset>
 
 namespace rd {
 namespace {
@@ -1568,6 +1569,29 @@ struct EventHub::ReplayArchive {
         quint64 firstIndex = 0, firstSeq = 0, lastSeq = 0;
         int count = 0;
         QByteArray digest;
+        // Fixed-size, conservative CAN key fingerprint computed from already
+        // validated native rows. This is not a per-ID/per-event index. A
+        // missing bit proves the block has no candidate; present bits can
+        // collide and never authorize a match or bypass the original SHA.
+        static constexpr size_t CanBits = 512;
+        std::bitset<CanBits> canKeys;
+        static size_t canKeyHash(const QString &channel, quint32 id, bool extended) {
+            // Valid CAN IDs occupy bits 0..28; channel and IDE cannot alias
+            // those bits. FD/BRS/ESI/direction are not query constraints;
+            // payload is evaluated by the existing exact match predicate.
+            const quint32 key = id | (quint32(extended) << 29) |
+                                (quint32(channel == QStringLiteral("CAN1")) << 30);
+            return qHash(key, 0);
+        }
+        void observeCan(const RawEvent &e) {
+            if (e.serial) return;
+            const auto hash = canKeyHash(e.channel, e.can.id, e.can.extended);
+            canKeys.set(hash % CanBits);
+            canKeys.set((hash / CanBits) % CanBits);
+        }
+        bool mayContainCan(size_t hash) const {
+            return canKeys.test(hash % CanBits) && canKeys.test((hash / CanBits) % CanBits);
+        }
     };
     QString path;
     QByteArray sha256; // complete original bytes, including metadata, BOM and line endings
@@ -1903,6 +1927,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         }
         block.bytes += line.size();
         ++block.count;
+        block.observeCan(e);
         block.lastNs = e.monoNs;
         block.lastSeq = e.seq;
         blockHash.addData(line);
@@ -2079,17 +2104,37 @@ EventHub::ReplayCanSearchResultPtr EventHub::findReplayCan(const ReplayArchivePt
         }
         return false;
     };
-    // Do not touch the archive's cached tail or add a per-event/per-ID index.
-    // Only a single validated block (<= 512 rows / 1 MiB) and one CAN hit
-    // are held. Strict reading checks every examined block's original SHA.
+    // Do not touch the archive's cached tail. Only one decoded block
+    // (<= 512 rows / 1 MiB) and one CAN hit are held. Even a guaranteed
+    // non-candidate block must be read and rechecked against its original
+    // SHA; the bounded native fingerprint only saves redundant JSON decoding.
+    const auto keyHash = ReplayArchive::Block::canKeyHash(query.channel, query.id, query.extended);
     QVector<RawEvent> rows;
     if (begin != end) {
         const int lo = a->blockForIndex(begin), hi = a->blockForIndex(end - 1);
         for (int n = forward ? lo : hi; n >= lo && n <= hi; n += forward ? 1 : -1) {
             if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
-            if (!a->readBlock(source, n, rows, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
-            const auto base = a->blocks[n].firstIndex;
+            const auto &block = a->blocks.at(n);
+            const auto base = block.firstIndex;
             const auto first = qMax(begin, base) - base;
+            if ((a->schema == 1 || a->schema == 2) && !block.mayContainCan(keyHash)) {
+                // The exact same bytes were already parsed and validated on
+                // opening. Still detect every changed/truncated examined
+                // block, including all-UART blocks and partial ranges.
+                QByteArray bytes;
+                if (!a->checkBlock(source, n, bytes, &why))
+                    return finish(ReplayMatchStatus::ReadFailure, why);
+                const auto last = qMin(end, base + quint64(block.count)) - base;
+                // Preserve the logical examined counter, per-row cooperative
+                // cancellation and per-block progress, in both directions.
+                for (quint64 j = first; j < last; ++j) {
+                    if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
+                    ++result->examined;
+                }
+                if (progress) progress(qint64(result->examined), total);
+                continue;
+            }
+            if (!a->readBlock(source, n, rows, &why)) return finish(ReplayMatchStatus::ReadFailure, why);
             const auto last = qMin(end, base + quint64(rows.size())) - base;
             for (quint64 j = first; j < last; ++j) {
                 if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
