@@ -3,6 +3,7 @@
 #include "app/mainwindow.h"
 #include "ui/session_manager.h"
 #include "tests/archive_find_fixture.h"
+#include "tests/csv_source_gate_audit.h"
 #include "tests/replay_csv_fixture.h"
 #if (defined(Q_OS_WIN) && QT_POINTER_SIZE == 8) || defined(RD_TEST_UPDATE_SAVE_COMBINATION)
 #include "tests/synthetic_update_transport.h"
@@ -153,6 +154,8 @@ int runReplayCsvAudit(MainWindow &w) {
     using namespace archive_find_fixture;
     qApp->setProperty("radarTestMode", true);
     qApp->setQuitOnLastWindowClosed(false);
+    if (!csv_source_gate_audit::run()) return 1;
+    if (qEnvironmentVariableIsSet("RADARDESK_TEST_CSV_GATE_ONLY")) return 0;
     w.show();
     QTemporaryDir dir;
     const auto original = dir.filePath(QStringLiteral("初始 合成记录.jsonl"));

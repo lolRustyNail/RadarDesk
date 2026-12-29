@@ -479,6 +479,12 @@ if(BUILD_TESTING)
             set_tests_properties("${rd_navigation}" PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_factor}" TIMEOUT 35)
         endforeach()
     endforeach()
+    # Retain true wide and compact invalid-source controls in native CI captures.
+    set_property(TEST replay_csv_transaction_gui APPEND PROPERTY ENVIRONMENT
+                 "RADARDESK_TEST_CSV_GATE_SCREEN_DIR=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/csv-source-gate")
+    add_test(NAME replay_csv_source_gate_hidpi COMMAND RadarDesk --replay-csv-audit --theme light)
+    set_tests_properties(replay_csv_source_gate_hidpi PROPERTIES ENVIRONMENT
+        "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5;RADARDESK_TEST_CSV_GATE_ONLY=1;RADARDESK_TEST_CSV_GATE_SCREEN_DIR=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/csv-source-gate-light-150" TIMEOUT 45)
     add_test(NAME workspace_navigation_fresh_dark_replay COMMAND RadarDesk --workspace-navigation-audit
              --window-size 1366x768 --font-size 11 --theme dark
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fresh-dark")

@@ -1248,7 +1248,7 @@ void MainWindow::buildMenusAndToolbar() {
     addArchiveSearchAction(session);
     session->addAction(QStringLiteral("会话中心"), this, &MainWindow::showSessions);
     session->addAction(QStringLiteral("恢复中断记录到新文件…"), this, &MainWindow::chooseRecoverTrace);
-    session->addAction(QStringLiteral("导出 CSV…"), this, &MainWindow::exportSession);
+    addSessionCsvAction(session);
     session->addAction(QStringLiteral("被动故障书签规则"), this, [this] {
         triggerDock_->show();
         triggerDock_->raise();
@@ -3135,6 +3135,17 @@ void MainWindow::addUpdateAction(QMenu *help) {
 #endif
 }
 
+bool MainWindow::hasCsvSource() const {
+    // An empty live window and a valid zero-duration observation can both export.
+    // A failed archive remains in replay mode until explicitly reopened or left.
+    return hub_ && (!hub_->replayMode() || bool(hub_->replayArchive()));
+}
+QAction *MainWindow::addSessionCsvAction(QMenu *sessionMenu) {
+    sessionCsvAction_ = sessionMenu->addAction(QStringLiteral("导出 CSV…"), this, &MainWindow::exportSession);
+    sessionCsvAction_->setObjectName(QStringLiteral("sessionExportCsvAction"));
+    sessionCsvAction_->setEnabled(hasCsvSource());
+    return sessionCsvAction_;
+}
 void MainWindow::addArchiveSearchAction(QMenu *sessionMenu) {
     // The ordinary device-first menu and the isolated example have separate
     // menu builders. Each window owns exactly one shared-command entry.
@@ -4115,11 +4126,13 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
     connect(exportCsv_, &QPushButton::clicked, this, &MainWindow::exportSession);
 }
 void MainWindow::updateReplayControls() {
+    const bool canExport = hasCsvSource();
+    if (sessionCsvAction_) sessionCsvAction_->setEnabled(canExport);
     if (!replayBar_ || !timeline_)
         return;
     const bool on = hub_->replayMode();
     auto *transport = static_cast<ReplayTransportStrip *>(replayBar_);
-    transport->setReplayActive(on);
+    transport->setReplayActive(on, canExport);
     const bool canPlay = canToggleReplayPlayback();
     playReplay_->setEnabled(canPlay);
     if (replayPlayAction_) replayPlayAction_->setEnabled(canPlay);
@@ -4176,6 +4189,10 @@ void MainWindow::updateReplayControls() {
 void MainWindow::exportSession() {
     if (property("csvExportInProgress").toBool()) {
         statusBar()->showMessage(QStringLiteral("已有 CSV 导出正在进行，请在进度窗口查看或取消。"), 4000);
+        return;
+    }
+    if (!hasCsvSource()) {
+        statusBar()->showMessage(QStringLiteral("回放来源已失效，请重新打开并校验后再导出 CSV。"), 5000);
         return;
     }
     const QPointer<MainWindow> owner(this);

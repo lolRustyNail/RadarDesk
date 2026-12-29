@@ -260,14 +260,14 @@ void ReplayTransportStrip::applyDensity() {
 void ReplayTransportStrip::applyCommandState() {
     previous_->setEnabled(active_ && previousTarget_);
     next_->setEnabled(active_ && nextTarget_);
-    export_->setEnabled(active_);
+    export_->setEnabled(active_ && exportSourceAvailable_);
     previousAction_->setEnabled(active_ && previousTarget_);
     nextAction_->setEnabled(active_ && nextTarget_);
-    exportAction_->setEnabled(active_);
+    exportAction_->setEnabled(active_ && exportSourceAvailable_);
     more_->setEnabled(active_);
 }
-void ReplayTransportStrip::setReplayActive(bool active) {
-    if (active == active_)
+void ReplayTransportStrip::setReplayActive(bool active, bool exportSourceAvailable) {
+    if (active == active_ && exportSourceAvailable == exportSourceAvailable_)
         return;
     if (!active) {
         closeMenu(false);
@@ -275,6 +275,7 @@ void ReplayTransportStrip::setReplayActive(bool active) {
         previousTarget_ = nextTarget_ = 0;
     }
     active_ = active;
+    exportSourceAvailable_ = exportSourceAvailable;
     applyCommandState();
     if (active)
         applyDensity();

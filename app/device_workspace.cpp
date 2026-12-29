@@ -399,7 +399,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *sessionDivider=session->addSeparator();
     addArchiveSearchAction(session);
     auto *recover= session->addAction(QStringLiteral("恢复中断记录…"),this,&MainWindow::chooseRecoverTrace);
-    auto *exportCsv=session->addAction(QStringLiteral("导出 CSV…"),this,&MainWindow::exportSession);
+    auto *exportCsv=addSessionCsvAction(session);
     session->addAction(QStringLiteral("故障片段…"),this,&MainWindow::exportFaultWindow)->setShortcut(QKeySequence("Ctrl+Shift+F"));
     addReplayPlayAction(session);
     auto *help=menuBar()->addMenu(QStringLiteral("帮助"));
