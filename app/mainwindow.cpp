@@ -5041,8 +5041,10 @@ void MainWindow::refreshHealth() {
                        "style='background:%2;color:%3;padding:6px'>%4 · 主机近期开收 %5 事件/s</p><table "
                        "width='100%' cellspacing='0'>")
             .arg(p.text.name(), p.infoFill.name(), p.infoText.name(),
-                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 正常模式")
-                                                                        : QStringLiteral("ZLG 只听模式"))
+                 hub_->externalCanActive() ? (!canDevicePanel_ || !canDevicePanel_->isReceiving()
+                                                   ? QStringLiteral("ZLG 占用 · 尚未确认接收")
+                                                   : hub_->externalCanTxMode() ? QStringLiteral("ZLG 正常模式")
+                                                                               : QStringLiteral("ZLG 只听模式"))
                  : hub_->isMockRunning()
                      ? QStringLiteral("Mock 目标 %1 帧/s").arg(hub_->mockRate())
                      : (hub_->mockAllowed() ? QStringLiteral("合成工作台 · 未运行 Mock")
@@ -5555,8 +5557,12 @@ void MainWindow::updateModeBanner() {
     } else if (hub_->externalCanActive()) {
         const bool receiving = canDevicePanel_ && canDevicePanel_->isReceiving();
         const bool active = hub_->externalCanTxMode();
-        mode = active ? QStringLiteral("ZLG NORMAL MODE") : QStringLiteral("ZLG LISTEN-ONLY");
-        description = !receiving ? QStringLiteral("真实 CAN 占用/过渡或故障 · 禁止 Mock 与 TX，等待明确关闭")
+        // The hub reserves its requested mode before the backend opens and
+        // keeps that reservation through stopping or failed cleanup. Only a
+        // confirmed receiving controller justifies naming a live bus mode.
+        mode = !receiving ? QStringLiteral("ZLG OCCUPIED")
+                          : active ? QStringLiteral("ZLG NORMAL MODE") : QStringLiteral("ZLG LISTEN-ONLY");
+        description = !receiving ? QStringLiteral("真实 CAN 占用 · 尚未确认接收 · 禁止 Mock 与 TX")
                     : active ? QStringLiteral("正常模式 · 手动单发 / Console · SDK 接受不代表送达")
                              : QStringLiteral("只听模式 · 硬件同步和丢帧情况未知");
         status = !receiving ? QStringLiteral("ZLG 占用")
