@@ -5,6 +5,13 @@
 #include "app/update_dialog.h"
 #endif
 #include "tests/bookmark_identity_fixture.h"
+#include "tests/dense_replay_fixture.h"
+#include "ui/free_workspace_canvas.h"
+#include "ui/trace_terminal.h"
+#include "ui/tx_panel.h"
+#include "ui/signal_scope.h"
+#include <QMdiSubWindow>
+#include <functional>
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -33,6 +40,8 @@
 #include <QWindow>
 #include <QStatusBar>
 #include <QSlider>
+#include <QStyleOptionSlider>
+#include <QStyle>
 #include <QWheelEvent>
 
 namespace rd {
@@ -968,5 +977,290 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
         return 1;
     qInfo() << "Bookmark source GUI passed" << n;
     return 0;
+}
+
+int runDenseBookmarkBoundaryProbe(MainWindow &w,const QString &screens) {
+    namespace dense=dense_replay_fixture;
+    QTemporaryDir tmp;
+    QString why;
+    int checks=0;
+    const auto check=[&](bool value,const QString &message){
+        qInfo().noquote()<<(value?"PASS":"FAIL")<<++checks<<message<<(value?QString{}:why);
+        return value;
+    };
+    const int Count=dense::Count;
+    const qint64 clusterTime=dense::ClusterNs;
+    const auto mode=w.width()<=900?dense::Timeline::FinalCluster:dense::Timeline::TrailingTime;
+    const auto path=tmp.filePath("equal-time-dense.jsonl"), projectPath=tmp.filePath("dense-mark.rdp"),
+               replacementPath=tmp.filePath("colliding-replacement.jsonl");
+    if(!check(tmp.isValid()&&dense::write(path,mode),"independent dense synthetic fixture"))return 1;
+    const auto identity=fx::sha(path);
+    const quint64 target=dense::seq(1);
+    const auto markerKey=QStringLiteral("mark:%1").arg(target);
+    auto *tree=w.findChild<QTreeWidget *>("projectTree");
+    auto *add=w.findChild<QAction *>("workspaceBookmarkAction");
+    auto *play=w.findChild<QPushButton *>("replayPlayPause");
+    auto *slider=w.findChild<QSlider *>("replayPosition");
+    const auto waitFor=[&](const std::function<bool()> &condition,int ms) {
+        QElapsedTimer elapsed;elapsed.start();
+        while(!condition()&&elapsed.elapsed()<ms)pump(20);
+        return condition();
+    };
+    int physicalTx=0;QObject lifetime;
+    QObject::connect(w.hub(),&EventHub::physicalCanTxRequested,&lifetime,[&](quint64,const QString &,const CanPacket &){++physicalTx;});
+    w.setWorkspaceFreeLayout(true);
+    if(!check(tree&&add&&play&&slider&&w.openReplayAt(path,&why)&&w.bindWorkspaceView("trace","replay:CAN0",&why)&&
+              EventHub::replayFileSha256(w.hub()->replayArchive())==identity&&w.hub()->replayArchiveEventCount()==Count&&
+              !w.hub()->retainedEventTime(target).has_value()&&active(w),
+              "strict validated 30000 records at identical legal time, early exact raw frame beyond EOF cache"))return 1;
+    w.showWorkspaceView("trace");pump(40);
+    slider->setFocus();
+    for(auto t:{QEvent::KeyPress,QEvent::KeyRelease}){
+        QKeyEvent e(t,Qt::Key_Home,Qt::NoModifier);QApplication::sendEvent(slider,&e);
+    }
+    if(!check(waitFor([&]{return w.hub()->replayPositionNs()==0&&play->isEnabled();},5000)&&
+              w.hub()->replayCursorIndex()==1&&!w.hub()->retainedEventTime(target).has_value(),
+              "native slider starts before dense same-time cluster"))return 1;
+    bool haltedForMark=false;
+    const auto earlyPause=QObject::connect(w.hub(),&EventHub::eventBatch,&lifetime,[&](const QVector<RawEvent> &batch) {
+        if(haltedForMark||!w.hub()->replayPlaying())return;
+        if(std::none_of(batch.cbegin(),batch.cend(),[&](const RawEvent &r){return r.seq==target&&r.monoNs==clusterTime;}))return;
+        const auto pt=play->rect().center();
+        for(auto t:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+            QMouseEvent e(t,QPointF(pt),QPointF(play->mapToGlobal(pt)),Qt::LeftButton,
+                          t==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(play,&e);
+        }
+        haltedForMark=!w.hub()->replayPlaying();
+    });
+    if(!check(hit(play,play->rect().center())&&waitFor([&]{return haltedForMark;},5000)&&
+              w.hub()->replayCursorIndex()<Count&&w.hub()->retainedEventTime(target)==clusterTime&&
+              (mode!=dense::Timeline::FinalCluster || w.hub()->replayPositionNs()==w.hub()->replayDurationNs()),
+              "actual Play then actual Pause during first containing batch retains early dense frame"))return 1;
+    QObject::disconnect(earlyPause);
+    if(!check(traceRow(w,target),"actual visible Trace row click selects early frame #10, never guessed by time"))return 1;
+    add->trigger();pump();
+    const QPointer<QWidget> originPane=w.findChild<QWidget *>("workspacePane_trace");
+    if(!check(item(tree,markerKey)&&originPane&&w.addWorkspaceView(ViewKind::Trace,"denseother","Other Trace",nullptr,&why)&&
+                w.bindWorkspaceView("denseother","replay:CAN0",&why),
+              "exact bookmark plus independent same-channel second Trace"))return 1;
+    w.showWorkspaceView("denseother");pump(40);
+    const auto filterFor=[&]() -> QLineEdit* {
+        auto *pane=w.findChild<QWidget *>("workspacePane_denseother");
+        return pane?pane->findChild<QLineEdit *>("traceIdFilter"):nullptr;
+    };
+    auto *otherFilter=filterFor();
+    if(!check(otherFilter,"other actual Trace filter"))return 1;
+    otherFilter->setText("0x400");pump(150);
+    if(!check(w.saveProject(projectPath,&why)&&marks(projectPath).size()==1,
+              "explicit save retains source instance, independent filter and exact archive bookmark"))return 1;
+    const auto persisted=marks(projectPath).at(0).toObject();
+    const auto projectBytes=fx::bytes(projectPath);
+    if(!check(persisted.value("seq").toString().toULongLong()==target&&persisted.value("monoNs").toString().toLongLong()==clusterTime&&
+              persisted.value("recordSha256").toString().toLatin1()==identity.toHex()&&persisted.value("sourceView").toString()=="trace",
+              "persisted exact sparse sequence, original source timestamp and complete verified file SHA"))return 1;
+
+    auto *originWindow=w.workspaceFreeCanvas()?w.workspaceFreeCanvas()->window("trace"):nullptr;
+    if(!check(originWindow,"original native free-window instance"))return 1;
+    originWindow->close();pump(40);
+    if(!check(!w.workspaceViewVisible("trace")&&w.workspaceViewVisible("denseother"),"close only original Trace; keep other filtered view"))return 1;
+    if(!check(hit(play,play->rect().center())&&waitFor([&]{return !w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==Count;},20000)&&
+              !w.hub()->retainedEventTime(target).has_value()&&item(tree,markerKey)&&active(w),
+              "resume naturally evicts only raw cache entry; exact bookmark remains in current archive"))return 1;
+    const auto archive=w.hub()->replayArchive();
+    RawEvent verified;
+    if(!check(EventHub::inspectReplayEvent(archive,target,clusterTime,&verified,&why)&&verified.seq==target&&
+              verified.monoNs==clusterTime&&verified.can.id==0x456&&verified.can.data==QByteArray(1,char(0x5A)),
+              "independent indexed SHA-verified read proves early original event still exists with its exact bytes"))return 1;
+    if(!check(treeHit(tree,markerKey),"actual Explorer mouse click of the persisted earlier bookmark"))return 1;
+    pump(320);
+    const auto notice=w.statusBar()->currentMessage();
+    auto *pane=w.findChild<QWidget *>("workspacePane_trace");
+    auto *table=pane?pane->findChild<QTableView *>("traceTable"):nullptr;
+    const auto rows=table?table->selectionModel()->selectedRows():QModelIndexList{};
+    const bool selectedReal=std::any_of(rows.cbegin(),rows.cend(),[&](const QModelIndex &idx){
+        return idx.data(Qt::UserRole+1).toULongLong()==target;
+    });
+    qInfo().noquote()<<"DENSE BOOKMARK actual cursor/retained/selected/table/notice"
+                     <<w.hub()->replayCursorIndex()<<w.hub()->retainedEventTime(target).has_value()<<w.selectedSeq()<<selectedReal<<notice;
+    RawEvent after;
+    if(!check(w.hub()->replayArchive()==archive&&fx::sha(path)==identity&&fx::bytes(projectPath)==projectBytes&&
+              item(tree,markerKey)&&EventHub::inspectReplayEvent(archive,target,clusterTime,&after,&why)&&
+              after.seq==verified.seq&&after.monoNs==verified.monoNs&&after.can.id==verified.can.id&&after.can.data==verified.can.data&&
+              active(w)&&!physicalTx,
+              "navigation did not rewrite archived or project bytes, change archive identity or send traffic"))return 1;
+    if(!screens.isEmpty()){QDir().mkpath(screens);w.grab().save(QDir(screens).filePath("dense-bookmark-probe.png"));}
+    const auto otherHasTarget=[&] {
+        auto *otherPane=w.findChild<QWidget *>("workspacePane_denseother");
+        auto *other=otherPane?otherPane->findChild<QTableView *>("traceTable"):nullptr;
+        if(!other)return true;
+        const auto rows=other->selectionModel()->selectedRows();
+        return std::any_of(rows.cbegin(),rows.cend(),[&](const QModelIndex &idx){return idx.data(Qt::UserRole+1).toULongLong()==target;});
+    };
+    const bool located=w.hub()->retainedEventTime(target)==clusterTime&&w.selectedSeq()==target&&selectedReal;
+    if(!check(located&&w.hub()->replayCursorIndex()==2&&w.hub()->replayPositionNs()==clusterTime-dense::FirstNs&&
+              !w.hub()->replayCursorIndexConfirmed()&&w.hub()->snapshot().size()==2,
+              "exact earlier same-time bookmark locates original frame at exclusive ordinal, no substitute or fabricated time"))return 1;
+    if(!check(originPane==pane&&w.workspaceViewVisible("trace")&&filterFor()&&filterFor()->text()=="0x400"&&!otherHasTarget(),
+              "same original Trace instance reopens; other Trace filter and local selection remain independent"))return 1;
+    // At an ordinal-specific prefix, the rounded time thumb can already be
+    // at Home (trailing-time fixture) or End (final-time fixture). Explicit
+    // ordinary time navigation still means the original inclusive boundary.
+    const bool atEnd=mode==dense::Timeline::FinalCluster;
+    const int endpoint=atEnd?slider->maximum():slider->minimum();
+    const quint64 expectedPrefix=atEnd?quint64(Count):quint64(1);
+    const auto endpointTime=atEnd?w.hub()->replayDurationNs():qint64(0);
+    const int endpointKey=atEnd?Qt::Key_End:Qt::Key_Home;
+    const auto keyEndpoint=[&] {
+        slider->setFocus();
+        for(auto t:{QEvent::KeyPress,QEvent::KeyRelease}) {
+            QKeyEvent e(t,endpointKey,Qt::NoModifier);QApplication::sendEvent(slider,&e);
+        }
+    };
+    const auto mouseEndpoint=[&] {
+        QStyleOptionSlider opt;opt.initFrom(slider);opt.orientation=slider->orientation();
+        opt.minimum=slider->minimum();opt.maximum=slider->maximum();
+        opt.sliderValue=slider->value();opt.sliderPosition=slider->sliderPosition();
+        const auto pos=slider->style()->subControlRect(QStyle::CC_Slider,&opt,QStyle::SC_SliderHandle,slider).center();
+        QMouseEvent press(QEvent::MouseButtonPress,QPointF(pos),QPointF(slider->mapToGlobal(pos)),
+                          Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(slider,&press);
+        const bool down=slider->isSliderDown();
+        QMouseEvent release(QEvent::MouseButtonRelease,QPointF(pos),QPointF(slider->mapToGlobal(pos)),
+                            Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(slider,&release);
+        return down&&!slider->isSliderDown();
+    };
+    const auto ordinaryEndpoint=[&] {return w.hub()->replayCursorIndexConfirmed()&&
+        w.hub()->replayCursorIndex()==expectedPrefix&&w.hub()->replayPositionNs()==endpointTime&&
+        !w.hub()->retainedEventTime(target).has_value()&&item(tree,markerKey);};
+    const auto partialTarget=[&] {return w.hub()->replayCursorIndex()==2&&!w.hub()->replayCursorIndexConfirmed()&&
+        w.hub()->retainedEventTime(target)==clusterTime&&slider->value()==endpoint;};
+    class ProgressCount final:public QObject {
+      public:
+        int shown=0;
+        bool eventFilter(QObject *obj,QEvent *e) override {
+            if(e->type()==QEvent::Show&&obj->objectName()=="indexedReplayProgress"&&qobject_cast<QDialog *>(obj))
+                ++shown;
+            return false;
+        }
+    } progressCount;
+    qApp->installEventFilter(&progressCount);
+    if(!check(partialTarget(),"exact partial ordinal shares an unchanged rounded time slider endpoint"))return 1;
+    keyEndpoint();
+    if(!check(waitFor(ordinaryEndpoint,5000)&&progressCount.shown==1,
+              "same-value actual keyboard Home/End restores inclusive prefix with exactly one indexed task"))return 1;
+    int duplicateResets=0;
+    const auto duplicateWatch=QObject::connect(w.hub(),&EventHub::reset,&lifetime,[&]{++duplicateResets;});
+    keyEndpoint();pump(260);
+    if(!check(ordinaryEndpoint()&&!duplicateResets&&progressCount.shown==1,
+              "same endpoint command when fully confirmed never repeats indexed work"))return 1;
+    if(!check(treeHit(tree,markerKey)&&partialTarget(),"actual bookmark remains independently reachable after ordinary endpoint"))return 1;
+    const auto beforeMouse=progressCount.shown;
+    if(!check(mouseEndpoint()&&waitFor(ordinaryEndpoint,5000)&&progressCount.shown==beforeMouse+1,
+              "same-value actual mouse handle restores inclusive prefix with exactly one indexed task"))return 1;
+    const auto confirmedResets=duplicateResets;
+    const auto confirmedProgress=progressCount.shown;
+    if(!check(mouseEndpoint(),"actual mouse handle accepts repeated confirmed endpoint gesture"))return 1;
+    pump(260);
+    if(!check(ordinaryEndpoint()&&duplicateResets==confirmedResets&&progressCount.shown==confirmedProgress,
+              "confirmed same-value mouse release creates no extra async seek or progress task"))return 1;
+    qApp->removeEventFilter(&progressCount);
+    QObject::disconnect(duplicateWatch);
+    if(!check(treeHit(tree,markerKey)&&partialTarget(),"exact earlier bookmark remains usable after time-prefix restoration"))return 1;
+
+    auto *leave=w.findChild<QAction *>("workspaceReplayAction");
+    if(!check(leave&&leave->isEnabled()&&w.hub()->replayMode(),"actual replay exit action before opening saved project"))return 1;
+    leave->trigger();pump(50);
+    if(!check(!w.hub()->replayMode()&&active(w)&&
+              w.openProject(projectPath,&why)&&!w.hub()->replayMode()&&active(w)&&
+              w.openReplayAt(path,&why)&&w.bindWorkspaceView("trace","replay:CAN0",&why)&&
+              w.bindWorkspaceView("denseother","replay:CAN0",&why)&&item(tree,markerKey)&&
+              !w.hub()->retainedEventTime(target),"explicit project reopen then original archive restores bookmark identity, not playback/device activation"))return 1;
+    // A different verified archive can have the exact same sequence and time.
+    // The queued old preparation is intentionally stale when its actual
+    // progress dialog is shown; never commit the old result or select by IDs.
+    QFile alternative(replacementPath);
+    const auto alternate=fx::line({{"type","radardesk"},{"schema",1},{"source","mock"}})+
+        fx::line({{"type","event"},{"seq",QString::number(target)},{"monoNs",QString::number(clusterTime)},
+                  {"channel","CAN0"},{"serial",false},{"tx",false},{"note","SYNTHETIC COLLIDING REPLACEMENT"},{"id",0x457},{"fd",false},
+                  {"extended",false},{"brs",false},{"data64","aw=="}});
+    if(!check(alternative.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&alternative.write(alternate)==alternate.size(),
+              "separate same-sequence/time but different-byte synthetic archive"))return 1;
+    alternative.close();
+    const auto replacement=EventHub::prepareReplay(replacementPath,&why);
+    if(!check(bool(replacement)&&EventHub::replayFileSha256(replacement)!=identity,"verify distinct replacement identity"))return 1;
+    class ReplaceDuringLocate final:public QObject {
+       public:
+        MainWindow *w=nullptr;EventHub::ReplayArchivePtr replacement;bool switched=false;
+        bool eventFilter(QObject *obj,QEvent *e) override {
+            auto *d=qobject_cast<QDialog *>(obj);
+            if(!switched&&e->type()==QEvent::Show&&d&&d->objectName()=="indexedReplayProgress"){
+                QString error;
+                switched=w->hub()->installPreparedReplay(replacement,&error);
+            }
+            return false;
+        }
+    } replace;
+    replace.w=&w;replace.replacement=replacement;
+    qApp->installEventFilter(&replace);
+    const bool clickedStale=treeHit(tree,markerKey);
+    qApp->removeEventFilter(&replace);pump(100);
+    const auto altRaw=w.hub()->snapshot();
+    if(!check(clickedStale&&replace.switched&&w.hub()->replayArchive()==replacement&&w.hub()->replayCursorIndex()==1&&
+              altRaw.size()==1&&altRaw[0].seq==target&&altRaw[0].monoNs==clusterTime&&altRaw[0].can.id==0x457&&
+              altRaw[0].can.data==QByteArray(1,char(0x6B))&&!item(tree,markerKey)&&active(w),
+              "actual pending exact tree navigation cannot commit old content into replacement scene with matching seq/time"))return 1;
+    // Real DBC decoding of the unique target leaves one sparse sample in
+    // the actual Curve when the same required resume naturally evicts its raw
+    // row. No injected fake sample and no extra whole recorded playback.
+    const auto dbcPath=tmp.filePath("dense-watch.dbc");
+    QFile dbc(dbcPath);
+    const QByteArray definition= "VERSION \"Synthetic dense exact sample\"\nNS_ :\nBS_:\nBU_: DemoHost DemoNode\n"
+        "BO_ 1110 Dense_Exact: 1 DemoHost\n SG_ ExactByte : 0|8@1+ (1,0) [0|255] \"\" DemoNode\n";
+    if(!check(dbc.open(QIODevice::WriteOnly|QIODevice::NewOnly)&&dbc.write(definition)==definition.size(),
+              "local synthetic DBC for only original 0x456 sample"))return 1;
+    dbc.close();
+    if(!check(w.txPanel()->loadDbc("CAN0",dbcPath,&why)&&w.addWatch("CAN0",0x456,false,"ExactByte"),
+              "explicit actual DBC watch configured before same exact replay"))return 1;
+    if(!check(w.openReplayAt(path,&why)&&w.bindWorkspaceView("trace","replay:CAN0",&why)&&
+              w.bindWorkspaceView("denseother","replay:CAN0",&why)&&item(tree,markerKey)&&
+              w.hideWorkspaceView("trace")&&treeHit(tree,markerKey)&&
+              w.hub()->replayCursorIndex()==2&&w.hub()->retainedEventTime(target)==clusterTime&&
+              w.workspaceViewVisible("trace")&&filterFor()&&filterFor()->text()=="0x400"&&!otherHasTarget(),
+              "after stale attempt, reopen exact original saved project target and restore only its source instance"))return 1;
+    w.showScope();pump(80);
+    auto *scope=w.findChild<SignalScope *>("signalScopePage");
+    auto *legend=scope?scope->findChild<QTableWidget *>("scopeLegend"):nullptr;
+    if(!check(scope&&scope->isVisible()&&legend&&legend->isVisible()&&scope->retainedSampleCount()==1&&
+               legend->item(0,4)&&legend->item(0,4)->data(Qt::UserRole).toULongLong()==target,
+              "exact bookmark rebuild decodes the real 0x456 sample into visible Curve"))return 1;
+    QVector<quint64> resumed;
+    const auto remaining=QObject::connect(w.hub(),&EventHub::eventBatch,&lifetime,[&](const QVector<RawEvent>& batch){
+        for(const auto &r:batch)resumed.append(r.seq);
+    });
+    const bool played=hit(play,play->rect().center())&&waitFor([&]{return !w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==Count;},20000);
+    QObject::disconnect(remaining);
+    bool exactRemaining=played&&resumed.size()==Count-2;
+    for(qsizetype i=0;exactRemaining&&i<resumed.size();++i)exactRemaining=resumed[i]==dense::seq(int(i)+2);
+    if(!check(exactRemaining&&w.hub()->replayCursorIndexConfirmed()&&fx::sha(path)==identity&&
+              fx::bytes(projectPath)==projectBytes&&item(tree,markerKey)&&active(w)&&!physicalTx,
+              "real Play after exact bookmark consumes each remaining original frame exactly once, including equal final timestamp"))return 1;
+    if(!check(!w.hub()->retainedEventTime(target)&&scope->retainedSampleCount()==1&&legend->item(0,4)&&
+              legend->item(0,4)->data(Qt::UserRole).toULongLong()==target,
+              "same actual dense resume naturally evicts raw target but retains decoded exact Curve sample"))return 1;
+    legend->setCurrentCell(0,4);legend->setFocus(Qt::OtherFocusReason);
+    QKeyEvent curveReturn(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+    QApplication::sendEvent(legend,&curveReturn);
+    const bool exactCurve=waitFor([&]{return w.hub()->replayCursorIndex()==2;},5000)&&
+        w.hub()->retainedEventTime(target)==clusterTime&&w.selectedSeq()==target&&scope->isVisible()&&
+        w.hub()->replayPositionNs()==clusterTime-dense::FirstNs&&!w.hub()->replayCursorIndexConfirmed()&&
+        filterFor()&&filterFor()->text()=="0x400"&&!otherHasTarget()&&fx::sha(path)==identity&&
+        fx::bytes(projectPath)==projectBytes&&active(w)&&!physicalTx;
+    bool ok=check(exactCurve,"real Curve legend Return also locates same-time exact earlier ordinal without opening other filtered view or altering originals");
+    if(ok&&!screens.isEmpty())
+        ok=check(w.grab().save(QDir(screens).filePath("dense-curve-exact.png")),"actual Curve after exact sparse-sample navigation screenshot");
+    qInfo().noquote()<<"DENSE BOOKMARK PROBE"<<(ok?"ALL PASS":"FAILED");
+    return ok?0:1;
 }
 } // namespace rd

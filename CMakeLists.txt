@@ -245,6 +245,10 @@ if(BUILD_TESTING)
     add_test(NAME replay_csv_transaction_tests COMMAND replay_csv_transaction_tests)
     set_tests_properties(replay_csv_transaction_tests PROPERTIES TIMEOUT 120)
 
+    add_executable(replay_exact_seek_tests tests/replay_exact_seek_test.cpp tests/dense_replay_fixture.h)
+    target_link_libraries(replay_exact_seek_tests PRIVATE radardesk_core)
+    add_test(NAME replay_exact_seek_tests COMMAND replay_exact_seek_tests)
+    set_tests_properties(replay_exact_seek_tests PROPERTIES TIMEOUT 90)
     add_executable(replay_archive_find_tests tests/replay_archive_find_test.cpp tests/archive_find_fixture.h)
     target_link_libraries(replay_archive_find_tests PRIVATE radardesk_core)
     add_test(NAME replay_archive_find_tests COMMAND replay_archive_find_tests)
@@ -415,6 +419,12 @@ if(BUILD_TESTING)
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/bookmark-source-dark-150")
     set_tests_properties(bookmark_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
     set_tests_properties(bookmark_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
+    add_test(NAME bookmark_dense_boundary_gui COMMAND RadarDesk --bookmark-dense-boundary-probe --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/dense-bookmark-light")
+    add_test(NAME bookmark_dense_boundary_hidpi COMMAND RadarDesk --bookmark-dense-boundary-probe --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/dense-bookmark-dark")
+    set_tests_properties(bookmark_dense_boundary_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
+    set_tests_properties(bookmark_dense_boundary_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME rx_flag_provenance_ui COMMAND RadarDesk --rx-flag-provenance-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/rx-flags-provenance-light")
     add_test(NAME rx_flag_provenance_ui_hidpi COMMAND RadarDesk --rx-flag-provenance-audit --theme dark --font-size 11 --window-size 900x520

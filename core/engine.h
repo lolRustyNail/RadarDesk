@@ -230,6 +230,13 @@ class EventHub : public QObject {
     ReplaySources replaySources() const;
     static PreparedSeekPtr prepareReplaySeek(const ReplayArchivePtr &, qint64 relativeNs,
                                              QString *error = nullptr, ReplayCancel = {}, ReplayProgress = {});
+    // Exact original event navigation: the archive ordinal, not every event
+    // at its timestamp, determines the exclusive prefix. Missing identity and
+    // cancellation are not evidence of a corrupt recording.
+    enum class ExactSeekStatus { Prepared, Missing, Cancelled, ReadFailure };
+    static PreparedSeekPtr prepareExactReplaySeek(const ReplayArchivePtr &, quint64 seq, qint64 monoNs,
+                                                  ExactSeekStatus *status = nullptr, QString *error = nullptr,
+                                                  ReplayCancel = {}, ReplayProgress = {});
     bool applyPreparedReplaySeek(const PreparedSeekPtr &, QString *error = nullptr);
     void rejectPreparedReplayRead(const ReplayArchivePtr &, const QString &reason);
     bool loadReplay(const QString &path, QString *error = nullptr);
@@ -252,7 +259,9 @@ class EventHub : public QObject {
     qint64 replayStartNs() const;
     qint64 replayPositionNs() const;
     // Whether totalCount() is the verified record-count prefix at the current
-    // replay time. A bounded seek still publishes only its retained suffix;
+    // replay time. Exact ordinal navigation can intentionally stop before
+    // later records at the same timestamp; this also leaves confirmation false.
+    // A bounded seek still publishes only its retained suffix;
     // this flag never claims that all of that prefix reached an analysis view.
     bool replayCursorIndexConfirmed() const;
     void setReplaySpeed(double);

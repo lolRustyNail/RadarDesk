@@ -1718,6 +1718,9 @@ struct EventHub::PreparedSeek {
     ReplayArchivePtr archive;
     qint64 position = 0, bytes = 0;
     quint64 index = 0;
+    // For exact ordinal seeks, the confirmed prefix may stop before others
+    // at the same original timestamp. Do not imply complete time coverage.
+    bool timePrefixConfirmed = true;
     QVector<RawEvent> rows;
 };
 
@@ -2127,6 +2130,45 @@ EventHub::ReplayCanSearchResultPtr EventHub::findReplayCan(const ReplayArchivePt
     if (cancelled()) return finish(ReplayMatchStatus::Cancelled);
     return finish(ReplayMatchStatus::NotFound);
 }
+namespace {
+bool prepareBoundedReplayHistory(const EventHub::ReplayArchivePtr &a,QFile &f,EventHub::PreparedSeek &out,
+                                 QString *error,const EventHub::ReplayCancel &cancel,
+                                 const EventHub::ReplayProgress &progress,bool *wasCancelled = nullptr) {
+    if (wasCancelled) *wasCancelled = false;
+    QVector<RawEvent> events;
+    bool done = false;
+    for (int n = out.index ? a->blockForIndex(out.index - 1) : -1; n >= 0 && !done; --n) {
+        if (cancel && cancel()) {
+            if (wasCancelled) *wasCancelled = true;
+            fail(error, "Replay seek cancelled");
+            return false;
+        }
+        if (!a->readBlock(f, n, events, error))
+            return false;
+        const auto k = a->blocks[n].firstIndex;
+        for (qsizetype i = qsizetype(qMin(out.index - k, quint64(events.size()))); i > 0;) {
+            auto &e = events[--i];
+            const auto bytes = eventBytes(e);
+            if (out.rows.size() >= HistoryLimit || bytes > HistoryByteLimit - out.bytes) {
+                done = true;
+                break;
+            }
+            out.rows.append(std::move(e));
+            out.bytes += bytes;
+        }
+        if (progress)
+            progress(out.rows.size(), qMin(out.index, quint64(HistoryLimit)));
+    }
+    std::reverse(out.rows.begin(), out.rows.end());
+    if (cancel && cancel()) {
+        if (wasCancelled) *wasCancelled = true;
+        fail(error, "Replay seek cancelled");
+        return false;
+    }
+    return true;
+}
+} // namespace
+
 EventHub::PreparedSeekPtr EventHub::prepareReplaySeek(const ReplayArchivePtr &a, qint64 pos, QString *error,
                                                       ReplayCancel cancel, ReplayProgress progress) {
     if (error)
@@ -2147,34 +2189,75 @@ EventHub::PreparedSeekPtr EventHub::prepareReplaySeek(const ReplayArchivePtr &a,
     }
     if (!a->timeIndex(f, a->firstNs + out->position, true, out->index, error))
         return {};
-    QVector<RawEvent> events;
-    bool done = false;
-    for (int n = out->index ? a->blockForIndex(out->index - 1) : -1; n >= 0 && !done; --n) {
-        if (cancel && cancel()) {
-            fail(error, "Replay seek cancelled");
-            return {};
-        }
-        if (!a->readBlock(f, n, events, error))
-            return {};
-        const auto k = a->blocks[n].firstIndex;
-        for (qsizetype i = qsizetype(qMin(out->index - k, quint64(events.size()))); i > 0;) {
-            auto &e = events[--i];
-            const auto bytes = eventBytes(e);
-            if (out->rows.size() >= HistoryLimit || bytes > HistoryByteLimit - out->bytes) {
-                done = true;
-                break;
-            }
-            out->rows.append(std::move(e));
-            out->bytes += bytes;
-        }
-        if (progress)
-            progress(out->rows.size(), qMin(out->index, quint64(HistoryLimit)));
-    }
-    std::reverse(out->rows.begin(), out->rows.end());
-    if (cancel && cancel()) {
+    if (!prepareBoundedReplayHistory(a,f,*out,error,cancel,progress))
+        return {};
+    return out;
+}
+EventHub::PreparedSeekPtr EventHub::prepareExactReplaySeek(const ReplayArchivePtr &a,quint64 seq,qint64 ns,
+                                                           ExactSeekStatus *status,QString *error,
+                                                           ReplayCancel cancel,ReplayProgress progress) {
+    if (error) error->clear();
+    const auto outcome = [status](ExactSeekStatus s) { if(status)*status=s; };
+    const auto canceled = [&] {
+        if (!cancel || !cancel()) return false;
+        outcome(ExactSeekStatus::Cancelled);
         fail(error, "Replay seek cancelled");
+        return true;
+    };
+    const auto missing = [&] {
+        outcome(ExactSeekStatus::Missing);
+        fail(error, QStringLiteral("当前记录不存在这个原始序号与纳秒时标"));
+        return PreparedSeekPtr{};
+    };
+    if (canceled()) return {};
+    if (!a || !seq || ns<a->firstNs || ns>a->lastNs) return missing();
+    const auto it=std::lower_bound(a->blocks.cbegin(),a->blocks.cend(),seq,
+                                  [](const auto &b,quint64 target){return b.lastSeq<target;});
+    if(it==a->blocks.cend()||seq<it->firstSeq||ns<it->firstNs||ns>it->lastNs) return missing();
+    QFile f;
+    QVector<RawEvent> rows;
+    // Re-open the verified archive and verify the exact target block bytes.
+    if(!a->open(f,error)||!a->readBlock(f,int(it-a->blocks.cbegin()),rows,error)) {
+        outcome(ExactSeekStatus::ReadFailure);
         return {};
     }
+    if(canceled()) return {};
+    const auto target=std::lower_bound(rows.cbegin(),rows.cend(),seq,
+                                      [](const RawEvent &e,quint64 s){return e.seq<s;});
+    if(target==rows.cend()||target->seq!=seq||target->monoNs!=ns)return missing();
+    auto out=std::make_shared<PreparedSeek>();
+    out->archive=a;
+    out->position=ns-a->firstNs;
+    out->index=it->firstIndex+quint64(target-rows.cbegin())+1;
+    rows.clear();
+    // Compute the usual inclusive time boundary separately. When more
+    // original frames share this time the cursor is intentionally earlier
+    // than that boundary, not a verified full prefix through this time.
+    quint64 inclusive=0;
+    if(!a->timeIndex(f,ns,true,inclusive,error)) {
+        outcome(ExactSeekStatus::ReadFailure);
+        return {};
+    }
+    if(canceled())return {};
+    if(inclusive<out->index) {
+        outcome(ExactSeekStatus::ReadFailure);
+        fail(error,QStringLiteral("原始事件序号与档案时间索引不一致"));
+        return {};
+    }
+    out->timePrefixConfirmed=out->index==inclusive;
+    bool historyCancelled=false;
+    if(!prepareBoundedReplayHistory(a,f,*out,error,cancel,progress,&historyCancelled)){
+        outcome(historyCancelled?ExactSeekStatus::Cancelled:ExactSeekStatus::ReadFailure);
+        return {};
+    }
+    if(out->rows.isEmpty()||out->rows.last().seq!=seq||out->rows.last().monoNs!=ns){
+        // Never substitute a nearby frame, even if a future per-event budget
+        // could exclude the target. This is not evidence of corrupt bytes.
+        outcome(ExactSeekStatus::Missing);
+        fail(error,QStringLiteral("目标原始事件超出当前有界历史容量"));
+        return {};
+    }
+    outcome(ExactSeekStatus::Prepared);
     return out;
 }
 void EventHub::commitPreparedSeek(const PreparedSeek &s) {
@@ -2190,9 +2273,10 @@ void EventHub::commitPreparedSeek(const PreparedSeek &s) {
         m_history.enqueue(e);
     for (qsizetype i = 0; i < s.rows.size(); i += BatchLimit)
         emit eventBatch(s.rows.mid(i, BatchLimit));
-    // PreparedSeek.index is the validated exact prefix count at this time;
-    // only the bounded suffix above was actually delivered to each view.
-    m_replayCursorIndexConfirmed = true;
+    // The ordinal prefix is exact; only the bounded suffix was delivered.
+    // Exact-event navigation may intentionally stop within an equal-time
+    // group, so the time-position prefix is not yet completely observed.
+    m_replayCursorIndexConfirmed = s.timePrefixConfirmed;
     emit replayPositionChanged(m_position, m_duration);
 }
 bool EventHub::installPreparedReplay(const ReplayArchivePtr &a, QString *error) {
@@ -2302,7 +2386,9 @@ void EventHub::playReplay() {
     // rebuild the retained scene just to discover that time cannot advance.
     if (!m_replay || m_playing || !m_replayArchive || !m_replayArchive->count || m_duration <= 0)
         return;
-    if (m_position >= m_duration)
+    // An exact bookmark (or paused bounded batch) can be at the final time
+    // while later equal-time original ordinals remain. Only true EOF restarts.
+    if (m_position >= m_duration && m_replayIndex >= m_replayArchive->count)
         seekReplay(0);
     if (!m_replayArchive || m_duration == 0)
         return;
