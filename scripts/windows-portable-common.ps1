@@ -131,3 +131,26 @@ function Assert-PortableTlsEvidence([string]$Text, [string]$Folder) {
         Write-Host "PASS: native Schannel plugin actual load: $line"
     }
 }
+
+# Validate the actual native app output, not just a canned success sentence.
+# New checks may increase the count; removing any existing floor, behavioral
+# marker, or evidence line cannot silently make a package qualify.
+function Assert-PortableWorkspaceEvidence([string]$Text) {
+    $lines = @($Text -split '\r?\n' | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ })
+    $passes = @($lines | Where-Object { $_ -clike 'PASS *' })
+    $summaries = @($lines | Where-Object { $_ -clike 'DEVICE WORKSPACE checks *' })
+    $required = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../tests/fixtures/windows-workspace-required.txt'))
+    if ($required.Count -lt 64 -or @($required | Sort-Object -Unique).Count -ne $required.Count -or
+        $passes.Count -lt $required.Count -or @($passes | Sort-Object -Unique).Count -ne $passes.Count -or
+        $summaries.Count -ne 1 -or $summaries[0] -cne "DEVICE WORKSPACE checks $($passes.Count) ALL PASS" -or
+        $lines[-1] -cne $summaries[0] -or @($lines | Where-Object { $_ -cmatch '^FAIL(?:\s|$)' }).Count) {
+        throw 'Incomplete native workspace assertion count or failure.'
+    }
+    # All baseline checkpoints, in execution order. Additional distinct
+    # assertions are allowed; fabricated filler cannot replace an old one.
+    $next = 0
+    foreach ($line in $passes) {
+        if ($next -lt $required.Count -and $line -ceq ('PASS ' + $required[$next])) { ++$next }
+    }
+    if ($next -ne $required.Count) { throw "Missing native workspace evidence: $($required[$next])" }
+}

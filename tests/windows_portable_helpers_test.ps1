@@ -63,3 +63,20 @@ Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"sch
 Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"C:/other/tls/qschannelbackend.dll`" loaded library") $Scratch } 'outside the tested'
 Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"openssl`" PASS`nqt.core.library: `"$pluginPath`" loaded library") $Scratch } 'probe did not pass'
 Write-Host 'PASS: exact synthetic TLS loaded-library evidence and three rejection paths'
+
+# A real smoke gains assertions over time; keep evidence and count in sync.
+$records = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures/windows-workspace-required.txt') | ForEach-Object { "PASS $_" })
+$workspace = (@($records) + "DEVICE WORKSPACE checks $($records.Count) ALL PASS") -join "`r`n"
+Assert-PortableWorkspaceEvidence $workspace
+Assert-PortableWorkspaceEvidence ((@($records) + 'PASS extra check' + "DEVICE WORKSPACE checks $($records.Count + 1) ALL PASS") -join "`n")
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace("checks $($records.Count)","checks 63")) } 'assertion count'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace('PASS same saved profile restores local active draft without opening or authorizing','PASS unrelated check')) } 'Missing native workspace evidence'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace.Replace($records[2],$records[1])) } 'assertion count'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ("FAIL additional check`n" + $workspace) } 'assertion count'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace + "`n" + $workspace) } 'assertion count'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace + "`nPASS trailing result") } 'assertion count'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ($workspace + "`ntrailing unrelated run") } 'assertion count'
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence 'DEVICE WORKSPACE checks 64 ALL PASS' } 'assertion count'
+$reordered = @($records[1],$records[0]) + @($records[2..($records.Count-1)])
+Expect-PortableFailure { Assert-PortableWorkspaceEvidence ((@($reordered) + "DEVICE WORKSPACE checks $($records.Count) ALL PASS") -join "`n") } 'Missing native workspace evidence'
+Write-Host 'PASS: workspace count, required native checkpoints and rejected incomplete or mixed evidence'

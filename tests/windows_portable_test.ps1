@@ -224,13 +224,9 @@ try {
 $smoke = Invoke-PortableProbe (New-PortableProbe '--workspace-smoke --window-size 1366x768 --theme light' (Join-Path $Scratch 'smoke-profile')) 120000
 $smokeText = $smoke.Out + "`n" + $smoke.Err
 Write-Host $smokeText
-if ($smokeText -notmatch 'DEVICE WORKSPACE checks 63 ALL PASS' -or
-    $smokeText -notmatch 'apply safe UART draft offline' -or
-    $smokeText -notmatch 'clean normal workspace, zero configured devices and widgets') {
-    throw 'Missing complete native offline workbench/SerialPort result.'
-}
+Assert-PortableWorkspaceEvidence $smokeText
 if ((Get-PortableHash $runtimeIni) -cne $iniHash) { throw 'Actual GUI startup or software smoke altered the existing runtime INI.' }
 [IO.File]::Delete($runtimeIni) # remove only our disposable synthetic file
 Assert-PortableContents $extracted
 Assert-PortableContents $Package
-Write-Host 'PASS: portable native qwindows offline workspace 63 checks, existing runtime state preserved, original distribution unchanged.'
+Write-Host 'PASS: portable native qwindows offline workspace assertions verified, existing runtime state preserved, original distribution unchanged.'

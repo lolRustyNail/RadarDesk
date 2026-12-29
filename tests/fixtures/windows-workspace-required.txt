@@ -1,0 +1,64 @@
+clean normal workspace, zero configured devices and widgets
+native welcome visible and no default views
+normal Mock ingress disabled
+no synthetic TX drafts or DBC
+actual add-device dialog adds disconnected CAN profile
+device configuration open with hardware still disconnected
+apply safe CAN bitrates offline
+add disconnected serial profile
+add planned Ethernet placeholder
+only ZLG two CAN and serial one endpoint; Ethernet no adapter
+device/project tree exists
+actual add-widget dialog creates an unbound Trace
+apply safe UART draft offline
+add CLI independently
+add RX-only Log independently
+add UART independently
+add TX independently
+second Trace independently
+new widgets never bind by default
+same CAN0 simultaneously and independent source bindings
+incompatible source rejected atomically
+independent native source panes
+offline bindings no fake traffic or TX
+focus hides dock without dissolving independent binding
+focus restore preserves dock
+independent main control can move to native dock
+save v5 project
+read saved project
+v5 only configuration persisted
+CAN parameters saved without runtime state
+UART settings saved without TX permission
+removing device clears only its dependent widgets
+replacement never inherits old bindings
+restore project:
+restored exact configured endpoint identities
+restored project remains offline and locked
+safe CAN parameters restored; no connection
+UART settings restored to exact source
+dock presentation restored
+v5 empty CAN object and omitted UART settings retain safe offline defaults
+omitted UART profile does not inherit the old serial draft
+valid non-default CAN/UART project opens without restoring runtime flags
+restored CAN remains Listen-only with unchanged physical termination
+same saved profile restores local active draft without opening or authorizing
+retain a non-default Trace filter and an unarmed offline TX draft
+save current workspace before invalid project preflight
+native/dormant safe device formats round-trip exactly; no runtime keys saved
+atomic inner-format rejection: unsupported-can-bitrate
+atomic inner-format rejection: duplicate-can-index
+atomic inner-format rejection: malformed-can-array
+atomic inner-format rejection: invalid-uart-baud
+atomic inner-format rejection: fractional-uart-schema
+atomic inner-format rejection: missing-uart-parity
+save again after refused project loads
+all controls, layout, bindings, draft and safe device formats survive; original project files untouched
+duplicate singleton project rejected without replacing active registry
+remove/re-add fixed console lifecycle does not retain binding
+explicit normal-workspace replay opens a recorded synthetic fixture:
+recorded-channel selection transient; persisted physical binding unchanged and TX locked
+TX cannot bind a replay source
+return from replay keeps physical configuration offline and locked
+legacy project opens through explicit migration:
+legacy aliases do not manufacture physical sources or arm TX
+explicit separate synthetic acceptance remains independent

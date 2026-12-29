@@ -338,9 +338,7 @@ Assert-PortableTlsEvidence ($tls.Out + "`n" + $tls.Err) $installed
 $smoke = Run-App '--workspace-smoke --window-size 1366x768 --theme light' 'installed-smoke' 120000
 $smokeText = $smoke.Out + "`n" + $smoke.Err
 Write-Host $smokeText
-if ($smokeText -notmatch 'DEVICE WORKSPACE checks 63 ALL PASS' -or $smokeText -notmatch 'apply safe UART draft offline') {
-    throw 'Installed native offline workspace failed.'
-}
+Assert-PortableWorkspaceEvidence $smokeText
 if ($installedStateHash -and (Get-PortableHash $installedState) -cne $installedStateHash) {
     throw 'Installed software smoke modified the existing runtime INI.'
 }
