@@ -56,6 +56,7 @@
 #include <QAction>
 #include <QKeySequence>
 #include <QKeyEvent>
+#include <QContextMenuEvent>
 #include <QFileDialog>
 #include <QSaveFile>
 #include <QSet>
@@ -1324,6 +1325,12 @@ class TraceView final : public QTableView {
         viewport()->update();
     }
   protected:
+    bool event(QEvent *event) override {
+        return keyboardContext(event) || QTableView::event(event);
+    }
+    bool viewportEvent(QEvent *event) override {
+        return keyboardContext(event) || QTableView::viewportEvent(event);
+    }
     bool eventFilter(QObject *watched, QEvent *event) override {
         // Only measured after Qt finishes laying out the child header,
         // scroll bars and style frame. Resizes and live font/theme changes
@@ -1343,6 +1350,28 @@ class TraceView final : public QTableView {
         positionDetails();
     }
   private:
+    bool keyboardContext(QEvent *event) {
+        if (event->type() != QEvent::ContextMenu ||
+            static_cast<QContextMenuEvent *>(event)->reason() != QContextMenuEvent::Keyboard)
+            return false;
+        // Qt can deliver keyboard context with the pointer on another row
+        // or without any row coordinate. Operate on the current row only.
+        event->accept();
+        auto anchor = currentIndex();
+        if (!anchor.isValid()) return true;
+        if (isColumnHidden(anchor.column())) {
+            const auto columns = visibleTraceColumns(this);
+            if (columns.isEmpty()) return true;
+            anchor = model()->index(anchor.row(), columns.first());
+        }
+        scrollTo(anchor, QAbstractItemView::EnsureVisible);
+        const auto cell = visualRect(anchor).intersected(viewport()->rect());
+        // Reuse the existing row menu, with the exact selected row and the
+        // same strict source/generation checks. Mouse behavior is unchanged.
+        if (cell.isValid() && indexAt(cell.center()).row() == anchor.row())
+            emit customContextMenuRequested(cell.center());
+        return true;
+    }
     void scheduleDetailFit() {
         if (detailFitPending_ || !expanded_.isValid() || !details_ || details_->isHidden()) return;
         detailFitPending_ = true;
