@@ -28,6 +28,9 @@ class CanRxController final : public QObject {
     ~CanRxController() override;
     bool start(const CanRxConfig &, QString *error = nullptr);
     void requestStop();
+    // Forget only a completed, released session's display diagnostics. Never
+    // alter an active worker or a retained cleanup-failure reservation.
+    bool clearCompletedSessionDiagnostics();
     bool isBusy() const;
     bool isReceiving() const;
     bool activeSession() const;

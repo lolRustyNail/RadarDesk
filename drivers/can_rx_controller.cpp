@@ -214,6 +214,22 @@ void CanRxController::requestStop() {
     worker->cv.notify_all();
     setState(CanRxState::Stopping);
 }
+bool CanRxController::clearCompletedSessionDiagnostics() {
+    Q_ASSERT(QThread::currentThread() == thread());
+    // A failed close deliberately retains hub ownership even after its worker
+    // has finished. Resetting display diagnostics must never mask that fault,
+    // release ownership, reset the application's accounting or enable TX.
+    if (isBusy() || m_worker || m_thread.joinable() || m_destroying ||
+        !m_hub || m_hub->externalCanActive())
+        return false;
+    m_error.clear();
+    m_detail.clear();
+    m_counters = {};
+    m_accounted = 0;
+    setState(CanRxState::Idle);
+    emit countersChanged();
+    return true;
+}
 bool CanRxController::activeSession() const {
     return m_worker && m_worker->active;
 }
