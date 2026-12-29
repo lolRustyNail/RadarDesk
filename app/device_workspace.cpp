@@ -634,7 +634,11 @@ void MainWindow::chooseWorkspaceDevice() {
     QString created;connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
         QString e;const auto k=kind->currentIndex()==0?DeviceKind::Zlg200U:kind->currentIndex()==1?DeviceKind::Serial:DeviceKind::EthernetPlanned;
-        if(addWorkspaceDevice(k,name->text(),k==DeviceKind::Serial?port->text():QString(),index->value(),&created,&e))dialog.accept();
+        // Keep hidden values as dialog drafts only; registry identities must
+        // never contain fields belonging to a different transport.
+        const QString selectedPort=k==DeviceKind::Serial?port->text():QString();
+        const int selectedIndex=k==DeviceKind::Zlg200U?index->value():0;
+        if(addWorkspaceDevice(k,name->text(),selectedPort,selectedIndex,&created,&e))dialog.accept();
         else QMessageBox::warning(&dialog,QStringLiteral("无法添加"),warnText(e));
     });
     if(dialog.exec()==QDialog::Accepted) showWorkspaceDevice(created);
