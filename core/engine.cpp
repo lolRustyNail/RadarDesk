@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "engine.h"
 #include "core/recovery_origin.h"
+#include "core/fault_window_loss.h"
 #include "core/asc_import.h"
 #include <QDateTime>
 #include <QFileInfo>
@@ -1430,7 +1431,7 @@ bool sameRecoverySource(const RecoverySource &expected, const RecoverySource &ac
             !expected.identity.isEmpty() && expected.identity == actual.identity) ||
            fail(error, QStringLiteral("原记录已被更换或修改。未保存恢复文件，请重新选择原记录。"));
 }
-enum class OutputKind { Csv, Recovery };
+enum class OutputKind { Csv, Recovery, FaultWindow };
 bool beginNewOutput(const QString &, QTemporaryFile &, OutputKind, QString *);
 bool publishNewOutput(QTemporaryFile &, const QString &, QString *);
 } // namespace
@@ -2111,18 +2112,11 @@ EventHub::ReplayDeclaredLosses EventHub::replaySourceSessionLosses() const {
     // the original recording. Older slice exporters fabricated missing zeros;
     // keep them readable without promoting the old values to original evidence.
     loss.faultWindow = true;
-    loss.ingress.reset(); loss.display.reset(); loss.record.reset(); loss.externalCan.reset();
-    if (a->config.value("lossProvenanceVersion").toInt() == 1) {
-        const auto field = [&](const char *name) -> std::optional<quint64> {
-            quint64 value = 0;
-            if (parseUnsignedString(a->config.value(QLatin1String(name)), &value)) return value;
-            return std::nullopt;
-        };
-        loss.ingress = field("sourceIngressDropped");
-        loss.display = field("sourceDisplayDropped");
-        loss.record = field("sourceRecordDropped");
-        if (a->physical) loss.externalCan = field("sourceExternalCanDropped");
-    }
+    const auto source = readFaultWindowLoss(a->config, a->physical);
+    loss.ingress = source.ingress;
+    loss.display = source.display;
+    loss.record = source.record;
+    loss.externalCan = source.externalCan;
     return loss;
 }
 QString EventHub::replayFilePath(const ReplayArchivePtr &a) {
@@ -2451,7 +2445,9 @@ void EventHub::seekReplay(qint64 pos) {
     applyPreparedReplaySeek(ready, &error);
 }
 void EventHub::playReplay() {
-    if (!m_replay || m_playing || !m_replayArchive || !m_replayArchive->count)
+    // A valid recording can have one timestamp for every event. Do not
+    // rebuild the retained scene just to discover that time cannot advance.
+    if (!m_replay || m_playing || !m_replayArchive || !m_replayArchive->count || m_duration <= 0)
         return;
     if (m_position >= m_duration)
         seekReplay(0);
@@ -2587,13 +2583,18 @@ bool beginNewOutput(const QString &path, QTemporaryFile &stage, OutputKind kind,
     if (error)
         error->clear();
     const QFileInfo target(path);
-    if (!localTracePath(path) || target.fileName().isEmpty() || target.exists() || target.isSymLink())
+    if (!localTracePath(path) || target.fileName().isEmpty() || target.exists() || target.isSymLink()) {
+        if (kind == OutputKind::FaultWindow)
+            return fail(error, QStringLiteral("请选择尚不存在的本地故障片段文件；原文件不会被覆盖。"));
         return fail(error, kind == OutputKind::Csv ? QStringLiteral("请选择一个尚不存在的本地 CSV 文件；原文件不会被覆盖。")
                                                   : QStringLiteral("请选择一个尚不存在的本地恢复文件；原文件不会被覆盖。"));
+    }
     if (stage.isOpen())
         return fail(error, QStringLiteral("导出临时文件已在使用。"));
-    stage.setFileTemplate(target.absoluteDir().filePath(kind == OutputKind::Csv
-        ? QStringLiteral(".radardesk-csv-XXXXXX.part") : QStringLiteral(".radardesk-recovery-XXXXXX.part")));
+    const auto name = kind == OutputKind::Csv ? QStringLiteral(".radardesk-csv-XXXXXX.part")
+                      : kind == OutputKind::Recovery ? QStringLiteral(".radardesk-recovery-XXXXXX.part")
+                                                      : QStringLiteral(".radardesk-fault-XXXXXX.part");
+    stage.setFileTemplate(target.absoluteDir().filePath(name));
     if (!stage.open() || stage.handle() < 0)
         return fail(error, QStringLiteral("无法在目标目录创建临时文件：%1").arg(stage.errorString()));
     return true;
@@ -2687,31 +2688,32 @@ bool EventHub::exportCsv(const QString &path, QString *error) const {
         return beginReplayCsv(path, stage, error) && writeReplayCsv(m_replayArchive, stage.handle(), error) &&
                publishReplayCsv(stage, path, error);
     }
-    if (!localTracePath(path))
-        return fail(error, "Invalid export destination");
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return fail(error, f.errorString());
-    bool ok = csvHeader(f, false, error);
-    if (ok)
-        for (const auto &e : snapshot()) {
-            if (!csvRow(f, e, error)) {
-                ok = false;
-                break;
-            }
-        }
-    if (!ok || !f.flush()) {
-        const auto why = error && !error->isEmpty() ? *error : f.errorString();
-        f.close();
-        f.remove();
-        return fail(error, why);
+    // A live export is only the current bounded history. Keep its legacy CSV
+    // encoding, but never expose an empty or partial final name to readers.
+    QTemporaryFile stage;
+    if (!beginNewOutput(path, stage, OutputKind::Csv, error) || !csvHeader(stage, false, error))
+        return false;
+    for (const auto &event : snapshot()) {
+        if (!csvRow(stage, event, error))
+            return false; // only the private stage is removed
     }
-    return true;
+    return publishNewOutput(stage, path, error);
 }
 bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
                             QString *error) const {
+    return exportWindowCancellable(path, centerMonoNs, beforeNs, afterNs, error, {}, {});
+}
+bool EventHub::exportWindowCancellable(const QString &path, qint64 centerMonoNs, qint64 beforeNs,
+                                       qint64 afterNs, QString *error, ReplayCancel cancelled,
+                                       ReplayProgress progress) const {
     if (error)
         error->clear();
+    const auto stopped = [&] {
+        if (!cancelled || !cancelled()) return false;
+        fail(error, QStringLiteral("已取消故障片段导出；没有发布新文件。"));
+        return true;
+    };
+    if (stopped()) return false;
     if (m_replayCanMode == "imported-asc")
         return fail(error, QStringLiteral("外部 ASC 仅支持只读回放与 CSV，不伪装为本机录制的 JSONL 片段。"));
     if (!localTracePath(path) || (m_replay && !m_replayArchive) || centerMonoNs < 0 || beforeNs < 0 ||
@@ -2721,7 +2723,9 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
     const qint64 end = afterNs > std::numeric_limits<qint64>::max() - centerMonoNs
                            ? std::numeric_limits<qint64>::max()
                            : centerMonoNs + afterNs;
-    const auto source = m_replay ? QVector<RawEvent>{} : snapshot();
+    const auto liveEpoch = m_epoch;
+    const auto archive = m_replay ? m_replayArchive : ReplayArchivePtr{};
+    const auto source = archive ? QVector<RawEvent>{} : snapshot();
     QFile in;
     quint64 first = 0, last = 0;
     qint64 availableFirstNs = 0, availableLastNs = 0, actualFirstNs = 0, actualLastNs = 0;
@@ -2827,19 +2831,14 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
     header["createdUtc"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     header["metadataKind"] = "fault-window";
     header["config"] = config;
-    QFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return fail(error, out.errorString());
+    QTemporaryFile out;
+    if (!beginNewOutput(path, out, OutputKind::FaultWindow, error))
+        return false;
     const auto write = [&](const QByteArray &b) { return out.write(b) == b.size(); };
-    const auto cleanup = [&] {
-        out.close();
-        out.remove();
-    };
-    if (!write(jsonLine(header))) {
-        const auto why = out.errorString();
-        cleanup();
-        return fail(error, why);
-    }
+    if (!write(jsonLine(header))) return fail(error, out.errorString());
+    const auto total = qint64(last - first);
+    if (progress) progress(0, total);
+    if (stopped()) return false;
     QCryptographicHash checksum(QCryptographicHash::Sha256);
     quint64 count = 0;
     const auto emitLine = [&](const QByteArray &line) {
@@ -2849,24 +2848,25 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
             return fail(error, out.errorString());
         checksum.addData(line);
         ++count;
+        if (count % 512 == 0 && qint64(count) < total) {
+            if (progress) progress(qint64(count), total);
+            if (stopped()) return false;
+        }
         return true;
     };
     const auto emitRow = [&](const RawEvent &e) { return emitLine(jsonLine(eventJson(e))); };
     bool ok = true;
-    if (m_replay && m_replayArchive->schema == 2)
-        ok = m_replayArchive->visitNativeLines(in, first, last, emitLine, error);
-    else if (m_replay)
-        ok = m_replayArchive->visit(in, first, last, emitRow, error);
+    if (archive && archive->schema == 2)
+        ok = archive->visitNativeLines(in, first, last, emitLine, error);
+    else if (archive)
+        ok = archive->visit(in, first, last, emitRow, error);
     else
         for (quint64 i = first; i < last; ++i)
             if (!emitRow(source.at(qsizetype(i)))) {
                 ok = false;
                 break;
             }
-    if (!ok) {
-        cleanup();
-        return false;
-    }
+    if (!ok) return false; // private stage is removed by RAII
     QJsonObject footer;
     footer["type"] = "footer";
     footer["count"] = QString::number(count);
@@ -2876,12 +2876,32 @@ bool EventHub::exportWindow(const QString &path, qint64 centerMonoNs, qint64 bef
     put(footer, "displayDropped", sourceLoss.display);
     put(footer, "externalCanDropped", sourceLoss.externalCan);
     footer["sha256"] = QString::fromLatin1(checksum.result().toHex());
-    if (!write(jsonLine(footer)) || !out.flush()) {
-        const auto why = out.errorString();
-        cleanup();
-        return fail(error, why);
+    if (qint64(count) != total)
+        return fail(error, "Fault window event count mismatch");
+    if (!write(jsonLine(footer)) || !out.flush())
+        return fail(error, out.errorString());
+    if (progress) progress(total, total);
+    if (stopped()) return false;
+    // Opening a different archive, source truncation, an edited footer, or
+    // a selected block changed since copying must not publish stale evidence.
+    // Recheck immutable block digests in bounded pieces, never write the source.
+    if (!archive && (m_replay || liveEpoch != m_epoch))
+        return fail(error, QStringLiteral("实时来源已切换，未发布故障片段。"));
+    if (archive) {
+        QFile verify;
+        if (!m_replay || m_replayArchive != archive)
+            return fail(error, QStringLiteral("回放来源已切换，未发布故障片段。"));
+        if (!archive->open(verify, error)) return false;
+        QByteArray bytes;
+        for (int n = archive->blockForIndex(first); n <= archive->blockForIndex(last - 1); ++n) {
+            if (stopped() || !archive->checkBlock(verify, n, bytes, error)) return false;
+        }
     }
-    return true;
+    if (stopped()) return false;
+    // No user callback after this last scene gate and before the no-replace commit.
+    if (m_replay != bool(archive) || (archive ? m_replayArchive != archive : liveEpoch != m_epoch))
+        return fail(error, QStringLiteral("导出来源已切换，未发布故障片段。"));
+    return publishNewOutput(out, path, error);
 }
 HealthStats EventHub::health() const {
     auto h = m_health;

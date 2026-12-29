@@ -1,3 +1,9 @@
+# RadarDesk 0.10.22-preview — Safer exports, consistent replay and Trace updates
+
+- Fault-window JSONL and bounded live CSV use private staging and no-replace publication. A competing destination is never overwritten, a cancelled or failed write is not published, and originals remain read-only. [Fault-window export](docs/FAULT_WINDOW_PROVENANCE.md) · [capture evidence](docs/SESSION_EVIDENCE.md)
+- The Session Center distinguishes declared original-session loss from the new fragment writer's count. Missing claims remain unknown. Replay controls and CSV menu entries follow the validated source; static same-timestamp archives remain browsable and exportable, while invalid archives show an explicit reopening hint without losing the original diagnostic. [Replay controls](docs/REPLAY_TRANSPORT.md)
+- Trace creates fewer temporary grouping keys without changing retained frames, per-source identities, order, counts or payload and flag display. [Synthetic measurements](docs/TRACE_WINDOW_PERFORMANCE.md)
+
 # RadarDesk 0.10.21-preview — Installer choices, reliable update status and device forms
 
 - The interactive Windows installer suggests the most recent eligible installed preview's local base folder. Previously recorded desktop-shortcut choices are offered again; if unavailable, the checkbox defaults to on. Both choices remain editable. Explicit command-line selections and silent installation retain their behavior; older installations, shortcuts and projects are not overwritten. [Installer](WINDOWS-INSTALL.md)

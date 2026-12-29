@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.21 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.22 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -99,7 +99,8 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
 target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/replay_csv_audit.cpp app/replay_csv_audit.h
-                                app/recovery_transaction_audit.cpp app/recovery_transaction_audit.h)
+                                app/recovery_transaction_audit.cpp app/recovery_transaction_audit.h
+                                app/cross_format_audit.cpp app/cross_format_audit.h)
 target_sources(RadarDesk PRIVATE app/project_dbc_recovery_audit.cpp app/project_dbc_recovery_audit.h app/dbc_channel_ui_audit.cpp)
 target_sources(RadarDesk PRIVATE app/bookmark_source_review.cpp app/bookmark_identity_audit.cpp app/bookmark_identity_audit.h)
 target_sources(RadarDesk PRIVATE app/tx_draft_exchange_audit.cpp app/tx_draft_exchange_audit.h)
@@ -173,7 +174,13 @@ if(BUILD_TESTING)
     add_test(NAME recovery_transaction_gui COMMAND RadarDesk --recovery-transaction-audit)
     set_tests_properties(recovery_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME replay_csv_transaction_gui COMMAND RadarDesk --replay-csv-audit)
-    set_tests_properties(replay_csv_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
+    set_tests_properties(replay_csv_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_TEST_LIVE_CSV_WATCH=1" TIMEOUT 120)
+    add_test(NAME cross_format_export_gui COMMAND RadarDesk --cross-format-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/cross-format-light")
+    add_test(NAME cross_format_export_hidpi COMMAND RadarDesk --cross-format-audit --theme dark --font-size 11 --window-size 900x520
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/cross-format-dark-150")
+    set_tests_properties(cross_format_export_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 90)
+    set_tests_properties(cross_format_export_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 90)
     add_test(NAME font_coverage_offscreen COMMAND font_coverage_tests)
     set_tests_properties(font_coverage_offscreen PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 30)
     if(WIN32)
@@ -243,6 +250,19 @@ if(BUILD_TESTING)
     endforeach()
 
     set_tests_properties(replay_archive_tests capture_contract_tests PROPERTIES TIMEOUT 180)
+    add_executable(live_csv_atomic_tests tests/live_csv_atomic_test.cpp)
+    target_link_libraries(live_csv_atomic_tests PRIVATE radardesk_core)
+    add_test(NAME live_csv_atomic_tests COMMAND live_csv_atomic_tests)
+    set_tests_properties(live_csv_atomic_tests PROPERTIES TIMEOUT 180)
+    add_executable(fault_window_visibility_tests tests/fault_window_visibility_test.cpp)
+    target_link_libraries(fault_window_visibility_tests PRIVATE radardesk_core)
+    add_test(NAME fault_window_visibility_tests COMMAND fault_window_visibility_tests)
+    set_tests_properties(fault_window_visibility_tests PROPERTIES TIMEOUT 180)
+    add_executable(fault_window_atomic_tests tests/fault_window_atomic_test.cpp)
+    target_link_libraries(fault_window_atomic_tests PRIVATE radardesk_core)
+    add_test(NAME fault_window_atomic_tests COMMAND fault_window_atomic_tests
+             --evidence-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fault-window-atomic")
+    set_tests_properties(fault_window_atomic_tests PROPERTIES TIMEOUT 120)
     add_executable(fault_window_provenance_tests tests/fault_window_provenance_test.cpp)
     target_link_libraries(fault_window_provenance_tests PRIVATE radardesk_core)
     add_test(NAME fault_window_provenance_tests COMMAND fault_window_provenance_tests)
@@ -260,12 +280,13 @@ if(BUILD_TESTING)
     add_test(NAME replay_archive_find_tests COMMAND replay_archive_find_tests)
     set_tests_properties(replay_archive_find_tests PROPERTIES TIMEOUT 120)
 
-    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts tx_receipt tx_draft_exchange signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
+    foreach(test IN ITEMS ui_panel tx_panel tx_dbc_roundtrip tx_source_drafts tx_receipt tx_draft_exchange signal_scope dbc_browser session_catalog fault_trigger channel_stats trace_pro trace_window_load theme demo_story_panel trace_link workspace_binding workspace_overlap terminal_density device_workspace_widgets free_workspace_canvas workspace_desktop_strip terminal_highlight terminal_highlight_delegate terminal_highlight_dialog compact_dock_title replay_transport_strip)
         add_executable(${test}_tests tests/${test}_test.cpp)
         target_link_libraries(${test}_tests PRIVATE radardesk_ui)
         add_test(NAME ${test}_tests COMMAND ${test}_tests)
         set_tests_properties(${test}_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 30)
     endforeach()
+    set_tests_properties(trace_window_load_tests PROPERTIES TIMEOUT 90)
     add_test(NAME tx_draft_project_gui COMMAND RadarDesk --tx-draft-exchange-audit --window-size 900x520
              --theme dark --font-size 11 --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/tx-draft")
     set_tests_properties(tx_draft_project_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 60)
@@ -305,6 +326,14 @@ if(BUILD_TESTING)
     set_tests_properties(trace_compact_view_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 40)
     set_tests_properties(trace_compact_view_hidpi_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 40)
 
+    add_executable(session_fault_loss_tests tests/session_fault_loss_test.cpp)
+    target_link_libraries(session_fault_loss_tests PRIVATE radardesk_ui)
+    add_test(NAME session_fault_loss_tests COMMAND session_fault_loss_tests
+             "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/session-loss-light")
+    add_test(NAME session_fault_loss_compact COMMAND session_fault_loss_tests
+             "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/session-loss-compact" --compact)
+    set_tests_properties(session_fault_loss_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 40)
+    set_tests_properties(session_fault_loss_compact PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 40)
     add_test(NAME session_catalog_hidpi_tests COMMAND session_catalog_tests)
     set_tests_properties(session_catalog_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1"
@@ -422,6 +451,10 @@ if(BUILD_TESTING)
     set_tests_properties(archive_find_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME archive_find_hidpi COMMAND RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11)
     set_tests_properties(archive_find_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 120)
+    add_test(NAME replay_invalid_notice_gui COMMAND RadarDesk --replay-invalid-notice-audit --window-size 1366x768 --theme light)
+    set_tests_properties(replay_invalid_notice_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 75)
+    add_test(NAME replay_invalid_notice_hidpi COMMAND RadarDesk --replay-invalid-notice-audit --window-size 900x520 --theme dark --font-size 11)
+    set_tests_properties(replay_invalid_notice_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
     add_test(NAME endpoint_navigation_gui COMMAND RadarDesk --endpoint-navigation-audit --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/endpoint-light")
     add_test(NAME endpoint_navigation_hidpi COMMAND RadarDesk --endpoint-navigation-audit --theme dark --window-size 900x520 --font-size 11
@@ -502,6 +535,12 @@ if(BUILD_TESTING)
             set_tests_properties("${rd_navigation}" PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=${rd_factor}" TIMEOUT 35)
         endforeach()
     endforeach()
+    # Retain true wide and compact invalid-source controls in native CI captures.
+    set_property(TEST replay_csv_transaction_gui APPEND PROPERTY ENVIRONMENT
+                 "RADARDESK_TEST_CSV_GATE_SCREEN_DIR=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/csv-source-gate")
+    add_test(NAME replay_csv_source_gate_hidpi COMMAND RadarDesk --replay-csv-audit --theme light)
+    set_tests_properties(replay_csv_source_gate_hidpi PROPERTIES ENVIRONMENT
+        "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5;RADARDESK_TEST_CSV_GATE_ONLY=1;RADARDESK_TEST_CSV_GATE_SCREEN_DIR=${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/csv-source-gate-light-150" TIMEOUT 45)
     add_test(NAME workspace_navigation_fresh_dark_replay COMMAND RadarDesk --workspace-navigation-audit
              --window-size 1366x768 --font-size 11 --theme dark
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fresh-dark")

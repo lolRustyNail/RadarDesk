@@ -41,9 +41,9 @@ void settle(int ms = 0) {
 }
 // Use the visible save control and verify the accepted path (including on Windows
 // while the directory model is loading). No direct call to the exporter here.
-bool saveFromWorkbench(MainWindow &w, QAction *action, const QString &path) {
+bool saveFromWorkbench(MainWindow &w, QAction *action, const QString &path, bool cancel = false) {
     if (!action || !action->isEnabled()) return false;
-    bool connected = false, accepted = false, warning = false;
+    bool connected = false, accepted = false, rejected = false, warning = false;
     QTimer poll;
     QElapsedTimer elapsed, stable;
     elapsed.start();
@@ -60,6 +60,7 @@ bool saveFromWorkbench(MainWindow &w, QAction *action, const QString &path) {
         if (elapsed.elapsed() > 5000) { d->reject(); return; }
         if (!connected) {
             connected = true;
+            QObject::connect(d, &QDialog::rejected, &poll, [&] { rejected = true; });
             QObject::connect(d, &QDialog::accepted, &poll, [&,d] {
                 const auto files = d->selectedFiles();
                 accepted = files.size() == 1 && same(files.first());
@@ -67,7 +68,7 @@ bool saveFromWorkbench(MainWindow &w, QAction *action, const QString &path) {
         }
         auto *edit = d->findChild<QLineEdit *>("fileNameEdit");
         auto *box = d->findChild<QDialogButtonBox *>();
-        auto *save = box ? box->button(QDialogButtonBox::Save) : nullptr;
+        auto *save = box ? box->button(cancel ? QDialogButtonBox::Cancel : QDialogButtonBox::Save) : nullptr;
         if (!edit || !save) return;
         const auto files = d->selectedFiles();
         if (files.size() != 1 || !same(files.first())) {
@@ -83,7 +84,8 @@ bool saveFromWorkbench(MainWindow &w, QAction *action, const QString &path) {
     while (!QFileInfo::exists(path) && !warning && accepted && elapsed.elapsed() < 5000)
         settle(15);
     poll.stop();
-    return accepted && !warning && QFileInfo(path).isFile();
+    return cancel ? connected && rejected && !accepted && !warning && !QFileInfo::exists(path)
+                  : accepted && !warning && QFileInfo(path).isFile();
 }
 using Count = std::optional<quint64>;
 struct Case {
@@ -395,6 +397,12 @@ int runReplayHealthUiAudit(MainWindow &w, const QString &screens) {
             previous = path;
         }
     }
+    const auto abandoned = tmp.filePath("operator-cancelled-fault-window.jsonl");
+    if (!check(w.openReplayAt(cases[4].path, &reason) && w.seekReplayAt(0, &reason) &&
+                   saveFromWorkbench(w, exportAction, abandoned, true) && !QFileInfo::exists(abandoned) &&
+                   QDir(tmp.path()).entryList({".radardesk-fault-*.part"}, QDir::Files | QDir::Hidden).isEmpty() &&
+                   fx::sha(cases[4].path) == originalHashes[cases[4].path] && locked(),
+               "actual menu and file-picker cancellation: no partial destination, residue or source change")) return 1;
     // Use the actual native writer as an independent control: real declarations
     // of zero must remain zero rather than being confused with absent fields.
     const auto written = tmp.filePath("actual-synthetic-writer.jsonl");

@@ -281,8 +281,12 @@ class EventHub : public QObject {
                                ReplayCancel = {}, ReplayProgress = {});
     static bool publishReplayCsv(QTemporaryFile &stage, const QString &path, QString *error = nullptr);
 
+    // New-only publish: never expose a partial destination. Optional progress
+    // counts selected rows; cancellation is honored until final publication.
     bool exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
                       QString *error = nullptr) const;
+    bool exportWindowCancellable(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
+                                 QString *error, ReplayCancel, ReplayProgress = {}) const;
   signals:
     void eventBatch(const QVector<rd::RawEvent> &events);
     void reset();

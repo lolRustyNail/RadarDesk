@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app/replay_csv_audit.h"
+#include "app/cross_format_audit.h"
 #include "app/recovery_transaction_audit.h"
 #include <QAction>
 #include <QCheckBox>
@@ -168,6 +169,8 @@ int main(int argc, char **argv) {
     parser.addOption(replaySourcesAudit);
     QCommandLineOption archiveFindAudit("archive-find-audit", "Verify native whole-archive CAN match preview and unchanged workbench state; no hardware.");
     parser.addOption(archiveFindAudit);
+    QCommandLineOption replayInvalidNoticeAudit("replay-invalid-notice-audit", "Verify Chinese invalid replay action hints and retained technical diagnostics through real offline find, slider and scope controls.");
+    parser.addOption(replayInvalidNoticeAudit);
     QCommandLineOption projectDbcRecoveryAudit("project-dbc-recovery-audit", "Verify actual offline project DBC recovery and Save As without activating missing mappings.");
     parser.addOption(projectDbcRecoveryAudit);
     QCommandLineOption dbcChannelUiAudit("dbc-channel-ui-audit", "Check channel-context DBC imports in the native offline workbench.");
@@ -205,6 +208,8 @@ int main(int argc, char **argv) {
     parser.addOption(compactAudit);
     QCommandLineOption replayCsvAudit("replay-csv-audit", "Exercise cancellable, transactional offline CSV export; synthetic files only.");
     parser.addOption(replayCsvAudit);
+    QCommandLineOption crossFormatAudit("cross-format-audit", "Verify integrated native/ASC/recovery/export gates and Trace identities; synthetic files only.");
+    parser.addOption(crossFormatAudit);
     QCommandLineOption recoveryAudit("recovery-transaction-audit", "Exercise cancellable interrupted-capture recovery; synthetic files only.");
     parser.addOption(recoveryAudit);
     QCommandLineOption terminalDensityAudit("terminal-density-audit","Run compact, data-first terminal viewport and real popup tests; no hardware.");
@@ -251,11 +256,11 @@ int main(int argc, char **argv) {
         return ok?0:1;
     }
 #endif
-    const bool workspaceAudit = parser.isSet(recoveryAudit) || parser.isSet(replayCsvAudit) || parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
+    const bool workspaceAudit = parser.isSet(crossFormatAudit) || parser.isSet(recoveryAudit) || parser.isSet(replayCsvAudit) || parser.isSet(fontAudit) || parser.isSet(navigationAudit) ||
                                 parser.isSet(nativeFrameAudit) || parser.isSet(bookmarkWindow) ||
                                 parser.isSet(workspaceLifecycle) || parser.isSet(replaySourcesAudit) ||
                                 parser.isSet(replayTransportAudit) || parser.isSet(terminalDensityAudit) ||
-                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) ||
+                                parser.isSet(dataFirstWorkspaceAudit) || parser.isSet(archiveFindAudit) || parser.isSet(replayInvalidNoticeAudit) ||
                                 parser.isSet(projectDbcRecoveryAudit) || parser.isSet(dbcChannelUiAudit) ||
                                 parser.isSet(rxSignalAudit) || parser.isSet(ascAudit) ||
                                 parser.isSet(replayProvenanceUiAudit) || parser.isSet(endpointAudit) || parser.isSet(bookmarkIdentityAudit) || parser.isSet(txDraftExchangeAudit) || parser.isSet(replayHealthUiAudit) || parser.isSet(rxFlagProvenanceAudit);
@@ -326,6 +331,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(dataFirstWorkspaceAudit))return rd::runDataFirstWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(sessionResultAudit))return rd::runSessionResultRegression(w,parser.value(captures));
     if(parser.isSet(archiveFindAudit))return rd::runArchiveFindAudit(w,parser.value(captures));
+    if(parser.isSet(replayInvalidNoticeAudit))return rd::runReplayInvalidationNoticeAudit(w,parser.value(captures));
     if(parser.isSet(endpointAudit))return rd::runEndpointNavigationAudit(w,parser.value(captures));
     if (parser.isSet(bookmarkIdentityAudit))
         return rd::runBookmarkIdentityAudit(w, parser.value(captures));
@@ -344,6 +350,7 @@ int main(int argc, char **argv) {
     if(parser.isSet(highlightAudit))return rd::runTerminalHighlightRegression(w,parser.value(captures));
     if(parser.isSet(recoveryAudit))return rd::runRecoveryTransactionAudit(w);
     if(parser.isSet(replayCsvAudit))return rd::runReplayCsvAudit(w);
+    if(parser.isSet(crossFormatAudit))return rd::runCrossFormatAudit(w,parser.value(captures));
     if(parser.isSet(terminalDensityAudit))return rd::runTerminalDensityAudit(w,parser.value(captures));
     if(parser.isSet(compactAudit))return rd::runCompactWorkspaceRegression(w,parser.value(captures));
     if(parser.isSet(freeWorkspaceRegression))return rd::runFreeWorkspaceRegression(w,parser.value(captures));

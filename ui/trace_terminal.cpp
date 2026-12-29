@@ -59,6 +59,7 @@
 #include <QFileDialog>
 #include <QSaveFile>
 #include <QSet>
+#include <QStringBuilder>
 #include <QTextStream>
 #include <QMenu>
 #include <QWidgetAction>
@@ -779,14 +780,15 @@ class TraceModel : public QAbstractTableModel {
     }
     void append(const QVector<RawEvent> &batch) {
         QVector<Row> added;
-        QSet<QString> touched;
+        QSet<QString> touched; // Only the fixed-ID view emits group-row notifications.
         for (const auto &e : batch) {
             Row row;
             if (!analyze(e, &row))
                 continue;
             added.append(row);
             addStat(row);
-            touched.insert(key(e));
+            if (aggregate_)
+                touched.insert(key(e));
         }
         if (added.isEmpty())
             return;
@@ -795,11 +797,13 @@ class TraceModel : public QAbstractTableModel {
         int dropNew = excess - dropOld;
         rolled_ += quint64(excess);
         for (int i = 0; i < dropOld; ++i) {
-            touched.insert(key(raw_[i].event));
+            if (aggregate_)
+                touched.insert(key(raw_[i].event));
             removeStat(raw_[i]);
         }
         for (int i = 0; i < dropNew; ++i) {
-            touched.insert(key(added[i].event));
+            if (aggregate_)
+                touched.insert(key(added[i].event));
             removeStat(added[i]);
         }
         if (aggregate_) {
@@ -988,9 +992,11 @@ class TraceModel : public QAbstractTableModel {
         return aggregate_ ? groups_ : raw_;
     }
     static QString key(const RawEvent &e) {
-        return QString::number(e.sourceKey.size()) + ":" + e.sourceKey + QString::number(e.channel.size()) +
-               ":" + e.channel + "|" + QString::number(e.can.id) + "|" + QString::number(e.can.extended) +
-               QString::number(e.can.fd) + QString::number(e.tx);
+        // Keep the exact length-delimited key (and hash order); build its buffer only once.
+        return QString::number(e.sourceKey.size()) % QLatin1Char(':') % e.sourceKey %
+               QString::number(e.channel.size()) % QLatin1Char(':') % e.channel % QLatin1Char('|') %
+               QString::number(e.can.id) % QLatin1Char('|') % QLatin1Char(e.can.extended ? '1' : '0') %
+               QLatin1Char(e.can.fd ? '1' : '0') % QLatin1Char(e.tx ? '1' : '0');
     }
     void resetStorage() {
         raw_.clear();

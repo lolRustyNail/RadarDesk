@@ -32,6 +32,8 @@
 #include <QTreeWidgetItemIterator>
 #include <QWindow>
 #include <QStatusBar>
+#include <QSlider>
+#include <QWheelEvent>
 
 namespace rd {
 namespace {
@@ -774,15 +776,80 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
     };
     if (!ok(addAt(1) && addAt(3) && traceRow(w,2) && !item(tree,"mark:2"), "choose original unmarked middle Trace row between two bookmarks"))
         return 1;
+    // Native keyboard scrubbing is debounced; a newer actual tree click
+    // is an explicit navigation request and must not be overwritten later.
+    auto *positionSlider = w.findChild<QSlider *>("replayPosition");
+    if (!ok(positionSlider && positionSlider->isVisible() && positionSlider->value() == positionSlider->maximum(),
+            "seek starts at confirmed archive end with visible native position slider")) return 1;
+    auto *lastMark = item(tree,"mark:3");
+    for (auto *parent = lastMark->parent(); parent; parent = parent->parent()) parent->setExpanded(true);
+    tree->scrollToItem(lastMark);
+    pump(30);
+    lastMark = item(tree,"mark:3");
+    const auto markRect = lastMark ? tree->visualItemRect(lastMark).intersected(tree->viewport()->rect()) : QRect{};
+    positionSlider->setFocus();
+    const auto replayPosition = w.hub()->replayPositionNs();
+    for (auto type : {QEvent::KeyPress,QEvent::KeyRelease}) {
+        QKeyEvent event(type,Qt::Key_Home,Qt::NoModifier);
+        QApplication::sendEvent(positionSlider,&event);
+    }
+    if (!ok(markRect.isValid() && positionSlider->value()==0 && w.hub()->replayPositionNs()==replayPosition,
+            "native Home queues a seek without applying it yet")) return 1;
+    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type,QPointF(markRect.center()),QPointF(tree->viewport()->mapToGlobal(markRect.center())),
+                          Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(tree->viewport(),&event);
+    }
+    if (!ok(w.selectedSeq()==3 && w.hub()->replayPositionNs()==replayPosition,
+            "newer actual bookmark mouse click locates the already-cached event")) return 1;
+    pump(260);
+    if (!ok(w.selectedSeq()==3 && w.hub()->replayPositionNs()==replayPosition &&
+                positionSlider->value()==positionSlider->maximum() && active(w),
+            "obsolete pending slider seek cannot undo the newer exact bookmark navigation")) return 1;
+    // Reverse the order: a genuinely later slider request must still run.
+    positionSlider->setFocus();
+    for (auto type : {QEvent::KeyPress,QEvent::KeyRelease}) {
+        QKeyEvent event(type,Qt::Key_Home,Qt::NoModifier);
+        QApplication::sendEvent(positionSlider,&event);
+    }
+    pump(260);
+    if (!ok(w.hub()->replayPositionNs()==0 && positionSlider->value()==0 && !raw2(0x311) && active(w),
+            "new slider keyboard gesture after bookmark navigation still seeks the exact requested start")) return 1;
+    if (!ok(w.seekReplayAt(w.hub()->replayDurationNs(), &error) && traceRow(w,2),
+            "restore original middle row for directional checks")) return 1;
     if (!ok(chooseDirection(true) && w.selectedSeq() == 3 && chooseDirection(true,false),
             "ribbon Next from an unmarked middle row moves forward, never backward past the end"))
         return 1;
     if (!ok(traceRow(w,2) && chooseDirection(false) && w.selectedSeq() == 1 && chooseDirection(false,false),
             "ribbon Previous from an unmarked middle row moves backward, never forward past the start"))
         return 1;
+    const auto wheelDown = [&] {
+        const auto middle = positionSlider->rect().center();
+        positionSlider->setFocus();
+        QWheelEvent event(QPointF(middle),QPointF(positionSlider->mapToGlobal(middle)), QPoint(),QPoint(0,-120),
+                          Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(positionSlider,&event);
+        return positionSlider->value() < positionSlider->maximum() && w.hub()->replayPositionNs()==replayPosition;
+    };
+    if (!ok(wheelDown(), "native wheel creates another pending seek at the archive end")) return 1;
+    if (!ok(chooseDirection(true) && w.selectedSeq()==3, "new toolbar navigation supersedes wheel seek")) return 1;
+    pump(260);
+    auto *tracePane = w.findChild<QWidget *>("workspacePane_trace");
+    auto *exactTable = tracePane ? tracePane->findChild<QTableView *>("traceTable") : nullptr;
+    const auto exactRows = exactTable ? exactTable->selectionModel()->selectedRows() : QModelIndexList{};
+    if (!ok(w.selectedSeq()==3 && w.hub()->replayPositionNs()==replayPosition &&
+                positionSlider->value()==positionSlider->maximum() &&
+                std::any_of(exactRows.cbegin(),exactRows.cend(),[](const QModelIndex &idx) {
+                    return idx.data(Qt::UserRole + 1).toULongLong()==3;
+                }) && active(w),
+            "wheel-then-menu keeps that exact original row, archive time and native slider consistent")) return 1;
     // A second recording reuses the same sequence IDs, but owns none of
     // these marks. It must not inherit or open either navigation target.
-    if (!ok(open(focusAsc) && traceRow(w,2) && chooseDirection(false,false) && chooseDirection(true,false) &&
+    if (!ok(wheelDown() && open(focusAsc) && traceRow(w,2),
+            "new archive opens while an old wheel seek was pending")) return 1;
+    pump(260);
+    if (!ok(w.hub()->replayPositionNs()==replayPosition && raw2(0x711) && w.selectedSeq()==2 &&
+                chooseDirection(false,false) && chooseDirection(true,false) &&
                 w.selectedSeq() == 2 && raw2(0x711) && fx::bytes(focusNative) == nativeBytes &&
                 fx::bytes(focusAsc) == ascBytes && active(w),
             "different archive with colliding raw sequences cannot navigate the first archive's bookmarks"))
@@ -830,6 +897,33 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
                 w.selectedSeq() == 1 && fx::bytes(equalFile) == equalBytes && active(w),
             "equal original timestamps use sequence as a stable tie-breaker, not frame contents or nearby archive"))
         return 1;
+    if (!ok(traceRow(w,2) && w.hub()->replayDurationNs()==0,
+            "legitimate archived frames at a single timestamp leave the middle real row selected")) return 1;
+    auto *playButton = w.findChild<QPushButton *>("replayPlayPause");
+    if (!ok(playButton && playButton->isVisible(), "native transport remains visible for a static archive")) return 1;
+    const auto singleTimeArchive = w.hub()->replayArchive();
+    const auto singleTimePosition = w.hub()->replayPositionNs();
+    int unexpectedResets = 0;
+    const auto resetWatch = QObject::connect(w.hub(),&EventHub::reset,&w,[&] { ++unexpectedResets; });
+    const auto playPoint=playButton->rect().center();
+    for (auto type : {QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type,QPointF(playPoint),QPointF(playButton->mapToGlobal(playPoint)),Qt::LeftButton,
+                          type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(playButton,&event);
+    }
+    pump(60);
+    w.hub()->playReplay(); // independent lower layer must guard even non-UI callers
+    pump(60);
+    QObject::disconnect(resetWatch);
+    if (!ok(w.selectedSeq()==2 && unexpectedResets==0 && w.hub()->replayArchive()==singleTimeArchive &&
+                w.hub()->replayPositionNs()==singleTimePosition && active(w) && fx::bytes(equalFile)==equalBytes,
+            "clicking the transport on zero-duration archive cannot rebuild scene or replace selected exact frame")) return 1;
+    auto *action = w.findChild<QAction *>("playPauseReplayAction");
+    if (!ok(playButton && action && !playButton->isEnabled() && !positionSlider->isEnabled() &&
+                !action->isEnabled() && playButton->text()==QStringLiteral("静态") &&
+                playButton->toolTip().contains(QStringLiteral("时标")) &&
+                shot(&w,"static-archive-exact-row") && chooseDirection(true) && w.selectedSeq()==3,
+            "no time to advance: play/slider/menu disabled with honest explanation, bookmarks still usable")) return 1;
     // Separate isolated synthetic acceptance workbench. Normal device-first gates are never bypassed.
     MainWindow synthetic(nullptr, true, false);
     synthetic.show();

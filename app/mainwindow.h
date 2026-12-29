@@ -351,7 +351,7 @@ class MainWindow final : public QMainWindow {
     QComboBox *workspaceCombo_ = nullptr;
     QAction *startAction_ = nullptr, *recordAction_ = nullptr, *replayAction_ = nullptr,
             *freezeAction_ = nullptr, *timelineAction_ = nullptr,
-            *archiveSearchAction_ = nullptr;
+            *archiveSearchAction_ = nullptr, *replayPlayAction_ = nullptr, *sessionCsvAction_ = nullptr;
     QLabel *simLabel_ = nullptr, *healthLabel_ = nullptr, *timeLabel_ = nullptr;
     QVector<QDockWidget *> extraDocks_;
     quint64 selected_ = 0;
@@ -429,6 +429,8 @@ class MainWindow final : public QMainWindow {
     void stopTx();
     void chooseRecord();
     void chooseReplay();
+    QAction *addSessionCsvAction(QMenu *sessionMenu);
+    bool hasCsvSource() const;
     void addArchiveSearchAction(QMenu *sessionMenu);
     void addUpdateAction(QMenu *help);
     bool canSearchReplayArchive() const;
@@ -437,6 +439,9 @@ class MainWindow final : public QMainWindow {
     void buildHealthDock();
     void buildWatchDock();
     void buildReplayControls(QVBoxLayout *layout, QWidget *parent);
+    void addReplayPlayAction(QMenu *sessionMenu);
+    bool canToggleReplayPlayback() const;
+    void toggleReplayPlayback();
     void refreshHealth();
     void updateWatches(const QVector<rd::RawEvent> &, int onlyWatch = -1, bool historical = false);
     void refreshDbBrowser(const QString &channel);
@@ -451,6 +456,7 @@ class MainWindow final : public QMainWindow {
     enum class ReplaySeekResult { Failed, Cancelled, Applied };
     ReplaySeekResult seekReplayResult(qint64 relativeNs, QString *error);
     enum class MarkerLocation { Unavailable, Cancelled, Cached, Sought };
+    void cancelPendingReplaySeek();
     MarkerLocation goMarker(quint64 seq);
     void activateTreeBookmark(QTreeWidgetItem *item);
     struct BookmarkNeighbors { quint64 previous = 0, next = 0; };

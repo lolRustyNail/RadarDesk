@@ -94,6 +94,7 @@
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QToolTip>
 #include <algorithm>
 #include <utility>
 #include <limits>
@@ -141,6 +142,14 @@ QString localFileIdentity(const QString &path) {
         current = parent;
     }
     return lexical;
+}
+QString replayInvalidationHint() {
+    return QStringLiteral("回放记录已失效，请重新打开校验（详情见健康与诊断）");
+}
+QString replaySeekNotice(const EventHub *hub,const QString &detail) {
+    // Only an actual unavailable replay source gets the short action hint;
+    // cancellation and other failures retain their specific original message.
+    return hub && hub->replayMode() && !hub->replayArchive()?replayInvalidationHint():detail;
 }
 bool sameLocalFile(const QString &a,const QString &b) {
     if (!localPathShape(a) || !localPathShape(b)) return false;
@@ -846,7 +855,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
                     if (seekReplayAt(relative, &error))
                         chooseEvent(seq);
                     else
-                        statusBar()->showMessage(error, 6000);
+                        statusBar()->showMessage(replaySeekNotice(hub_, error), 6000);
                 });
                 return;
             }
@@ -951,6 +960,19 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     connect(hub_, &EventHub::notice, this, [this](const QString &s) {
         statusBar()->showMessage(s, 5500);
         appendDiagnostic(s);
+    });
+    connect(hub_, &EventHub::stateChanged, this, [this, wasVerified=false]() mutable {
+        const bool replay = hub_->replayMode();
+        const bool verified = replay && bool(hub_->replayArchive());
+        // The original notice remains untouched in the diagnostic log.
+        // This transition is meaningful without matching translated or
+        // implementation-specific error strings: the verified archive is gone
+        // but replay is still in its read-only failure state.
+        if (wasVerified && replay && !verified)
+            statusBar()->showMessage(replayInvalidationHint(),6500);
+        else if ((!replay || verified) && statusBar()->currentMessage()==replayInvalidationHint())
+            statusBar()->clearMessage();
+        wasVerified = verified;
     });
     connect(hub_, &EventHub::replayPositionChanged, this, [this](qint64, qint64) { updateReplayControls(); });
     healthClock_.start();
@@ -1252,7 +1274,7 @@ void MainWindow::buildMenusAndToolbar() {
     addArchiveSearchAction(session);
     session->addAction(QStringLiteral("会话中心"), this, &MainWindow::showSessions);
     session->addAction(QStringLiteral("恢复中断记录到新文件…"), this, &MainWindow::chooseRecoverTrace);
-    session->addAction(QStringLiteral("导出 CSV…"), this, &MainWindow::exportSession);
+    addSessionCsvAction(session);
     session->addAction(QStringLiteral("被动故障书签规则"), this, [this] {
         triggerDock_->show();
         triggerDock_->raise();
@@ -1260,16 +1282,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *faultSlice = session->addAction(QStringLiteral("导出故障片段（前5s/后3s）…"), this,
                                           &MainWindow::exportFaultWindow);
     faultSlice->setShortcut(QKeySequence("Ctrl+Shift+F"));
-    auto *playAction = session->addAction(QStringLiteral("播放 / 暂停回放"), this, [this] {
-        if (hub_->replayMode() && !replayFinding_) {
-            if (hub_->replayPlaying())
-                hub_->pauseReplay();
-            else
-                hub_->playReplay();
-            updateReplayControls();
-        }
-    });
-    playAction->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    addReplayPlayAction(session);
     auto *marker = session->addAction(QStringLiteral("添加事件书签"), this, &MainWindow::mark);
     marker->setShortcut(Qt::Key_F8);
     auto *review =
@@ -1681,7 +1694,9 @@ void MainWindow::buildTree() {
             else if (act.startsWith("mark:"))
                 activateTreeBookmark(item);
             else if (act=="record:linked"&&!referencedRecordPath_.isEmpty()) {
-                if(hub_->replayMode()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
+                // A failed verification leaves replay locked but without a valid archive.
+                // Same path is not evidence that it is already open in that state.
+                if(hub_->replayMode()&&hub_->replayArchive()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
                 QString error;
                 if(!openReplayAt(referencedRecordPath_,&error))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
             }
@@ -3023,6 +3038,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     // list belong to the current scene; EventHub::reset clears them when
     // the validated replay is actually installed. TX was already stopped.
     openingReplayPath_ = normalized;
+    updateReplayControls();
     // Associate attempts only with the same bounded preflight summary;
     // this observation never replaces the full EventHub validation.
     const SessionInfo quickBefore = SessionCatalog::inspect(normalized);
@@ -3046,6 +3062,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
         if (!cancelled && !blockedAtInstall && !staleAttempt)
             sessions_->markReplayFailed(normalized, *problem, &quickBefore);
         openingReplayPath_.clear();
+        replayOpening_ = false;
         activateBookmarks();
         updateTree();
         refreshState();
@@ -3062,6 +3079,7 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     syncSessionUi(&quickBefore);
     showTrace();
     updateTree();
+    replayOpening_ = false;
     updateReplayControls();
     refreshState();
     return true;
@@ -3076,6 +3094,7 @@ MainWindow::ReplaySeekResult MainWindow::seekReplayResult(qint64 relativeNs, QSt
     pendingReplaySeek_ = -1;
     replaySeeking_ = true;
     hub_->pauseReplay();
+    updateReplayControls();
     auto archive = hub_->replayArchive();
     bool cancelled = false;
     QString why;
@@ -3144,6 +3163,17 @@ void MainWindow::addUpdateAction(QMenu *help) {
 #endif
 }
 
+bool MainWindow::hasCsvSource() const {
+    // An empty live window and a valid zero-duration observation can both export.
+    // A failed archive remains in replay mode until explicitly reopened or left.
+    return hub_ && (!hub_->replayMode() || bool(hub_->replayArchive()));
+}
+QAction *MainWindow::addSessionCsvAction(QMenu *sessionMenu) {
+    sessionCsvAction_ = sessionMenu->addAction(QStringLiteral("导出 CSV…"), this, &MainWindow::exportSession);
+    sessionCsvAction_->setObjectName(QStringLiteral("sessionExportCsvAction"));
+    sessionCsvAction_->setEnabled(hasCsvSource());
+    return sessionCsvAction_;
+}
 void MainWindow::addArchiveSearchAction(QMenu *sessionMenu) {
     // The ordinary device-first menu and the isolated example have separate
     // menu builders. Each window owns exactly one shared-command entry.
@@ -3258,6 +3288,13 @@ void MainWindow::searchReplayArchive() {
         preview->setMinimumHeight(qMax(95, 5 * preview->fontMetrics().lineSpacing() + 24));
         preview->setPlaceholderText(QStringLiteral("命中后在这里预览精确原始帧；不是当前 Trace 选中行。"));
         layout->addWidget(preview, 1);
+        const auto clearPreview = [preview] {
+            // Provenance belongs to the shown hit, not to the dialog itself.
+            if (QToolTip::isVisible() && QToolTip::text() == preview->toolTip())
+                QToolTip::hideText();
+            preview->clear();
+            preview->setToolTip(QString{});
+        };
 
         using Result = EventHub::ReplayCanSearchResultPtr;
         using Status = EventHub::ReplayMatchStatus;
@@ -3286,7 +3323,7 @@ void MainWindow::searchReplayArchive() {
                 discardWork.store(true);
                 haveHit = false;
                 hitIndex = 0;
-                preview->clear();
+                clearPreview();
                 setStatus(QStringLiteral("回放已切换、移动或失效，旧结果已清除。关闭此窗口后重新查找。"));
             }
             EventHub::ReplayCanQuery query;
@@ -3306,7 +3343,7 @@ void MainWindow::searchReplayArchive() {
             if (busy) discardWork.store(true);
             haveHit = noPrevious = noNext = false;
             hitIndex = 0;
-            preview->clear();
+            clearPreview();
             EventHub::ReplayCanQuery query;
             QString why;
             setStatus(parse(&query, &why)
@@ -3365,7 +3402,7 @@ void MainWindow::searchReplayArchive() {
                     stale = true;
                     haveHit = false;
                     hitIndex = 0;
-                    preview->clear();
+                    clearPreview();
                     setStatus(QStringLiteral("回放或窗口已切换，旧结果未应用。"));
                 }
                 updateButtons();
@@ -4107,6 +4144,24 @@ bool MainWindow::openProject(const QString &path, QString *error) {
     return true;
 }
 
+void MainWindow::addReplayPlayAction(QMenu *sessionMenu) {
+    replayPlayAction_ = sessionMenu->addAction(QStringLiteral("播放 / 暂停回放"), this,
+                                               &MainWindow::toggleReplayPlayback);
+    replayPlayAction_->setObjectName("playPauseReplayAction");
+    replayPlayAction_->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    replayPlayAction_->setEnabled(canToggleReplayPlayback());
+}
+bool MainWindow::canToggleReplayPlayback() const {
+    return hub_ && hub_->replayMode() && hub_->replayArchive() && hub_->replayDurationNs() > 0 &&
+           !replayOpening_ && !replaySeeking_ && !replayFinding_ && pendingReplaySeek_ < 0 &&
+           (!replaySlider_ || !replaySlider_->isSliderDown());
+}
+void MainWindow::toggleReplayPlayback() {
+    if (!canToggleReplayPlayback()) return;
+    if (hub_->replayPlaying()) hub_->pauseReplay();
+    else hub_->playReplay();
+    updateReplayControls();
+}
 void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
     auto *transport = new ReplayTransportStrip(parent);
     replayBar_ = transport;
@@ -4118,29 +4173,21 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
     exportCsv_ = transport->exportButton();
     layout->addWidget(replayBar_);
     replayBar_->hide();
-    connect(playReplay_, &QPushButton::clicked, this, [this] {
-        if (!hub_->replayMode() || replayFinding_)
-            return;
-        if (hub_->replayPlaying())
-            hub_->pauseReplay();
-        else
-            hub_->playReplay();
-        updateReplayControls();
-    });
+    connect(playReplay_, &QPushButton::clicked, this, &MainWindow::toggleReplayPlayback);
     connect(replaySpeed_, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [this](int) { hub_->setReplaySpeed(replaySpeed_->currentData().toDouble()); });
     const auto target = [this](int v) {
         return qint64(static_cast<long double>(hub_->replayDurationNs()) * v / 10000.0L);
     };
     auto seek = [this] {
-        if (!hub_->replayMode() || pendingReplaySeek_ < 0 || replaySeeking_ || replayFinding_)
+        if (!hub_->replayMode() || pendingReplaySeek_ < 0 || replaySeeking_ || replayOpening_ || replayFinding_)
             return;
         const qint64 pos = pendingReplaySeek_;
         pendingReplaySeek_ = -1;
         if (pos != hub_->replayPositionNs()) {
             QString error;
             if (!seekReplayAt(pos, &error))
-                statusBar()->showMessage(error, 6000);
+                statusBar()->showMessage(replaySeekNotice(hub_, error), 6000);
         }
         updateReplayControls();
     };
@@ -4153,16 +4200,19 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
             replaySeekDebounce_->stop();
             pendingReplaySeek_ = -1;
             hub_->pauseReplay();
+            updateReplayControls();
         }
     });
     connect(replaySlider_, &QSlider::sliderReleased, this, [this, target, seek] {
+        if (!hub_->replayMode() || !hub_->replayArchive() || hub_->replayDurationNs()<=0 ||
+                replaySeeking_ || replayOpening_ || replayFinding_) return;
         replaySeekDebounce_->stop();
         pendingReplaySeek_ = target(replaySlider_->value());
         seek();
     });
     connect(replaySlider_, &QSlider::valueChanged, this, [this, target, transport](int v) {
-        if (!hub_->replayMode() || replaySeeking_ || replayFinding_)
-            return;
+        if (!hub_->replayMode() || !hub_->replayArchive() || hub_->replayDurationNs()<=0 ||
+                replaySeeking_ || replayOpening_ || replayFinding_) return;
         const qint64 pos = target(v);
         transport->setTime(pos, hub_->replayDurationNs());
         if (!replaySlider_->isSliderDown()) {
@@ -4170,7 +4220,7 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
             // reposition the slider; rapid keyboard/wheel changes coalesce.
             pendingReplaySeek_ = pos;
             hub_->pauseReplay();
-            playReplay_->setEnabled(false);
+            updateReplayControls();
             replaySeekDebounce_->start();
         }
     });
@@ -4179,11 +4229,21 @@ void MainWindow::buildReplayControls(QVBoxLayout *layout, QWidget *parent) {
     connect(exportCsv_, &QPushButton::clicked, this, &MainWindow::exportSession);
 }
 void MainWindow::updateReplayControls() {
+    const bool canExport = hasCsvSource();
+    if (sessionCsvAction_) sessionCsvAction_->setEnabled(canExport);
     if (!replayBar_ || !timeline_)
         return;
     const bool on = hub_->replayMode();
     auto *transport = static_cast<ReplayTransportStrip *>(replayBar_);
-    transport->setReplayActive(on);
+    transport->setReplayActive(on, canExport);
+    const bool canPlay = canToggleReplayPlayback();
+    playReplay_->setEnabled(canPlay);
+    if (replayPlayAction_) replayPlayAction_->setEnabled(canPlay);
+    const bool timeAvailable = on && hub_->replayArchive() && hub_->replayDurationNs() > 0;
+    // The modal read dialog blocks gestures; do not disable a valid slider
+    // just for that transient state and lose its native keyboard focus.
+    replaySlider_->setEnabled(timeAvailable);
+    replaySpeed_->setEnabled(timeAvailable);
     if (archiveSearchAction_) archiveSearchAction_->setEnabled(canSearchReplayArchive());
     replayBar_->setVisible(on && (deviceFirst_ || !txFocus_));
     if (!on) {
@@ -4191,8 +4251,21 @@ void MainWindow::updateReplayControls() {
         if (replaySeekDebounce_) replaySeekDebounce_->stop();
         return;
     }
-    playReplay_->setEnabled(pendingReplaySeek_ < 0 && !replaySeeking_ && !replayFinding_);
-    playReplay_->setText(hub_->replayPlaying() ? QStringLiteral("暂停") : QStringLiteral("播放"));
+    const bool validArchive = bool(hub_->replayArchive());
+    const bool staticArchive = validArchive && !timeAvailable;
+    const auto playExplanation = staticArchive
+        ? QStringLiteral("档案事件具有同一时标，无需推进时间；可直接浏览报文、查找原始帧或定位书签。")
+        : !validArchive ? QStringLiteral("回放记录已失效；请退出后重新打开已验证的原始记录。")
+        : !canPlay ? QStringLiteral("等待当前位置确认或回放读取完成。")
+        : QStringLiteral("播放或暂停历史记录（Ctrl+Shift+P）");
+    if (playReplay_->toolTip() != playExplanation) {
+        playReplay_->setToolTip(playExplanation);
+        playReplay_->setAccessibleName(playExplanation);
+        if (replayPlayAction_) replayPlayAction_->setStatusTip(playExplanation);
+    }
+    playReplay_->setText(staticArchive ? QStringLiteral("静态")
+                             : !validArchive ? QStringLiteral("失效")
+                             : hub_->replayPlaying() ? QStringLiteral("暂停") : QStringLiteral("播放"));
     const qint64 dur = hub_->replayDurationNs(), pos = hub_->replayPositionNs();
     const auto metadata = hub_->replayConfig();
     const auto title = metadata.value("workspace").toString();
@@ -4221,6 +4294,10 @@ void MainWindow::exportSession() {
         statusBar()->showMessage(property("csvExportInProgress").toBool()
             ? QStringLiteral("已有 CSV 导出正在进行，请在进度窗口查看或取消。")
             : QStringLiteral("正在恢复中断记录，请先完成或取消这项任务。"), 4000);
+        return;
+    }
+    if (!hasCsvSource()) {
+        statusBar()->showMessage(QStringLiteral("回放来源已失效，请重新打开并校验后再导出 CSV。"), 5000);
         return;
     }
     const QPointer<MainWindow> owner(this);
@@ -4429,7 +4506,17 @@ void MainWindow::exportFaultWindow() {
                 QStringLiteral("故障片段已写入。文件元数据标明实际可用时间范围与可能的截断。"), 6500);
     });
 }
+void MainWindow::cancelPendingReplaySeek() {
+    if (pendingReplaySeek_ < 0) return;
+    if (replaySeekDebounce_) replaySeekDebounce_->stop();
+    pendingReplaySeek_ = -1;
+    updateReplayControls();
+}
 MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
+    if (replaySeeking_ || replayOpening_ || replayFinding_) return MarkerLocation::Cancelled;
+    // Any earlier debounce request belongs to the previous gesture. In-cache
+    // navigation must supersede it just like an indexed seek would.
+    cancelPendingReplaySeek();
     QString origin;
     bool originRemoved = false;
     if (deviceFirst_ && markerTimes_.contains(seq)) {
@@ -4511,7 +4598,7 @@ MainWindow::MarkerLocation MainWindow::goMarker(quint64 seq) {
     updateTimeline();
     refreshState();
     statusBar()->showMessage(
-        QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq), 5500);
+        replaySeekNotice(hub_, QStringLiteral("书签 #%1：原始事件不在当前有界历史；请打开匹配的原始记录定位").arg(seq)), 5500);
     return MarkerLocation::Unavailable;
 }
 MainWindow::BookmarkNeighbors MainWindow::bookmarkNeighbors() const {

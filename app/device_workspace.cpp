@@ -399,13 +399,9 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *sessionDivider=session->addSeparator();
     addArchiveSearchAction(session);
     auto *recover= session->addAction(QStringLiteral("恢复中断记录…"),this,&MainWindow::chooseRecoverTrace);
-    auto *exportCsv=session->addAction(QStringLiteral("导出 CSV…"),this,&MainWindow::exportSession);
+    auto *exportCsv=addSessionCsvAction(session);
     session->addAction(QStringLiteral("故障片段…"),this,&MainWindow::exportFaultWindow)->setShortcut(QKeySequence("Ctrl+Shift+F"));
-    session->addAction(QStringLiteral("播放 / 暂停回放"),this,[this]{
-        if(!hub_->replayMode()||replayFinding_)return;
-        if(hub_->replayPlaying())hub_->pauseReplay();else hub_->playReplay();
-        updateReplayControls();
-    })->setShortcut(QKeySequence("Ctrl+Shift+P"));
+    addReplayPlayAction(session);
     auto *help=menuBar()->addMenu(QStringLiteral("帮助"));
     addUpdateAction(help);
     auto *demo=help->addAction(QStringLiteral("独立验收演示…"),this,&MainWindow::launchAcceptanceWindow);
@@ -1688,8 +1684,17 @@ void MainWindow::updateWorkspaceTree() {
     }
     if(!referencedRecordPath_.isEmpty()){
         auto *records=make(root,QStringLiteral("关联原始记录"),"group:records","session");
-        const auto status=hub_->recording()?QStringLiteral(" · 录制中"):hub_->replayMode()?QStringLiteral(" · 回放中"):QStringLiteral(" · 未打开");
-        make(records,QFileInfo(referencedRecordPath_).fileName()+status,"record:linked","session")->setToolTip(0,referencedRecordPath_);
+        const bool invalid = hub_->replayMode() && !hub_->replayArchive();
+        const auto status=hub_->recording()?QStringLiteral(" · 录制中"):
+            invalid?QStringLiteral(" · 已失效"):hub_->replayMode()?QStringLiteral(" · 回放中"):QStringLiteral(" · 未打开");
+        const auto fileName=QFileInfo(referencedRecordPath_).fileName();
+        // Keep the invalid state visible even when a long filename is elided.
+        const auto label=invalid?QStringLiteral("已失效 · ")+fileName:fileName+status;
+        auto *linked=make(records,label,"record:linked","session",invalid?theme::Tone::Danger:theme::Tone::Neutral);
+        const auto detail=referencedRecordPath_+status+
+            (invalid?QStringLiteral("\n点击重新完整校验原始记录。"):QString{});
+        linked->setToolTip(0,QStringLiteral("<qt>%1</qt>").arg(detail.toHtmlEscaped().replace('\n',QStringLiteral("<br>"))));
+        linked->setData(0,Qt::AccessibleTextRole,detail);
     }
     if (hasBookmarkSourceReview()) {
         auto *group = make(root, QStringLiteral("待核对的书签来源"), "group:pending-bookmarks", "bookmark");

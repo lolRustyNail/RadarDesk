@@ -22,9 +22,28 @@
 
 namespace rd {
 namespace {
-enum Col { Name, Status, Date, Count, Loss, Size, Format, Project, Columns };
+enum Col { Name, Status, Date, Count, Loss, Size, Format, Project, SliceWriter, Columns };
 QString countText(const std::optional<quint64> &n) {
     return n ? QString::number(*n) : QStringLiteral("—");
+}
+FaultWindowLoss summaryLoss(const SessionInfo &s) {
+    return s.faultWindow ? s.faultSourceLoss
+                         : FaultWindowLoss{s.ingressDropped, s.displayDropped, s.recordDropped, s.externalCanDropped};
+}
+std::optional<quint64> sliceWriterLoss(const SessionInfo &s) {
+    return s.faultWindow && s.status == SessionStatus::FooterPresent ? s.recordDropped : std::nullopt;
+}
+QString specified(const std::optional<quint64> &n) {
+    return n ? QString::number(*n) : QStringLiteral("未知");
+}
+QString sliceLossDetail(const SessionInfo &s) {
+    const auto &v = s.faultSourceLoss;
+    QString result = QStringLiteral("来源会话声明：入口 %1 · 显示 %2 · 记录 %3")
+                         .arg(specified(v.ingress), specified(v.display), specified(v.record));
+    if (s.canMode == "physical-rx" || s.canMode == "physical-active")
+        result += QStringLiteral(" · ZLG 软件丢弃 %1").arg(specified(v.externalCan));
+    return result + QStringLiteral("\n片段写入丢弃：%1。仅快速读取声明，未核验全部事件；未知不是零。")
+                        .arg(specified(sliceWriterLoss(s)));
 }
 QString label(const QString &text) {
     return text.isEmpty() ? QStringLiteral("—") : text;
@@ -53,7 +72,13 @@ class SessionTableModel : public QAbstractTableModel {
         return p.isValid() ? 0 : Columns;
     }
     QVariant headerData(int section, Qt::Orientation o, int role) const override {
-        if (o != Qt::Horizontal || role != Qt::DisplayRole || section < 0 || section >= Columns)
+        if (o != Qt::Horizontal || section < 0 || section >= Columns)
+            return {};
+        if (role == Qt::ToolTipRole && section == Loss)
+            return QStringLiteral("普通记录显示文件尾部声明；故障片段显示来源会话声明。顺序：入口 / 显示 / 记录。— 表示未知。");
+        if (role == Qt::ToolTipRole && section == SliceWriter)
+            return QStringLiteral("片段文件自身的写入丢弃声明，不代表来源会话没有丢失。");
+        if (role != Qt::DisplayRole)
             return {};
         static const QStringList titles{QStringLiteral("会话文件"),
                                         QStringLiteral("状态"),
@@ -62,13 +87,16 @@ class SessionTableModel : public QAbstractTableModel {
                                         QStringLiteral("损失* 入/显/录"),
                                         QStringLiteral("文件大小"),
                                         QStringLiteral("格式"),
-                                        QStringLiteral("工程 / 工作区")};
+                                        QStringLiteral("工程 / 工作区"),
+                                        QStringLiteral("片段写入*")};
         return titles[section];
     }
     QVariant data(const QModelIndex &i, int role) const override {
         if (!i.isValid() || i.row() < 0 || i.row() >= rows.size())
             return {};
         const auto &s = rows[i.row()];
+        if (role == Qt::ToolTipRole && s.faultWindow && (i.column() == Loss || i.column() == SliceWriter))
+            return sliceLossDetail(s);
         if (role == Qt::ToolTipRole)
             return s.path + QStringLiteral("\n") + sessionStatusText(s) + QStringLiteral("\n") + s.reason +
                    (s.replayFailure.isEmpty() ? QString() : QStringLiteral("\n上次打开失败：") + s.replayFailure);
@@ -96,9 +124,13 @@ class SessionTableModel : public QAbstractTableModel {
             return dateText(s);
         case Count:
             return countText(s.eventCount);
-        case Loss:
-            return countText(s.ingressDropped) + "/" + countText(s.displayDropped) + "/" +
-                   countText(s.recordDropped);
+        case Loss: {
+            const auto v = summaryLoss(s);
+            return (s.faultWindow ? QStringLiteral("来源 ") : QString()) + countText(v.ingress) + "/" +
+                   countText(v.display) + "/" + countText(v.record);
+        }
+        case SliceWriter:
+            return s.faultWindow ? countText(sliceWriterLoss(s)) : QString();
         case Size:
             return sessionBytesText(s.bytes);
         case Format:
@@ -163,9 +195,13 @@ class SessionProxy : public QSortFilterProxyModel {
             if (x.schema != y.schema)
                 return x.schema < y.schema;
             break;
+        case SliceWriter:
+            if (sliceWriterLoss(x) != sliceWriterLoss(y)) return sliceWriterLoss(x) < sliceWriterLoss(y);
+            break;
         case Loss: {
-            const auto lx = std::make_tuple(x.ingressDropped, x.displayDropped, x.recordDropped);
-            const auto ly = std::make_tuple(y.ingressDropped, y.displayDropped, y.recordDropped);
+            const auto vx = summaryLoss(x), vy = summaryLoss(y);
+            const auto lx = std::make_tuple(vx.ingress, vx.display, vx.record);
+            const auto ly = std::make_tuple(vy.ingress, vy.display, vy.record);
             if (lx != ly)
                 return lx < ly;
             break;
@@ -268,11 +304,15 @@ SessionManager::SessionManager(QWidget *parent) : QWidget(parent) {
     m_table->setColumnWidth(Date, 180);
     m_table->setColumnWidth(Count, 72);
     m_table->setColumnWidth(Loss, 110);
+    m_table->setColumnWidth(SliceWriter, 96);
+    m_table->horizontalHeader()->moveSection(m_table->horizontalHeader()->visualIndex(SliceWriter),
+                                             m_table->horizontalHeader()->visualIndex(Loss) + 1);
     m_table->setColumnWidth(Size, 88);
     m_table->setColumnWidth(Format, 96);
     m_table->sortByColumn(Date, Qt::DescendingOrder);
     layout->addWidget(m_table, 1);
     m_summary = new QLabel(this);
+    m_summary->setObjectName("sessionSummary");
     m_summary->setTextFormat(Qt::PlainText);
     m_summary->setWordWrap(true);
     theme::setRole(m_summary, "muted");
@@ -300,10 +340,12 @@ SessionManager::SessionManager(QWidget *parent) : QWidget(parent) {
     connect(m_open, &QPushButton::clicked, this, &SessionManager::openSelected);
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &s) {
         m_proxy->setQuery(s);
+        updateLossColumns();
         updateSelection();
     });
     connect(m_statusFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
         m_proxy->setStatus(m_statusFilter->currentData().toInt());
+        updateLossColumns();
         updateSelection();
     });
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this,
@@ -376,9 +418,18 @@ QString SessionManager::selectedPath() const {
     const auto *s = selectedInfo();
     return s ? s->path : QString();
 }
+void SessionManager::updateLossColumns() {
+    bool anySlice = false;
+    for (int row = 0; row < m_proxy->rowCount() && !anySlice; ++row) {
+        const auto ix = m_proxy->mapToSource(m_proxy->index(row, 0));
+        anySlice = ix.isValid() && m_model->rows.at(ix.row()).faultWindow;
+    }
+    m_table->setColumnHidden(SliceWriter, !anySlice);
+}
 void SessionManager::updateRows() {
     const QString selected = selectedPath();
     m_model->setRows(m_catalog.sessions());
+    updateLossColumns();
     if (!selected.isEmpty()) {
         for (int i = 0; i < m_model->rows.size(); ++i)
             if (m_model->rows[i].path == selected) {
@@ -405,30 +456,30 @@ void SessionManager::updateSelection() {
     m_open->setEnabled(s && s->canAttemptReplay() && !m_recording);
     m_create->setEnabled(!m_recording);
     const QString note = m_catalog.scanNotice();
-    m_summary->setText(QStringLiteral("显示 %1 / %2 项 · * 事件和损失为尾部声明值；须实际回放验证完整性。%3")
+    const auto scope = m_table->isColumnHidden(SliceWriter)
+        ? QStringLiteral("* 事件和损失为尾部声明值；须实际回放验证完整性。")
+        : QStringLiteral("* 来源损失是来源会话声明，片段写入是本文件声明；须实际回放验证完整性。");
+    m_summary->setText(QStringLiteral("显示 %1 / %2 项 · %3%4")
                            .arg(m_proxy->rowCount())
                            .arg(m_model->rowCount())
+                           .arg(scope)
                            .arg(note.isEmpty() ? QString() : QStringLiteral("\n") + note));
     if (!s) {
         m_detail->setText(QStringLiteral("选择一条会话查看文件属性；不会自动打开或发送报文。"));
         return;
     }
-    QString detail =
-        QStringLiteral("%1\n%2 · %3 · %4\n来源：%5 / CAN：%6   工程：%7   工作区：%8\n声明事件：%9   "
-                       "采集丢失：%10   显示丢失：%11   录制丢失：%12\n%13")
-            .arg(QDir::toNativeSeparators(s->path))
-            .arg(sessionStatusText(*s))
-            .arg(sessionBytesText(s->bytes))
-            .arg(dateText(*s))
-            .arg(label(s->source))
-            .arg(label(s->canMode))
-            .arg(label(s->project))
-            .arg(label(s->workspace))
-            .arg(countText(s->eventCount))
-            .arg(countText(s->ingressDropped))
-            .arg(countText(s->displayDropped))
-            .arg(countText(s->recordDropped))
-            .arg(s->reason);
+    QString detail = QStringLiteral("%1\n%2 · %3 · %4")
+        .arg(QDir::toNativeSeparators(s->path), sessionStatusText(*s), sessionBytesText(s->bytes), dateText(*s));
+    const auto metadata = QStringLiteral("来源：%1 / CAN：%2   工程：%3   工作区：%4\n声明事件：%5")
+        .arg(label(s->source), label(s->canMode), label(s->project), label(s->workspace), countText(s->eventCount));
+    if (s->faultWindow) {
+        detail += QStringLiteral("\n") + sliceLossDetail(*s) + QStringLiteral("\n") + metadata;
+    } else {
+        detail += QStringLiteral("\n") + metadata +
+                  QStringLiteral("   采集丢失：%1   显示丢失：%2   录制丢失：%3")
+                      .arg(countText(s->ingressDropped), countText(s->displayDropped), countText(s->recordDropped));
+    }
+    detail += QStringLiteral("\n") + s->reason;
     if (!s->replayFailure.isEmpty())
         detail += QStringLiteral("\n上次完整回放打开未成功：%1\n仍可显式重试；失败原因不一定是文件损坏。").arg(s->replayFailure);
     else if (s->replayOpened)
