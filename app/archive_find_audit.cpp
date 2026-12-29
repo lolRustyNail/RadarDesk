@@ -211,25 +211,38 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
               inside(d, c.previous) && inside(d, c.next) && inside(d, c.close) && inside(d, c.preview) && c.preview->viewport()->height() >= 50,
               "visible native controls and preview in the actual available dialog geometry");
         if (!screens.isEmpty()) { QDir().mkpath(screens); check(d.grab().save(QDir(screens).filePath("archive-find-preview.png")), "capture actual archive preview dialog"); }
+        const auto classicTip=c.preview->toolTip();
         c.next->click();
         check(c.shows(511, "CAN0", "A0 12 AB 34 FF"), "next exact match uses ordinal rather than matching current view");
         c.next->click();
         check(c.shows(512, "CAN0", "FF 12 CD 34 01 02 03 04 05 06 07 08") &&
               c.preview->toPlainText().contains(QStringLiteral("TX（记录）")) && c.preview->toPlainText().contains("CAN FD"),
               "same timestamp across index block reveals different actual archived FD/TX record, not a send command");
+        check(!classicTip.isEmpty() && !c.preview->toolTip().isEmpty() && c.preview->toolTip()!=classicTip,
+              "new FD hit has its own tooltip, not the preceding classic frame provenance");
         c.previous->click(); c.previous->click();
         check(c.shows(1, "CAN0", "A0 12 AB 34 FF"), "previous matches in reverse and returns exact ordinal");
         c.previous->click();
         check(!c.previous->isEnabled() && c.shows(1, "CAN0", "A0 12 AB 34 FF") && c.status->text().contains(QStringLiteral("不循环")),
               "no earlier hit leaves prior preview labelled, never wraps");
+        check(!c.preview->toolTip().isEmpty(),"actual hit supplies frame-specific provenance tooltip");
         type(c.id, "0x800");
-        check(c.preview->toPlainText().isEmpty() && !c.next->isEnabled() && !c.previous->isEnabled(), "invalid new standard ID clears old preview and cannot scan");
+        check(c.preview->toPlainText().isEmpty() && c.preview->toolTip().isEmpty() &&
+              !c.next->isEnabled() && !c.previous->isEnabled(),
+              "invalid new standard ID clears old text AND old frame provenance tooltip, cannot scan");
         c.query(0, 1, "0x321", "12 ?? 34"); c.next->click();
         check(c.shows(6, "CAN0", "12 AB 34") && c.preview->toPlainText().contains(QStringLiteral("扩展")), "changing identifier format finds only extended archive match");
         c.query(1, 0, "0x321", "12 ?? 34"); c.next->click();
         check(c.shows(0, "CAN1", "12 AB 34"), "explicit archive query channel, not a changed live Trace binding");
+        c.query(0, 0, "0x7FE", {});
+        check(c.preview->toPlainText().isEmpty() && c.preview->toolTip().isEmpty() && c.next->isEnabled(),
+              "valid changed query starts from empty result and empty provenance");
+        c.next->click();
+        check(c.preview->toPlainText().isEmpty() && c.preview->toolTip().isEmpty() && !c.next->isEnabled(),
+              "no hit in the edited query does not revive old tooltip");
         c.query(0, 0, "0x777", {}); c.next->click();
         const auto prior = c.preview->toPlainText();
+        const auto priorTooltip = c.preview->toolTip();
         check(c.shows(777, "CAN0", QStringLiteral("零长度载荷")), "valid zero-DLC preview");
         bool clicked = false, blocked = false;
         QTimer cancel; cancel.setInterval(1);
@@ -244,6 +257,8 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
         cancel.start(); c.next->click(); cancel.stop();
         check(clicked && blocked && c.status->text().contains(QStringLiteral("取消")) && c.preview->toPlainText() == prior && c.next->isEnabled(),
               "actual progress cancel retains last preview marked incomplete and rejects concurrent seek/open");
+        check(!priorTooltip.isEmpty() && c.preview->toolTip()==priorTooltip,
+              "cancel with deliberately retained last preview preserves exactly its previous provenance");
         check(readableStatus(d, c.status), "actual wrapped cancellation status is entirely visible");
         check(unchanged(), "through all real dialog actions frozen aggregate, both local selections, filters, scroll, bindings and shared cursor remain unchanged");
         c.close->click();
@@ -265,7 +280,7 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
             edit.stop(); changed = true; c.id->setText("0x321"); // injected nested edit, while normal controls disabled
         });
         edit.start(); c.next->click(); edit.stop();
-        check(changed && c.preview->toPlainText().isEmpty() && c.next->isEnabled() && hub->replayArchive() == archive,
+        check(changed && c.preview->toPlainText().isEmpty() && c.preview->toolTip().isEmpty() && c.next->isEnabled() && hub->replayArchive() == archive,
               "changed query discards obsolete worker result without changing replay");
         c.next->click();
         check(c.shows(1, "CAN0", "A0 12 AB 34 FF"), "new query starts at its own anchor after superseded worker");
@@ -279,6 +294,7 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
         });
         change.start(); c.next->click(); change.stop();
         check(switched && hub->replayArchive() == replacement && c.preview->toPlainText().isEmpty() &&
+              c.preview->toolTip().isEmpty() &&
               !c.previous->isEnabled() && !c.next->isEnabled() && c.status->text().contains(QStringLiteral("已切换")) && !hub->txArmed(),
               "new scene during nested read clears stale query/preview and cannot receive old result");
     }), "exercise actual asynchronous stale query/archive token in native dialog");
@@ -287,6 +303,7 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
         SearchControls c(d); if (!c.valid()) return;
         c.query(0, 0, "0x321", {}); c.next->click();
         check(hub->replayMode() && !hub->replayArchive() && !hub->txArmed() && c.preview->toPlainText().isEmpty() &&
+              c.preview->toolTip().isEmpty() &&
               !c.next->isEnabled() && c.status->text().contains(QStringLiteral("校验失败")),
               "actual verified-block read failure invalidates replay safely, never exposes speculative preview");
         check(readableStatus(d, c.status), "actual wrapped integrity failure and diagnostic are entirely visible");

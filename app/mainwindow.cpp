@@ -94,6 +94,7 @@
 #include <QToolBar>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QToolTip>
 #include <algorithm>
 #include <utility>
 #include <limits>
@@ -3249,6 +3250,13 @@ void MainWindow::searchReplayArchive() {
         preview->setMinimumHeight(qMax(95, 5 * preview->fontMetrics().lineSpacing() + 24));
         preview->setPlaceholderText(QStringLiteral("命中后在这里预览精确原始帧；不是当前 Trace 选中行。"));
         layout->addWidget(preview, 1);
+        const auto clearPreview = [preview] {
+            // Provenance belongs to the shown hit, not to the dialog itself.
+            if (QToolTip::isVisible() && QToolTip::text() == preview->toolTip())
+                QToolTip::hideText();
+            preview->clear();
+            preview->setToolTip(QString{});
+        };
 
         using Result = EventHub::ReplayCanSearchResultPtr;
         using Status = EventHub::ReplayMatchStatus;
@@ -3277,7 +3285,7 @@ void MainWindow::searchReplayArchive() {
                 discardWork.store(true);
                 haveHit = false;
                 hitIndex = 0;
-                preview->clear();
+                clearPreview();
                 setStatus(QStringLiteral("回放已切换、移动或失效，旧结果已清除。关闭此窗口后重新查找。"));
             }
             EventHub::ReplayCanQuery query;
@@ -3297,7 +3305,7 @@ void MainWindow::searchReplayArchive() {
             if (busy) discardWork.store(true);
             haveHit = noPrevious = noNext = false;
             hitIndex = 0;
-            preview->clear();
+            clearPreview();
             EventHub::ReplayCanQuery query;
             QString why;
             setStatus(parse(&query, &why)
@@ -3356,7 +3364,7 @@ void MainWindow::searchReplayArchive() {
                     stale = true;
                     haveHit = false;
                     hitIndex = 0;
-                    preview->clear();
+                    clearPreview();
                     setStatus(QStringLiteral("回放或窗口已切换，旧结果未应用。"));
                 }
                 updateButtons();
