@@ -25,6 +25,12 @@
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QFile>
+#include <QCryptographicHash>
+#include <QMouseEvent>
+#include <QMessageBox>
+#include <QTreeWidgetItemIterator>
+#include <QTreeWidget>
 #include <functional>
 
 namespace rd {
@@ -298,7 +304,45 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
               !c.previous->isEnabled() && !c.next->isEnabled() && c.status->text().contains(QStringLiteral("已切换")) && !hub->txArmed(),
               "new scene during nested read clears stale query/preview and cannot receive old result");
     }), "exercise actual asynchronous stale query/archive token in native dialog");
-    if (!check(w.openReplayAt(corrupt, &why) && fx::corruptFirstBlock(corrupt), "strictly open then alter separate synthetic legacy block preserving size/mtime")) return 1;
+    QFile damagedFixture(corrupt);
+    if (!check(damagedFixture.open(QIODevice::ReadOnly), "read separate artificial archive before test corruption")) return 1;
+    const auto originalDamagedFixture = damagedFixture.readAll();
+    damagedFixture.close();
+    auto *tree = w.findChild<QTreeWidget *>("projectTree");
+    const auto treeItem = [&](const QString &key)->QTreeWidgetItem * {
+        if (!tree) return nullptr;
+        for (QTreeWidgetItemIterator i(tree); *i; ++i)
+            if ((*i)->data(0,Qt::UserRole).toString()==key) return *i;
+        return nullptr;
+    };
+    // Leave the earlier deliberately frozen and filtered view intact.
+    // A separately bound ordinary Trace makes the new source row visible.
+    if (!check(w.openReplayAt(corrupt, &why) &&
+                w.addWorkspaceView(ViewKind::Trace,"linkedtrace","Linked source",nullptr,&why) &&
+                w.bindWorkspaceView("linkedtrace","replay:CAN0",&why),
+               "strictly open artificial legacy record and bind a fresh ordinary Trace before mutation")) return 1;
+    w.showWorkspaceView("linkedtrace");
+    settle(80);
+    const auto originalIdentity = EventHub::replayFileSha256(hub->replayArchive());
+    auto *tracePane = w.findChild<QWidget *>("workspacePane_linkedtrace");
+    auto *realTable = tracePane?tracePane->findChild<QTableView *>("traceTable"):nullptr;
+    const auto firstRow=realTable?realTable->model()->index(0,0):QModelIndex{};
+    const auto realRow=realTable?realTable->visualRect(firstRow).intersected(realTable->viewport()->rect()):QRect{};
+    qInfo() << "linked source real row/digest" << (realTable?realTable->model()->rowCount():-1)
+            << realRow << firstRow.data(Qt::UserRole+1).toULongLong() << originalIdentity.size();
+    if (!check(realTable&&realTable->isVisible()&&realRow.isValid()&&firstRow.data(Qt::UserRole+1).toULongLong()==77 &&
+               originalIdentity==QCryptographicHash::hash(originalDamagedFixture,QCryptographicHash::Sha256),
+               "original real Trace row and verified legacy archive content identity")) return 1;
+    for (auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type,QPointF(realRow.center()),QPointF(realTable->viewport()->mapToGlobal(realRow.center())),
+                          Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+        QApplication::sendEvent(realTable->viewport(),&event);
+    }
+    auto *mark=w.findChild<QAction *>("workspaceBookmarkAction");
+    if (!check(mark&&w.selectedSeq()==77,"select exact native Trace row before old source bookmark")) return 1;
+    mark->trigger();settle();
+    if (!check(treeItem("mark:77")&&fx::corruptFirstBlock(corrupt),
+               "create exact old bookmark before changing separate legacy bytes without changing size/mtime")) return 1;
     check(withDialog([&](QDialog &d) {
         SearchControls c(d); if (!c.valid()) return;
         c.query(0, 0, "0x321", {}); c.next->click();
@@ -317,6 +361,99 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
           "after archive integrity failure both play routes and native slider are disabled with visible invalid state");
     check(!action->isEnabled() && !hub->externalCanActive() && !hub->isMockRunning() && !hub->health().txDepth && !tx &&
           fx::hashFile(mixed) == original, "no hardware/TX and original verified archive bytes remain unchanged across stale and damaged copies");
+    // The resource tree must represent the same archive state as the search
+    // result. Restore only this test-created fixture, simulating an operator
+    // putting the verified original bytes back in place.
+    const auto linked = [&] { return treeItem("record:linked"); };
+    check(linked() && linked()->text(0).startsWith(QStringLiteral("已失效")) && !hub->replayArchive(),
+          "linked recording visibly remains invalid, even when a long path is elided");
+    if(!screens.isEmpty()) check(w.grab().save(QDir(screens).filePath("linked-record-invalid.png")),
+                                 "capture genuine invalid linked-record workbench");
+    auto *node=linked();
+    if (!check(tree&&tree->isVisible()&&node,"actual project tree linked-record row available")) return 1;
+    bool warning=false;
+    const auto clickLinked = [&] {
+        auto *node=linked();
+        if (!node) return false;
+        for (auto *parent=node->parent();parent;parent=parent->parent()) parent->setExpanded(true);
+        tree->scrollToItem(node);
+        settle(40);
+        node=linked();
+        const auto rect=node?tree->visualItemRect(node).intersected(tree->viewport()->rect()):QRect{};
+        if (!rect.isValid() || tree->itemAt(rect.center())!=node) return false;
+        warning=false;
+        QTimer warningGuard;warningGuard.setInterval(20);
+        QObject::connect(&warningGuard,&QTimer::timeout,&w,[&]{
+            if(auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {warning=true;box->reject();}
+        });
+        warningGuard.start();
+        for (auto t:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+            QMouseEvent event(t,QPointF(rect.center()),QPointF(tree->viewport()->mapToGlobal(rect.center())),
+                              Qt::LeftButton,t==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(tree->viewport(),&event);
+        }
+        settle(80);
+        warningGuard.stop();
+        return true;
+    };
+    // The first mutated legacy file is still valid syntax with the same raw
+    // sequence and time. Explicitly verify it as new content; don't invent
+    // the prior old bookmark identity or tree selection based on matching IDs.
+    const auto changedIdentity = fx::hashFile(corrupt);
+    check(changedIdentity!=originalIdentity && !hub->replayArchive(),"same-path changed bytes alone do not activate old archive");
+    if (!check(clickLinked() && !warning && hub->replayArchive() && EventHub::replayFileSha256(hub->replayArchive())==changedIdentity &&
+               !treeItem("mark:77") && treeItem("review:bookmarks") && linked() &&
+               !linked()->text(0).contains(QStringLiteral("失效")) && !hub->txArmed() && !tx &&
+               fx::hashFile(corrupt)==changedIdentity,
+               "explicit read validates structurally legal changed content as new identity; old bookmark remains pending")) return 1;
+    // The earlier mutation preserves legacy syntax and timestamps to test
+    // cached index integrity. For a failed full re-open, make this disposable
+    // fixture genuinely malformed; a structurally valid replacement could
+    // legitimately validate as a different archive after explicit open.
+    QFile malformed(corrupt);
+    const QByteArray bad = "not a RadarDesk header\n";
+    if (!check(malformed.open(QIODevice::WriteOnly|QIODevice::Truncate) && malformed.write(bad)==bad.size(),
+               "make only the synthetic damaged fixture invalid for full reopening")) return 1;
+    malformed.close();
+    if (!check(withDialog([&](QDialog &d) {
+        SearchControls c(d);
+        if(!c.valid())return;
+        c.query(0,0,"0x321",{});
+        c.next->click();
+        check(!hub->replayArchive() && c.preview->toPlainText().isEmpty(),
+              "second actual indexed read detects malformed replacement and invalidates its own archive");
+    }) && !hub->replayArchive(),
+               "invalid replacement stays locked after full search dialog closes")) return 1;
+    const auto corruptBytesHash = fx::hashFile(corrupt);
+    check(clickLinked() && warning && !hub->replayArchive() && linked() &&
+              linked()->text(0).contains(QStringLiteral("失效")) && fx::hashFile(corrupt)==corruptBytesHash && !tx,
+          "while bytes remain damaged, explicit linked-record click reports failure and stays invalid without writing");
+    QFile restore(corrupt);
+    if (!check(restore.open(QIODevice::WriteOnly|QIODevice::Truncate) &&
+                restore.write(originalDamagedFixture)==originalDamagedFixture.size(),
+                "simulate restoring original bytes of the separate synthetic damaged file")) return 1;
+    restore.close();
+    settle(120);
+    check(!hub->replayArchive(),"path and bytes alone never reactivate invalid archive");
+    const bool revalidatedClick = clickLinked();
+    QFile verified(corrupt);
+    check(revalidatedClick && !warning && hub->replayMode() && hub->replayArchive() && !hub->replayPlaying() && !hub->txArmed() &&
+          linked() && !linked()->text(0).contains(QStringLiteral("失效")) &&
+          verified.open(QIODevice::ReadOnly) && verified.readAll()==originalDamagedFixture && !tx &&
+          EventHub::replayFileSha256(hub->replayArchive())==originalIdentity && treeItem("mark:77") &&
+          !treeItem("mark:77")->isSelected(),
+          "explicit native linked-record click fully revalidates restored original, stays paused and does not rewrite bytes");
+    const auto verifiedArchive = hub->replayArchive();
+    const auto verifiedPosition = hub->replayPositionNs();
+    const auto verifiedSelection = w.selectedSeq();
+    int reloads = 0;
+    const auto resetWatch = QObject::connect(hub,&EventHub::reset,&w,[&] { ++reloads; });
+    check(verifiedArchive && clickLinked() && !warning && hub->replayArchive()==verifiedArchive &&
+              hub->replayPositionNs()==verifiedPosition && w.selectedSeq()==verifiedSelection && !reloads &&
+              fx::hashFile(corrupt)==QCryptographicHash::hash(originalDamagedFixture,QCryptographicHash::Sha256) &&
+              !hub->replayPlaying() && !tx,
+          "normal same-path click is idempotent and does not duplicate validation/reset or change selection");
+    QObject::disconnect(resetWatch);
     qInfo().noquote() << "ARCHIVE FIND GUI checks" << checks << (all ? "ALL PASS" : "FAILED");
     return all ? 0 : 1;
 }

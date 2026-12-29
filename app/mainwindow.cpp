@@ -1669,7 +1669,9 @@ void MainWindow::buildTree() {
             else if (act.startsWith("mark:"))
                 activateTreeBookmark(item);
             else if (act=="record:linked"&&!referencedRecordPath_.isEmpty()) {
-                if(hub_->replayMode()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
+                // A failed verification leaves replay locked but without a valid archive.
+                // Same path is not evidence that it is already open in that state.
+                if(hub_->replayMode()&&hub_->replayArchive()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
                 QString error;
                 if(!openReplayAt(referencedRecordPath_,&error))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
             }
