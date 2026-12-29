@@ -140,7 +140,8 @@ int main(int argc, char **argv) {
     const int originalPoints = app.font().pointSize();
     theme::setInterfacePointSize(app, 11);
     browser.refreshTheme();
-    for (const auto pair : {qMakePair(msgs, 1), qMakePair(sigs, 0)}) {
+    const QPair<QTableView *, int> sortedHeaders[] = {{msgs, 1}, {sigs, 0}};
+    for (const auto &pair : sortedHeaders) {
         auto *table = pair.first;
         auto *header = table->horizontalHeader();
         const int oldMax = table->maximumWidth();

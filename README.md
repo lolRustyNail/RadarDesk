@@ -1,3 +1,9 @@
+# RadarDesk 0.10.18-preview — CAN receive and transmit workspaces
+
+- Filter received frames by time, channel, ID, name, frame type, direction, byte length and data. Click a mapped message name to inspect signals under the frame using the current DBC. Double-click for full details.
+- Reorder saved transmit frames and check HEX bytes alongside DBC signal values. Row actions send the saved frame. The editor sends the current draft.
+- **CAN transmit behavior has changed.** Listen-only remains the default. Use active mode only on an authorized isolated bench. Once connected and bound to a live active channel, Send or Enter in CAN Console submits a request without a separate unlock. Connecting and loading projects never send frames. Stop TX cancels queued work. An active channel remains available for the next deliberate send. Replay remains read-only and UART permission is unchanged.
+
 # RadarDesk 0.10.17-preview · Independent window chrome, source-qualified receive health and a lighter session catalog
 
 - Maximizing a workspace pane no longer replaces the application's own title controls. Main and child windows retain independent maximize, restore, minimize and close actions. Sortable DBC headers fit the currently active label plus arrow at larger fonts without overriding later manual widths; true 200% DPI regression covers narrow and expanded workspaces and Explorer selection borders.

@@ -396,8 +396,12 @@ int main(int argc, char **argv) {
             remembered = v.toObject()["width"].toInt() == 456;
     check(remembered, "hidden column retains saved width");
     pro.resetColumns();
-    check(!pt->isColumnHidden(8) && pt->horizontalHeader()->visualIndex(8) == pt->horizontalHeader()->visualIndex(3) + 1,
-          "column reset restores usable default payload immediately after CAN ID");
+    const auto *resetHeader = pt->horizontalHeader();
+    check(!pt->isColumnHidden(8) && resetHeader->visualIndex(3) == 2 &&
+          resetHeader->visualIndex(21) == 3 && resetHeader->visualIndex(4) == 4 &&
+          resetHeader->visualIndex(2) == 5 && resetHeader->visualIndex(7) == 6 &&
+          resetHeader->visualIndex(8) == 7 && pt->columnWidth(8) >= 200,
+          "column reset restores ID, name, type, direction, byte length and payload in order");
     pif->setCurrentIndex(0);
     pft->setCurrentIndex(0);
     pid->setText("0x100");

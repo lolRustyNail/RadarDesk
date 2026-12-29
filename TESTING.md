@@ -1,3 +1,11 @@
+# Software verification — RadarDesk v0.10.18-preview candidate
+
+Based on [v0.10.17-preview](https://github.com/lolRustyNail/RadarDesk/tree/v0.10.17-preview). The CAN workspace checks exercise combined time, name and payload length filters, inline signal identity and invalidation, byte previews, saved-frame ordering, cancellation before simulated submission and receipts after stop. The navigation audit requires all eight sample bytes to fit in the nonmaximized receive view at regular widths.
+
+To repeat the focused checks after a Release build, run `ctest --test-dir build --output-on-failure -R 'trace_|tx_|can_rx_controller|can_device_panel|ui_panel|workspace_navigation'`. To capture the raw and aggregate Trace widgets on Linux, run `QT_QPA_PLATFORM=offscreen build/bin/trace_pro_tests /tmp/aggregate.png /tmp/raw.png`. These exercises use synthetic frames and in-memory devices. They provide no evidence of real CAN delivery, controller ACK or vehicle behavior.
+
+Use the [native CI runs](https://github.com/lolRustyNail/RadarDesk/actions/workflows/ci.yml) for the exact candidate and main commits, including native window checks, Windows portable startup, installation and removal. Only the main push can publish.
+
 # Software verification — RadarDesk v0.10.17-preview candidate
 
 Based on exact v0.10.16 [9917023](https://github.com/lolRustyNail/RadarDesk/commit/9917023ee87f6c3a408caddece6b70dafc3d4ed7) (candidate Linux 129/129 and Windows 131/131, exact portable/setup/manifest gates). Integrates only frozen independent application/MDI chrome [85fe0b2](https://github.com/lolRustyNail/RadarDesk/commit/85fe0b22416c1fb164c2f2115531eedbb70e0db4), true DPR audit [e095a93](https://github.com/lolRustyNail/RadarDesk/commit/e095a93362765ff4adca6025dbd8da335172379a), sorted DBC width [32dcb16](https://github.com/lolRustyNail/RadarDesk/commit/32dcb1609402d36b31605a8b310d287df8ce6a56), session catalog [10ca704](https://github.com/lolRustyNail/RadarDesk/commit/10ca70447013e740d3984154aec4ee665b2c5476), and read-only receive health/flag provenance chain with strengthened synthetic TX receipt regression [cf39265](https://github.com/lolRustyNail/RadarDesk/commit/cf392650fcbf7da6ea6fea32a562b173e05944bf) (includes a0c998a and 420a1afc), with focused cross-feature regression. No experimental terminal-follow or asynchronous recovery change is included.

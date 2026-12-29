@@ -360,7 +360,9 @@ QByteArray csvText(QString s) {
     s.replace(QStringLiteral("\""), QStringLiteral("\"\""));
     return QByteArray("\"") + s.toUtf8() + QByteArray("\"");
 }
-constexpr int TraceWidths[] = {106, 78, 72,  96, 102, 48, 45, 66, 284, 61, 88,
+// The six default columns preceding DATA HEX use 440 logical pixels,
+// leaving a complete classic payload in a 665 px pane at the 11 pt setting.
+constexpr int TraceWidths[] = {96, 62, 54,  92, 82, 48, 45, 54, 284, 61, 88,
                                140, 88, 140, 85, 100, 92, 92, 92, 118, 75, 132};
 bool essentialColumn(int c) {
     return c == 0 || c == 1 || c == 10 || c == 11;
@@ -1265,8 +1267,12 @@ class TraceView final : public QTableView {
         const int line = verticalHeader()->defaultSectionSize();
         const int body = details_->horizontalHeader()->sizeHint().height() + 4 +
                          qMin(6,details_->rowCount())*details_->verticalHeader()->defaultSectionSize();
+        const int left = horizontalScrollBar()->value();
         setRowHeight(index.row(),line+body);
-        scrollTo(index, QAbstractItemView::EnsureVisible);
+        if (isVisible()) {
+            scrollTo(index, QAbstractItemView::EnsureVisible);
+            horizontalScrollBar()->setValue(left);
+        }
         positionDetails();
         details_->show();
         details_->raise();
@@ -2644,7 +2650,7 @@ void TracePanel::applyFilterConfig(const QJsonObject &o) {
     };
     {
         QSignalBlocker a(channel_), b(direction_), c(id_), d(hex_), e(idMode_), f(frameType_), g(idFormat_),
-            h(changedOnly_);
+            h(changedOnly_), timeBlock(timeFilter_), nameBlock(nameFilter_), lengthBlock(lengthFilter_);
         int ch = channel_->findText(text("channel", 128)), dir = direction_->findText(text("direction", 16));
         if (!workspaceManaged_)
             channel_->setCurrentIndex(ch < 0 ? 0 : ch);

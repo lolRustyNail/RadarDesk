@@ -272,6 +272,11 @@ int main(int argc, char **argv) {
     check(prepared.id == 0x321 && prepared.fd && prepared.brs && !prepared.extended &&
               prepared.data == expected && prepared.data.size() == 12 && dlcForLen(prepared.data.size()) == 9,
           "prepared packet flags, exact payload, actual 12B and DLC9");
+    auto *encoded=panel.findChild<QTableWidget *>("txEncodedBytes");
+    check(encoded && encoded->rowCount()==2 && encoded->columnCount()==8 && encoded->item(0,0) &&
+          encoded->item(0,0)->text()=="32" && encoded->item(1,3) && encoded->item(1,3)->text()=="00" &&
+          encoded->item(1,4) && encoded->item(1,4)->text()==QStringLiteral("·"),
+          "DBC preview shows 12 encoded bytes and distinguishes unused slots");
     auto *liveSignals=panel.findChild<QTableWidget *>("txSignals");
     const auto *liveLevel=qobject_cast<QLineEdit *>(liveSignals->cellWidget(0,1));
     const auto *liveMode=qobject_cast<QComboBox *>(liveSignals->cellWidget(1,1));
@@ -423,6 +428,23 @@ int main(int argc, char **argv) {
               !offlineInspector.channelAuthorized, "Inspector differentiates configured alias from available source");
         ma->click();
         check(mt->rowCount() == 1 && mt->item(0,1)->text() == "CAN0", "disconnected configured draft saved for exact bound channel");
+        const auto oneDraft = managed.config();
+        mid->setText("0x322");
+        ma->click();
+        auto *up = managed.findChild<QPushButton *>("txMoveUp");
+        auto *down = managed.findChild<QPushButton *>("txMoveDown");
+        check(mt->rowCount()==2 && up && down && up->isEnabled() && !down->isEnabled(),
+              "newly appended draft has one legal move");
+        if (mt->rowCount()==2 && up && down) {
+            const auto secondId = mt->item(1,2)->text();
+            up->click();
+            check(mt->currentRow()==0 && mt->item(0,2)->text()==secondId && !up->isEnabled() &&
+                  down->isEnabled() && !normal.health().txDepth, "moving a draft preserves selection and never queues it");
+            down->click();
+            check(mt->currentRow()==1 && mt->item(1,2)->text()==secondId, "draft moves back with the same ID");
+        }
+        managed.applyConfig(oneDraft);
+        mid->setText("0x321"); mhex->setText("01 02");
         QVector<CanPacket> actual;
         bool rejectFake = false;
         QObject::connect(&normal,&EventHub::physicalCanTxRequested,&managed,[&](quint64 token,const QString &ch,const CanPacket &pkt){
@@ -488,7 +510,9 @@ int main(int argc, char **argv) {
         // Capture the actual normal workspace editor; this fixture has only an in-memory fake sink.
         const auto screen=qEnvironmentVariable("RD_MANAGED_TX_SCREENSHOT");
         if (!screen.isEmpty()) {
-            managed.resize(940,550); managed.show(); app.processEvents();
+            managed.resize(940,550); managed.show();
+            // Let replaced cell widgets retire and the deferred payload sizing finish.
+            waitMs(50);
             check(managed.grab().save(screen),"render managed editor (synthetic fixture)");
             const auto clickArea=[&](QWidget *w){return w && managed.rect().contains(QRect(w->mapTo(&managed,QPoint()),w->size()).center())
                                                        && w->isVisibleTo(&managed);};

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "ui/trace_terminal.h"
+#include "ui/theme.h"
 #include <QApplication>
 #include <QLocale>
 #include <QImage>
 #include <QColor>
 #include <QTableView>
+#include <QTableWidget>
 #include <QHeaderView>
 #include <QClipboard>
 #include <QMenu>
@@ -97,18 +99,51 @@ int main(int argc, char **argv) {
               value(m, 2, 21).toString() == "Other",
           "mapped message Name column and exact standard ID");
     check(!table->isColumnHidden(21), "first DBC mapping exposes message name");
+    {
+        const auto original = trace.config();
+        auto filtered = original;
+        filtered["messageName"] = "staTUS";
+        filtered["length"] = "3";
+        trace.applyConfig(filtered);
+        check(m->rowCount() == 4 && rowFor(m, 7) == -1 && rowFor(m, 2) == -1,
+              "name and actual byte length combine without changing raw history");
+        filtered["timePrefix"] = value(m, 3, 0).toString();
+        trace.applyConfig(filtered);
+        check(m->rowCount() == 1 && rowFor(m, 3) == 0, "time prefix matches the displayed clock");
+        trace.setSignalDecoder([](const RawEvent &e) {
+            return QList<QStringList>{QStringList{"Sample", QString::number(e.seq), "s", "1", ""}};
+        });
+        const int normal = table->rowHeight(0);
+        table->clicked(m->index(0, 21));
+        auto *details = table->findChild<QTableWidget *>("traceInlineSignals");
+        check(details && !details->isHidden() && details->rowCount() == 1 && details->item(0, 1) &&
+              details->item(0, 1)->text() == "3" && m->rowCount() == 1 && table->rowHeight(0) > normal,
+              "expanded signal view resolves the exact filtered sequence without adding capture rows");
+        table->clicked(m->index(0, 21));
+        check(details->isHidden() && table->rowHeight(0) == normal, "repeat click restores original row height");
+        table->clicked(m->index(0, 21));
+        trace.setDbcNames("CAN0", {{quint64(0x100), "Renamed"}});
+        check(details->isHidden() && !m->rowCount(), "remapping invalidates both inline values and name filter");
+        trace.setDbcNames("CAN0", {{quint64(0x100), "=Status"}, {quint64(0x200), "Other"}, {0x80000100ULL, "StatusExt"}});
+        trace.setSignalDecoder({});
+        trace.applyConfig(original);
+        check(m->rowCount() == 7, "clearing combined filters restores all retained frames");
+    }
     if (argc > 2) {
         trace.resize(1170, 420);
         trace.show();
         app.processEvents();
         const auto screen = trace.grab().toImage();
-        int changedPixels = 0;
-        for (int y = 0; y < screen.height(); ++y)
-            for (int x = 0; x < screen.width(); ++x)
-                if (screen.pixelColor(x, y) == QColor("#ffe1a4"))
-                    ++changedPixels;
-        check(changedPixels > 5, "actual delegate renders orange changed byte token");
         check(screen.save(QString::fromLocal8Bit(argv[2])), "native raw change screenshot");
+        const auto cell = table->visualRect(m->index(rowFor(m, 3), 8)).intersected(table->viewport()->rect());
+        check(!cell.isEmpty(), "changed payload is visible");
+        const auto payloadImage = table->viewport()->grab(cell).toImage();
+        int changedPixels = 0;
+        for (int y = 0; y < payloadImage.height(); ++y)
+            for (int x = 0; x < payloadImage.width(); ++x)
+                if (payloadImage.pixelColor(x, y) == theme::tokens().warningFill)
+                    ++changedPixels;
+        check(changedPixels > 5, "actual delegate renders the theme warning token on the changed payload");
     }
     trace.showAggregate(true);
     check(m->rowCount() == 2 && value(m, 7, 9).toULongLong() == 5, "aggregate groups and rolling count");

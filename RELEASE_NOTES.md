@@ -1,3 +1,9 @@
+# RadarDesk 0.10.18-preview — 报文接收与发送工作台
+
+- 报文接收窗口支持按时间、通道、ID、名称、帧类型、方向、长度和数据筛选。加载 DBC 后，单击报文名即可在原行下查看当前映射的信号值，双击仍可打开详情。
+- 报文发送窗口按列表、HEX 字节和 DBC 信号分区。列表可调整顺序，行内发送使用已保存的报文，编辑区的「发送一次」使用当前草稿。
+- **CAN 发送操作有变化。** 默认连接仍为只听。仅限经许可的隔离台架使用主动模式。连接并绑定有效通道后，点击发送或在 CAN Console 回车即可发出请求，无需单独解锁。连接和打开工程不会自动发送。停止 TX 取消尚未提交的请求，仍在线的主动通道可以再次手动发送。回放禁止发送，串口授权规则不变。
+
 # RadarDesk 0.10.17-preview — Independent window controls, receive declaration semantics and efficient session catalog refresh
 
 - Keep application and maximized MDI pane title actions independent; preserve native window move/resize, main and pane maximize/restore, minimize, close and reachable Stop TX. The active sorted DBC header fits actual styled label/arrow at larger type without globally widening every column or fighting deliberate manual resizing. Added real 200% DPR compact/expanded visual-interaction audits.
