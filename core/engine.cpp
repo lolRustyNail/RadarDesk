@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "engine.h"
+#include "core/recovery_origin.h"
 #include "core/asc_import.h"
 #include <QDateTime>
 #include <QFileInfo>
@@ -1580,6 +1581,7 @@ struct EventHub::ReplayArchive {
     bool physical = false, active = false;
     QJsonObject config;
     ReplaySources sources;
+    bool recoveredPrefix = false;
     QVector<Block> blocks;
     QByteArray header, footer;
     qint64 footerOffset = 0, firstNs = 0, lastNs = 0;
@@ -1824,6 +1826,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
     ReplaySourceCollector sources(a->config);
     a->physical = physicalTraceHeader(h);
     a->active = activeTraceHeader(h);
+    a->recoveredPrefix = declaresRecoveredPrefix(h);
     QHash<QString, QPair<quint64, quint64>> sourceOrder;
     quint64 prev = 0;
     qint64 prevTime = -1;
@@ -1952,7 +1955,7 @@ EventHub::ReplayDeclaredLosses EventHub::replayDeclaredLosses() const {
     if (!a || !m_replay)
         return result;
     result.archiveAvailable = true;
-    result.recoveredPrefix = a->config.value("recovery").isObject();
+    result.recoveredPrefix = a->recoveredPrefix;
     if (a->schema != 2)
         return result;          // ASC and legacy schema1 have no native footer declarations.
     result.record = a->dropped; // mandatory verified schema2 footer field

@@ -3968,7 +3968,7 @@ void MainWindow::updateReplayControls() {
     const qint64 dur = hub_->replayDurationNs(), pos = hub_->replayPositionNs();
     const auto metadata = hub_->replayConfig();
     const auto title = metadata.value("workspace").toString();
-    const QString sessionTip = metadata["recovery"].isObject()
+    const QString sessionTip = hub_->replayDeclaredLosses().recoveredPrefix
         ? QStringLiteral("恢复前缀；原记录完整性和原始丢失未知，新校验仅覆盖派生数据。")
         : title.isEmpty() ? QStringLiteral("只读回放；会话未保存工程配置")
                           : QStringLiteral("会话工作区：%1；仅展示元数据，未应用设备/发送配置").arg(title);
@@ -4933,7 +4933,7 @@ void MainWindow::updateModeBanner() {
     }
     if (hub_->replayMode()) {
         mode = QStringLiteral("REPLAY ONLY");
-        description = hub_->replayConfig()["recovery"].isObject()
+        description = hub_->replayDeclaredLosses().recoveredPrefix
                           ? QStringLiteral("恢复前缀 · 原件完整性及损失未知；仅派生校验有效 · TX 禁止")
                           : QStringLiteral("历史会话只读 · 所有 TX 与真实串口禁止");
         if (hub_->replayCanMode() == "imported-asc") {
@@ -4942,7 +4942,7 @@ void MainWindow::updateModeBanner() {
         }
         if (hub_->replayCanMode().startsWith("physical-")) {
             mode = QStringLiteral("REPLAY · ZLG 来源");
-            if (!hub_->replayConfig()["recovery"].isObject())
+            if (!hub_->replayDeclaredLosses().recoveredPrefix)
                 description = QStringLiteral("真实来源记录只读复盘 · 无设备连接 · 无任何 TX");
         }
         status = QStringLiteral("回放 · 禁发");
