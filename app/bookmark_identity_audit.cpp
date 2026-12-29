@@ -41,6 +41,7 @@
 #include <QWindow>
 #include <QStatusBar>
 #include <QSlider>
+#include <QScrollBar>
 #include <QStyleOptionSlider>
 #include <QStyle>
 #include <QWheelEvent>
@@ -934,6 +935,137 @@ int runBookmarkIdentityAudit(MainWindow &w, const QString &screens) {
                 playButton->toolTip().contains(QStringLiteral("时标")) &&
                 shot(&w,"static-archive-exact-row") && chooseDirection(true) && w.selectedSeq()==3,
             "no time to advance: play/slider/menu disabled with honest explanation, bookmarks still usable")) return 1;
+    // The original bookmark source can be legitimately located outside the
+    // current scrolled free canvas. Use the existing three-event static ASC,
+    // two real Trace windows and exact saved geometry; no new dense fixture.
+    w.setWorkspaceFreeLayout(true);pump(70);
+    if(!ok(w.addWorkspaceView(ViewKind::Trace,"peertrace","Peer Trace",nullptr,&error)&&
+            w.bindWorkspaceView("peertrace","replay:CAN0",&error)&&w.workspaceFreeCanvas(),
+            "two native independent Trace source windows in free canvas"))return 1;
+    w.showWorkspaceView("trace");w.showWorkspaceView("peertrace");pump(60);
+    auto *offscreenCanvas=w.workspaceFreeCanvas();
+    QPointer<QMdiSubWindow> bookmarkWindow=offscreenCanvas->window("trace");
+    QPointer<QWidget> bookmarkPane=w.findChild<QWidget *>("workspacePane_trace");
+    auto *peerWindow=offscreenCanvas->window("peertrace");
+    if(!ok(bookmarkWindow&&bookmarkPane&&peerWindow&&item(tree,"mark:3"),
+            "existing exact bookmark and original native source instance"))return 1;
+    const QSize vp=offscreenCanvas->viewport()->size();
+    const QRect wanted(vp.width()+180,vp.height()+180,qMax(320,qMin(500,vp.width()-24)),
+                       qMax(200,qMin(280,vp.height()-24)));
+    const QRect peerWanted(8,8,qMax(260,qMin(360,vp.width()-24)),qMax(180,qMin(220,vp.height()-24)));
+    const auto setFixtureRect=[](QJsonObject p,const QRect &r) {
+        p["x"]=r.x();p["y"]=r.y();p["w"]=r.width();p["h"]=r.height();
+        p["visible"]=true;p["maximized"]=false;p["compact"]=false;return p;
+    };
+    auto arrangement=offscreenCanvas->presentation();auto windows=arrangement["windows"].toObject();
+    windows["trace"]=setFixtureRect(windows.value("trace").toObject(),wanted);
+    windows["peertrace"]=setFixtureRect(windows.value("peertrace").toObject(),peerWanted);
+    arrangement["windows"]=windows;arrangement["active"]="peertrace";
+    const auto logicalRect=[&](const QString &id) {
+        const auto o=offscreenCanvas->presentation().value("windows").toObject().value(id).toObject();
+        return QRect(o.value("x").toInt(),o.value("y").toInt(),o.value("w").toInt(),o.value("h").toInt());
+    };
+    if(!ok(offscreenCanvas->applyPresentation(arrangement),"valid ordinary free-canvas persisted far source geometry"))return 1;
+    pump(80);
+    if(!ok(logicalRect("trace")==wanted&&logicalRect("peertrace")==peerWanted&&
+            offscreenCanvas->horizontalScrollBar()->maximum()>0&&offscreenCanvas->verticalScrollBar()->maximum()>0,
+            "native canvas is genuinely scrollable to the far original source; peer geometry independent"))return 1;
+    offscreenCanvas->horizontalScrollBar()->setValue(offscreenCanvas->horizontalScrollBar()->maximum());
+    offscreenCanvas->verticalScrollBar()->setValue(offscreenCanvas->verticalScrollBar()->maximum());
+    pump(60);
+    if(!ok(bookmarkWindow->isVisible()&&offscreenCanvas->viewport()->rect().intersects(bookmarkWindow->geometry()),
+            "original source really scrolls into the current viewport before close"))return 1;
+    bookmarkWindow->close();pump(70); // actual native close event, not delete or replace
+    offscreenCanvas->horizontalScrollBar()->setValue(offscreenCanvas->horizontalScrollBar()->minimum());
+    offscreenCanvas->verticalScrollBar()->setValue(offscreenCanvas->verticalScrollBar()->minimum());pump(70);
+    const auto logicalViewport=[&] {
+        return QRect(QPoint(offscreenCanvas->horizontalScrollBar()->value(),offscreenCanvas->verticalScrollBar()->value()),
+                     offscreenCanvas->viewport()->size());
+    };
+    const auto otherWindowOrder=[&] {
+        QStringList ids;
+        for(const auto &v:offscreenCanvas->presentation().value("order").toArray())
+            if(v.toString()!=QStringLiteral("trace"))ids.append(v.toString());
+        return ids;
+    };
+    const auto peerOrderBefore=otherWindowOrder();
+    const auto beforeOffscreenProject=fx::bytes(focusProject);
+    if(!ok(!w.workspaceViewVisible("trace")&&w.workspaceViewVisible("peertrace")&&logicalRect("trace")==wanted&&
+            logicalRect("peertrace")==peerWanted&&!logicalViewport().intersects(wanted),
+            "source hidden outside current visible canvas, saved logical geometry and peer unchanged"))return 1;
+    if(!ok(shot(&w,"far-bookmark-source-before"),"actual viewport before restoring the hidden far original"))return 1;
+    // The actual Explorer double-click sequence at one displayed row,
+    // rather than invoking a private handler or moving the source window.
+    auto *farMarker=item(tree,"mark:3");
+    for(auto *parent=farMarker?farMarker->parent():nullptr;parent;parent=parent->parent())parent->setExpanded(true);
+    if(farMarker)tree->scrollToItem(farMarker);
+    pump(40);
+    farMarker=item(tree,"mark:3");
+    const auto clickRect=farMarker?tree->visualItemRect(farMarker).intersected(tree->viewport()->rect()):QRect{};
+    const bool clickedOffscreen=farMarker&&clickRect.isValid()&&tree->itemAt(clickRect.center())==farMarker;
+    const auto rowAtFarPoint=[&] {
+        const auto *at=tree->itemAt(clickRect.center());
+        return at?at->data(0,Qt::UserRole).toString():QStringLiteral("<none>");
+    };
+    qInfo()<<"OFFSCREEN MARKER pre rect/viewport/scroll/row/selected"<<clickRect<<tree->viewport()->rect()
+           <<tree->verticalScrollBar()->value()<<rowAtFarPoint()<<w.selectedSeq();
+    bool sameDoubleClickRow=clickedOffscreen;
+    if(clickedOffscreen)for(auto t:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease,
+                                   QEvent::MouseButtonDblClick,QEvent::MouseButtonRelease}){
+        const auto point=clickRect.center();
+        const auto before=rowAtFarPoint();const auto scrollBefore=tree->verticalScrollBar()->value();
+        QMouseEvent e(t,QPointF(point),QPointF(tree->viewport()->mapToGlobal(point)),Qt::LeftButton,
+                      t==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(tree->viewport(),&e);
+        sameDoubleClickRow&=before==QStringLiteral("mark:3")&&rowAtFarPoint()==QStringLiteral("mark:3");
+        qInfo()<<"OFFSCREEN NATIVE CLICK event/before/after/scroll before/after/selected"<<t<<before<<rowAtFarPoint()
+               <<scrollBefore<<tree->verticalScrollBar()->value()<<w.selectedSeq();
+    }
+    pump(120);
+    const auto visibleTitle=[&] {
+        if(!bookmarkWindow)return false;
+        const int h=qMax(16,bookmarkWindow->style()->pixelMetric(QStyle::PM_TitleBarHeight,nullptr,bookmarkWindow));
+        const QRect title(bookmarkWindow->geometry().topLeft(),QSize(bookmarkWindow->width(),h));
+        const auto visible=title.intersected(offscreenCanvas->viewport()->rect());
+        return visible.height()>=qMin(h,16)&&visible.width()>=qMin(bookmarkWindow->width(),120);
+    };
+    qInfo().noquote()<<"OFFSCREEN BOOKMARK actual logical wanted/viewport/physical window/visible title/active"
+                     <<wanted<<logicalViewport()<<(bookmarkWindow?bookmarkWindow->geometry():QRect())<<visibleTitle()<<offscreenCanvas->activeControl();
+    qInfo()<<"OFFSCREEN IDENTITY actual same window/pane/visible/native/peer/order/selected/raw/project/idle"
+           <<(bookmarkWindow==offscreenCanvas->window("trace"))<<(bookmarkPane==w.findChild<QWidget *>("workspacePane_trace"))
+           <<w.workspaceViewVisible("trace")<<(offscreenCanvas->activeSubWindow()==bookmarkWindow)
+           <<logicalRect("peertrace")<<peerWanted<<(otherWindowOrder()==peerOrderBefore)<<w.selectedSeq()
+           <<(fx::bytes(equalFile)==equalBytes)<<(fx::bytes(focusProject)==beforeOffscreenProject)<<active(w);
+    if(!ok(shot(&w,"far-bookmark-source-actual"),"actual native screenshot of far bookmark activation result"))return 1;
+    if(!ok(clickedOffscreen&&sameDoubleClickRow&&bookmarkWindow==offscreenCanvas->window("trace")&&
+            bookmarkPane==w.findChild<QWidget *>("workspacePane_trace")&&w.workspaceViewVisible("trace")&&
+            offscreenCanvas->activeControl()=="trace"&&offscreenCanvas->activeSubWindow()==bookmarkWindow&&
+            visibleTitle()&&logicalRect("trace")==wanted&&
+            logicalRect("peertrace")==peerWanted&&otherWindowOrder()==peerOrderBefore&&
+            w.workspaceViewVisible("peertrace")&&w.selectedSeq()==3&&
+            fx::bytes(equalFile)==equalBytes&&fx::bytes(focusProject)==beforeOffscreenProject&&active(w),
+            "actual bookmark double-click reveals the same far source title; no auto-reposition, other-window change, or file mutation"))return 1;
+    const auto visibleViewport=logicalViewport();
+    if(!ok(treeHit(tree,"mark:3")&&visibleTitle()&&logicalViewport()==visibleViewport&&
+            logicalRect("trace")==wanted&&logicalRect("peertrace")==peerWanted&&otherWindowOrder()==peerOrderBefore,
+            "repeated explicit bookmark when title already reachable does not scroll or alter another window"))return 1;
+    // A source can also be logically visible but scrolled away while the
+    // user is operating a peer. Return on the bookmark must re-reveal it.
+    offscreenCanvas->horizontalScrollBar()->setValue(offscreenCanvas->horizontalScrollBar()->minimum());
+    offscreenCanvas->verticalScrollBar()->setValue(offscreenCanvas->verticalScrollBar()->minimum());pump(60);
+    if(!ok(w.workspaceViewVisible("trace")&&!logicalViewport().intersects(wanted)&&logicalRect("trace")==wanted,
+            "same original visible source genuinely scrolled away without altering logical layout"))return 1;
+    auto *returnMarker=item(tree,"mark:3");
+    if(!ok(returnMarker,"same exact bookmark remains available for actual keyboard activation"))return 1;
+    tree->setCurrentItem(returnMarker,0,QItemSelectionModel::ClearAndSelect);tree->setFocus(Qt::OtherFocusReason);
+    for(auto t:{QEvent::KeyPress,QEvent::KeyRelease}){
+        QKeyEvent e(t,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(tree,&e);
+    }
+    pump(120);
+    if(!ok(bookmarkWindow==offscreenCanvas->window("trace")&&offscreenCanvas->activeSubWindow()==bookmarkWindow&&
+            visibleTitle()&&logicalRect("trace")==wanted&&logicalRect("peertrace")==peerWanted&&
+            otherWindowOrder()==peerOrderBefore&&w.selectedSeq()==3&&active(w)&&fx::bytes(equalFile)==equalBytes&&fx::bytes(focusProject)==beforeOffscreenProject,
+            "actual Return re-reveals the same already-visible far source, preserving peer, original identity and layout"))return 1;
     // Separate isolated synthetic acceptance workbench. Normal device-first gates are never bypassed.
     MainWindow synthetic(nullptr, true, false);
     synthetic.show();
