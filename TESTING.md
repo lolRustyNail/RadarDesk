@@ -1,3 +1,9 @@
+# Software verification — RadarDesk v0.10.24-preview candidate
+
+First parent: v0.10.23-preview candidate `e5e56bed9cceae8e4757b0013fd80164a840bfc8`. Inputs: native replay fault-window worker `23d6eb56b9521d6b47e6c930545d59e31b63da35`, Trace source roles `828f0e722f959b4022aad5c21ec714246309c436`, and cumulative playback intent / time-prefix wording `6069b48c32c86c33decec5cab85ba5a4eedcb0ac`. Independent tests do not certify the combined candidate.
+
+Retain all v0.10.23 tests and 72 ordered native packaged checks. The real offline Session menu exercises responsive saving, cancellation, file replacement, target competition, stale scenes, close and cross-window updater cleanup in `fault_window_responsive_gui`. Two additional opt-in workbench tests pair the menu with (1) the actual embedded Trace representative and a read-only replay over a retained Normal-mode draft, and (2) an exact bookmark inside a dense equal-time group. In both cases, source digests, selected raw event and cursor, incomplete-prefix semantics and archived slice contents must remain correct; selecting a row never submits a frame. Standard cross-format/dense regression entry points are retained separately. Installer scope, package validation, CSV formats, size limits and physical CAN behavior are unchanged. No physical adapter or bus tested.
+
 # Software verification — RadarDesk v0.10.23-preview candidate
 
 Exact first parent is v0.10.22-preview candidate `0b251931be915174f85ba214e344f165dfce874d`. The independent cumulative exact-bookmark and time-precision input is `052df93a2b8cbfaa2a5dba86c0d0fbc18bbbacf6` (exact bookmark `77ae5a6dabd72375acdca81d8b252725ed70f8f2`, [native run](https://github.com/lolRustyNail/RadarDesk/actions/runs/52579139930)). Completed CAN diagnostic ownership input is `8e4dcb4d7d2cad522763460ce0a39d07ff354a9d` ([native run](https://github.com/lolRustyNail/RadarDesk/actions/runs/52572822691)). Independent checks do not certify this integrated candidate.

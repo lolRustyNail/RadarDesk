@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 #include "app/cross_format_audit.h"
 #include "app/mainwindow.h"
+#include "app/fault_window_async_audit.h"
 #include "drivers/can_device_panel.h"
 #include "tests/bookmark_identity_fixture.h"
 #include "ui/session_manager.h"
 #include "ui/trace_terminal.h"
 #include <QAction>
+#include <QMouseEvent>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
@@ -173,6 +177,7 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
     auto *table = trace.findChild<QTableView *>("traceTable");
     if (!ck(table && w.openReplayAt(native,&error) && wait([&]{return table->model()->rowCount()==Frames;}),
             "strictly open native archive into actual Trace table")) return 1;
+    const bool joinedFault=qEnvironmentVariableIntValue("RADARDESK_AUDIT_TRACE_MODE_FAULT_WINDOW")==1;
     const auto traceMatches = [&](bool grouped) {
         auto *model = table->model();
         if (model->rowCount() != (grouped ? Groups : Frames)) return false;
@@ -189,6 +194,15 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
                 model->index(r,5).data().toString()!=(fd ? (e["brs"].toBool()?QStringLiteral("ON"):QStringLiteral("OFF")) :QStringLiteral("—")) ||
                 (fd && !model->index(r,5).data(Qt::ToolTipRole).toString().contains(QStringLiteral("ESI=%1").arg(int(e["esi"].toBool())))))
                 return false;
+            if (grouped && joinedFault) {
+                const auto identity = model->index(r,3);
+                const auto full = e["sourceKey"].toString();
+                const auto other = full.endsWith("|A") ? QStringLiteral("synthetic/1:|B") : QStringLiteral("synthetic/1:|A");
+                for (int role : {int(Qt::ToolTipRole), int(Qt::AccessibleTextRole), int(Qt::AccessibleDescriptionRole)}) {
+                    const auto shown=identity.data(role).toString();
+                    if (!shown.contains(full) || shown.contains(other)) return false;
+                }
+            }
             if (model->index(r,9).data().toInt() != (grouped ? Frames/Groups : 1) ||
                 model->index(r,11).data().toString()!=e["sourceKey"].toString() ||
                 model->index(r,1).data().toString()!=e["channel"].toString() ||
@@ -202,6 +216,70 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
         play->isEnabled() && playAction->isEnabled() && replayLocked(),"native original raw sequence/payloads, playable/exportable, passive and update handoff locked");
     trace.showAggregate(true);
     ck(traceMatches(true) && screenshot(trace,"native-grouped.png"),"actual 16 grouped representative rows, 40 each across source and format");
+    if (joinedFault) {
+        // This is an actual workspace-owned Trace pane (the existing independent
+        // 16-group control above is retained). The file menu, Normal draft,
+        // mode lock, source roles, and early cursor all use the very same Hub.
+        const QString viewKey=QStringLiteral("faulttrace0");
+        if (!ck(w.addWorkspaceView(ViewKind::Trace,viewKey,QStringLiteral("组合验收来源"),nullptr,&error) &&
+                w.bindWorkspaceView(viewKey,QStringLiteral("replay:CAN0"),&error),
+                "create disposable CAN0 Trace in this real workbench")) return 1;
+        w.showWorkspaceView(viewKey); qApp->processEvents();
+        auto *pane=w.findChild<QWidget *>(QStringLiteral("workspacePane_")+viewKey);
+        auto *attached=pane?pane->findChild<TracePanel *>():nullptr;
+        auto *grid=attached?attached->findChild<QTableView *>("traceTable"):nullptr;
+        if (!ck(attached&&grid&&grid->isVisible(),"same-window historical Trace table is visible")) return 1;
+        attached->showAggregate(true);
+        const auto embeddedSources=[&] {
+            auto *m=grid->model();
+            if(!m||m->rowCount()!=8)return false;
+            QSet<quint64> seen;
+            for(int r=0;r<m->rowCount();++r){
+                const auto seq=m->index(r,10).data().toULongLong();
+                if(seen.contains(seq)||!latest.contains(seq)||!expected.contains(seq))return false;
+                seen.insert(seq);
+                const auto e=expected.value(seq);const auto src=e["sourceKey"].toString();
+                const auto other=src.endsWith("|A")?QStringLiteral("synthetic/1:|B"):QStringLiteral("synthetic/1:|A");
+                if(e["channel"]!="CAN0"||m->index(r,11).data().toString()!=src)return false;
+                const auto id=m->index(r,3);
+                for(int role:{int(Qt::ToolTipRole),int(Qt::AccessibleTextRole),int(Qt::AccessibleDescriptionRole)}){
+                    const auto label=id.data(role).toString();
+                    if(!label.contains(src)||label.contains(other))return false;
+                }
+            }
+            return true;
+        };
+        if(!ck(wait(embeddedSources),"current main-window Trace exposes both full identities in its 8 independent CAN0 rows"))return 1;
+        const auto cell=grid->model()->index(0,3);
+        const auto chosen=grid->model()->index(0,10).data().toULongLong();
+        grid->scrollTo(cell);qApp->processEvents();
+        const auto rect=grid->visualRect(cell), viewport=grid->viewport()->rect();
+        if(!ck(rect.isValid() && viewport.contains(rect.center()),"actual representative cell is clickable"))return 1;
+        const QPoint point=rect.center();
+        for(auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+            QMouseEvent mouse(type,QPointF(point),QPointF(grid->viewport()->mapToGlobal(point)),Qt::LeftButton,
+                type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(grid->viewport(),&mouse);
+        }
+        if(!ck(wait([&]{return w.selectedSeq()==chosen;}),"actual representative click pins its own sparse sequence"))return 1;
+        const qint64 anchor=expected.value(chosen)["monoNs"].toString().toLongLong();
+        const auto sourceBefore=fx::sha(native);
+        const auto sharedHold=[&]{return replayLocked()&&traceMatches(true)&&embeddedSources()&&!w.updateInstallIdle();};
+        if(!ck(auditFaultSliceOnCurrentCursor(w,native,path("actual-shared-mode-identity-window.jsonl"),anchor,
+                 sharedHold,&error) && fx::sha(native)==sourceBefore && sharedHold(),
+               "actual fault menu preserves same hub Normal draft/read-only mode, representative source roles, selected frame, cursor and raw bytes"))
+            return 1;
+        QToolTip::hideText();
+        QHelpEvent hover(QEvent::ToolTip,point,grid->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(grid->viewport(),&hover);qApp->processEvents();
+        const auto actualTip=QToolTip::text();
+        QToolTip::hideText();
+        if(!ck(actualTip==cell.data(Qt::ToolTipRole).toString()&&actualTip.contains(expected.value(chosen)["sourceKey"].toString())&&
+               screenshot(w,"actual-mode-trace-fault.png"),"actual post-export ID cell hover exposes its original full source"))return 1;
+        if(!ck(w.removeWorkspaceView(viewKey),"remove only the temporary audit Trace"))return 1;
+        qInfo()<<"COMBINED MODE TRACE FAULT"<<(checks-failures)<<"/"<<checks;
+        return failures?1:0; // other .23 golden checks remain in their unchanged standalone run
+    }
     const auto nativeCsv = path("complete-native.csv");
     if (!ck(saveFromMenu(nativeCsv) && fx::bytes(nativeCsv)==exactCsv && fx::bytes(nativeCsv).count("\r\n")==Frames+1,
             "actual menu publishes byte-exact fixture CSV, not only aggregate rows")) return 1;

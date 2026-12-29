@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(RadarDesk VERSION 0.10.23 LANGUAGES CXX)
+project(RadarDesk VERSION 0.10.24 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -97,6 +97,7 @@ target_sources(RadarDesk PRIVATE app/session_result_regression.cpp app/session_r
                                 app/bookmark_window_regression.cpp app/bookmark_window_regression.h
                                 app/workspace_navigation_audit.cpp app/workspace_navigation_audit.h)
 target_sources(RadarDesk PRIVATE app/workspace_font_audit.cpp app/workspace_font_audit.h app/font_render_probe.h)
+target_sources(RadarDesk PRIVATE app/fault_window_async_audit.cpp app/fault_window_async_audit.h)
 target_sources(RadarDesk PRIVATE app/archive_find_audit.cpp app/archive_find_audit.h)
 target_sources(RadarDesk PRIVATE app/replay_csv_audit.cpp app/replay_csv_audit.h
                                 app/recovery_transaction_audit.cpp app/recovery_transaction_audit.h
@@ -171,6 +172,8 @@ if(BUILD_TESTING)
     add_executable(font_coverage_tests tests/font_coverage_test.cpp)
     target_link_libraries(font_coverage_tests PRIVATE radardesk_ui)
     target_compile_definitions(font_coverage_tests PRIVATE RD_FONT_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME fault_window_responsive_gui COMMAND RadarDesk --fault-window-async-audit --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fault-window-responsive")
+    set_tests_properties(fault_window_responsive_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 180)
     add_test(NAME recovery_transaction_gui COMMAND RadarDesk --recovery-transaction-audit)
     set_tests_properties(recovery_transaction_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     add_test(NAME replay_csv_transaction_gui COMMAND RadarDesk --replay-csv-audit)
@@ -306,6 +309,13 @@ if(BUILD_TESTING)
     set_tests_properties(terminal_wrap_cache_tests PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 120)
     set_tests_properties(terminal_wrap_cache_hidpi_tests PROPERTIES
         ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25;RADARDESK_EXPECT_HIDPI=1" TIMEOUT 120)
+
+    add_executable(trace_source_identity_tests tests/trace_source_identity_test.cpp)
+    target_link_libraries(trace_source_identity_tests PRIVATE radardesk_ui)
+    add_test(NAME trace_source_identity_gui COMMAND trace_source_identity_tests --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-source-light")
+    add_test(NAME trace_source_identity_hidpi COMMAND trace_source_identity_tests --dark --capture "${CMAKE_BINARY_DIR}/navigation-captures/trace-source-dark")
+    set_tests_properties(trace_source_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env}" TIMEOUT 45)
+    set_tests_properties(trace_source_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 45)
 
     add_executable(trace_inline_signal_tests tests/trace_inline_signal_test.cpp)
     target_link_libraries(trace_inline_signal_tests PRIVATE radardesk_ui)
@@ -471,6 +481,11 @@ if(BUILD_TESTING)
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/bookmark-source-dark-150")
     set_tests_properties(bookmark_identity_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.25" TIMEOUT 75)
     set_tests_properties(bookmark_identity_hidpi PROPERTIES ENVIRONMENT "${_rd_gui_test_env};QT_SCALE_FACTOR=1.5" TIMEOUT 75)
+    add_test(NAME fault_trace_mode_cross_gui COMMAND RadarDesk --cross-format-audit --theme light --window-size 1366x768
+             --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/fault-trace-mode")
+    set_tests_properties(fault_trace_mode_cross_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_AUDIT_TRACE_MODE_FAULT_WINDOW=1" TIMEOUT 90)
+    add_test(NAME fault_dense_cursor_cross_gui COMMAND RadarDesk --bookmark-dense-boundary-probe --theme light --window-size 1366x768)
+    set_tests_properties(fault_dense_cursor_cross_gui PROPERTIES ENVIRONMENT "${_rd_gui_test_env};RADARDESK_AUDIT_DENSE_FAULT_WINDOW=1" TIMEOUT 120)
     add_test(NAME bookmark_dense_boundary_gui COMMAND RadarDesk --bookmark-dense-boundary-probe --theme light --window-size 1366x768
              --screenshot-dir "${CMAKE_CURRENT_BINARY_DIR}/navigation-captures/dense-bookmark-light")
     add_test(NAME bookmark_dense_boundary_hidpi COMMAND RadarDesk --bookmark-dense-boundary-probe --theme dark --font-size 11 --window-size 900x520

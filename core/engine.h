@@ -292,6 +292,17 @@ class EventHub : public QObject {
 
     // New-only publish: never expose a partial destination. Optional progress
     // counts selected rows; cancellation is honored until final publication.
+    // Immutable selection captured on the owning thread before any picker. Only
+    // the borrowed private stage descriptor and snapshot are handed to the worker.
+    struct FaultWindowSource;
+    using FaultWindowSourcePtr = std::shared_ptr<const FaultWindowSource>;
+    FaultWindowSourcePtr captureReplayFaultWindowSource(QString *error = nullptr) const;
+    static bool beginFaultWindow(const QString &path, QTemporaryFile &stage, QString *error = nullptr);
+    static bool writeFaultWindowStage(const FaultWindowSourcePtr &, int borrowedFd, qint64 centerMonoNs,
+                                      qint64 beforeNs, qint64 afterNs, QString *error,
+                                      ReplayCancel = {}, ReplayProgress = {});
+    static bool publishFaultWindow(const FaultWindowSourcePtr &, QTemporaryFile &, const QString &path,
+                                   QString *error = nullptr);
     bool exportWindow(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
                       QString *error = nullptr) const;
     bool exportWindowCancellable(const QString &path, qint64 centerMonoNs, qint64 beforeNs, qint64 afterNs,
@@ -316,6 +327,7 @@ class EventHub : public QObject {
   private:
     struct Producer;
     struct Recorder;
+    FaultWindowSourcePtr captureFaultWindowSource(QString *error) const;
     void drain();
     void drainIngress(int limit = 4096, quint64 *ingressDroppedAtCutoff = nullptr);
     void publish(RawEvent);

@@ -1,3 +1,9 @@
+# RadarDesk 0.10.24-preview — Responsive replay exports and visible Trace sources
+
+- Save a fault window from a native offline replay without blocking the workbench; cancel before the result is published. A source change, mismatched revision or existing destination prevents publication. Live, ASC and CSV exports keep their existing behavior. [Fault-window scope](docs/FAULT_WINDOW_PROVENANCE.md)
+- Hover or inspect a grouped Trace row with a screen reader to identify its representative frame's source and original sequence. Groups, counts and original archive rows do not change. [Trace source identity](docs/TRACE_SOURCE_IDENTITY.md)
+- Replay now distinguishes a verified individual frame from a not-yet-complete time prefix. An accepted Play/Pause takes precedence over an older queued Curve navigation request. [Bookmark identity](docs/BOOKMARK_PROVENANCE.md)
+
 # RadarDesk 0.10.23-preview — Exact replay navigation and device-owned diagnostics
 
 - A bookmark or Curve sample locates the verified original event by sequence and nanosecond timestamp, including dense equal-time groups beyond the bounded raw history. Cancellation, a newer source/selection and missing identities never select a substitute frame. Ordinary inclusive time seeks and subsequent playback preserve their semantics. [Bookmark provenance](docs/BOOKMARK_PROVENANCE.md)

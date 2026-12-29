@@ -504,6 +504,9 @@ class TraceModel : public QAbstractTableModel {
             if (s == 15)
                 return externalTime() ? QStringLiteral("ASC Δt ms") : QStringLiteral("原档 Δt ms");
         }
+        if (aggregate_ && s == 3 && (role == Qt::ToolTipRole || role == Qt::AccessibleDescriptionRole))
+            return QStringLiteral("固定 ID 按来源、通道、CAN ID、IDE、FD、方向独立汇总；"
+                                  "同一数值不代表重复。完整来源见该行提示或来源列。");
         if (role == Qt::ToolTipRole && s == 4)
             return QStringLiteral("Classic/FD 与 STD/EXT 独立分组；固定 ID 不混合同数值的不同格式。");
         if (role == Qt::ToolTipRole && s == 5)
@@ -550,6 +553,22 @@ class TraceModel : public QAbstractTableModel {
         const Row &r = visibleRows().at(idx.row());
         const RawEvent &e = r.event;
         const int c = idx.column();
+        // A compact aggregate can put the source column outside the viewport
+        // (or the operator may hide it). Keep display, sort, copy and CSV roles
+        // untouched; expose the complete representative identity to assistive
+        // technology only when it asks for the CAN ID cell.
+        if (aggregate_ && c == 3 && (role == Qt::AccessibleTextRole || role == Qt::AccessibleDescriptionRole)) {
+            const auto identity = QStringLiteral("CAN ID %1 · 来源 %2 · 通道 %3 · %4 / %5 · 方向 %6")
+                .arg(frameId(e.can.id),
+                     e.sourceKey.isEmpty() ? QStringLiteral("未知") : e.sourceKey,
+                     e.channel.isEmpty() ? QStringLiteral("未知") : e.channel,
+                     e.can.extended ? QStringLiteral("EXT") : QStringLiteral("STD"),
+                     e.can.fd ? QStringLiteral("FD") : QStringLiteral("Classic CAN"),
+                     direction(e));
+            return role == Qt::AccessibleTextRole
+                ? identity
+                : identity + QStringLiteral("。固定 ID 汇总的最近代表帧；按来源独立汇总，同一数值不代表重复。");
+        }
         if (role == MessageNameRole)
             return messageName(e);
         if (role == SeqRole)
@@ -628,6 +647,9 @@ class TraceModel : public QAbstractTableModel {
                         .arg(dlcForLen(e.can.data.size()));
             if (aggregate_)
                 text += QStringLiteral("\n当前为固定 ID 汇总的最近代表帧；标志不是整组全部帧的状态。");
+            if (aggregate_ && c == 3)
+                text += QStringLiteral("\n固定 ID 按来源、通道、CAN ID、IDE、FD、方向独立汇总；"
+                                       "同一数值不代表重复。完整来源见上方及来源列。");
             if (r.compared) {
                 text += QStringLiteral("\n已知前序帧的 payload 变化位置：");
                 QStringList changed;

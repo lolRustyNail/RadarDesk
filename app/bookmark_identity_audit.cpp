@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "app/bookmark_identity_audit.h"
 #include "app/mainwindow.h"
+#include "app/fault_window_async_audit.h"
 #if (defined(Q_OS_WIN) && QT_POINTER_SIZE == 8) || defined(RD_TEST_UPDATE_SAVE_COMBINATION)
 #include "app/update_dialog.h"
 #endif
@@ -31,6 +32,7 @@
 #include <QPushButton>
 #include <QTableView>
 #include <QTableWidget>
+#include <QTextBrowser>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolBar>
@@ -1103,6 +1105,27 @@ int runDenseBookmarkBoundaryProbe(MainWindow &w,const QString &screens) {
               "exact earlier same-time bookmark locates original frame at exclusive ordinal, no substitute or fabricated time"))return 1;
     if(!check(!w.updateInstallIdle()&&active(w)&&physicalTx==0,
               "exact ordinal replay remains an offline read-only scene and blocks actual update handoff"))return 1;
+    // Opt in only for the combined audit: preserve every original dense/
+    // Return/Play timing scenario unmodified in the existing CTest runs.
+    if (qEnvironmentVariableIntValue("RADARDESK_AUDIT_DENSE_FAULT_WINDOW")==1) {
+        const auto exactEarly=[&]{
+            auto *p=w.findChild<QWidget *>("workspacePane_trace");
+            auto *t=p?p->findChild<QTableView *>("traceTable"):nullptr;
+            const auto activeRows=t?t->selectionModel()->selectedRows():QModelIndexList{};
+            const bool exact=std::any_of(activeRows.cbegin(),activeRows.cend(),[&](const QModelIndex &idx){
+                return idx.data(Qt::UserRole+1).toULongLong()==target;
+            });
+            return exact && w.hub()->replayCursorIndex()==2 && !w.hub()->replayCursorIndexConfirmed() &&
+                w.hub()->retainedEventTime(target)==clusterTime && w.hub()->snapshot().size()==2 &&
+                w.selectedSeq()==target && fx::bytes(projectPath)==projectBytes && active(w) && !physicalTx;
+        };
+        if (!check(auditFaultSliceOnCurrentCursor(w,path,tmp.filePath("exact-ordinal-fault.jsonl"),clusterTime,
+                   exactEarly,&why) && exactEarly() && fx::sha(path)==identity,
+                   "actual fault save streams requested rows while exact early dense bookmark stays at ordinal 2; no time seek or rewrite"))
+            return 1;
+        qInfo()<<"COMBINED EARLY BOOKMARK FAULT passed"<<checks;
+        return 0; // separate opt-in case; original dense timing/Return/Play tests continue unchanged when unset
+    }
     // The exact ordinal boundary, not a rounded timestamp, must be used by
     // the archive-only search. This is the production verified reader on the
     // same actual MainWindow archive, not the retained Trace model or a mock.
@@ -1180,9 +1203,42 @@ int runDenseBookmarkBoundaryProbe(MainWindow &w,const QString &screens) {
     } progressCount;
     qApp->installEventFilter(&progressCount);
     if(!check(partialTarget(),"exact partial ordinal shares an unchanged rounded time slider endpoint"))return 1;
+    // The exact selected #10 is already verified, while complete time-prefix
+    // coverage is not. Inspect both actual UI presentations of that distinction.
+    auto *healthAction=w.findChild<QAction *>("workspaceViewAction_healthDock");
+    auto *bottom=w.findChild<QLabel *>("pipelineStatusText");
+    auto *healthView=w.findChild<QTextBrowser *>("pipelineHealth");
+    const QString shortPrefix=QStringLiteral("时标前缀未完整");
+    const QString detailPrefix=QStringLiteral("尚未确认当前时标的完整档案前缀");
+    const QString detailTip=QStringLiteral("档案游标尚未确认到当前时标的完整边界");
+    if(!check(healthAction&&bottom&&healthView,"actual status and Health diagnostic controls exist"))return 1;
+    healthAction->trigger();w.statusBar()->clearMessage();pump(50);
+    const auto partialNotice=[&] {
+        return bottom->isVisible()&&healthView->isVisible()&&bottom->text().contains(shortPrefix)&&
+            bottom->text().contains(QStringLiteral("回放前缀 2/"))&&
+            healthView->toPlainText().contains(detailPrefix)&&bottom->toolTip().contains(detailTip)&&
+            bottom->toolTip().contains(QStringLiteral("有界历史"))&&
+            bottom->toolTip().contains(QStringLiteral("当前回放历史裁剪"));
+    };
+    const bool partialNoticeReady=waitFor(partialNotice,1500);
+    qInfo().noquote()<<"exact partial status/health/tooltip"<<bottom->text()<<healthView->toPlainText().left(440)<<bottom->toolTip();
+    if(!check(partialNoticeReady&&partialTarget()&&w.selectedSeq()==target&&active(w),
+              "exact frame remains verified; visible status and Health identify only incomplete time-prefix boundary, not uncertain frame position"))return 1;
+    if(!check(w.hideWorkspaceView("healthDock"),"close only transient diagnostic pane before ordinary time command"))return 1;
     keyEndpoint();
     if(!check(waitFor(ordinaryEndpoint,5000)&&progressCount.shown==1,
               "same-value actual keyboard Home/End restores inclusive prefix with exactly one indexed task"))return 1;
+    healthAction->trigger();w.statusBar()->clearMessage();pump(50);
+    const auto confirmedNotice=[&] {
+        return bottom->isVisible()&&healthView->isVisible()&&
+            bottom->text().contains(QStringLiteral("回放前缀 %1/").arg(expectedPrefix))&&
+            healthView->toPlainText().contains(QStringLiteral("当前回放分发前缀"))&&
+            !bottom->text().contains(shortPrefix)&&!bottom->toolTip().contains(detailTip)&&
+            !healthView->toPlainText().contains(detailPrefix);
+    };
+    if(!check(waitFor(confirmedNotice,1500)&&ordinaryEndpoint()&&active(w),
+              "ordinary inclusive boundary confirmation removes only incomplete-prefix notices, retains archive identity and lock"))return 1;
+    if(!check(w.hideWorkspaceView("healthDock"),"hide diagnostic pane again without altering source controls"))return 1;
     int duplicateResets=0;
     const auto duplicateWatch=QObject::connect(w.hub(),&EventHub::reset,&lifetime,[&]{++duplicateResets;});
     keyEndpoint();pump(260);
@@ -1271,9 +1327,65 @@ int runDenseBookmarkBoundaryProbe(MainWindow &w,const QString &screens) {
                legend->item(0,4)&&legend->item(0,4)->data(Qt::UserRole).toULongLong()==target,
               "exact bookmark rebuild decodes the real 0x456 sample into visible Curve"))return 1;
     QVector<quint64> resumed;
+    // Dispatch genuine buttons/keys without an intervening pump. Qt may
+    // deliver a newer user command before a queued zero-delay Curve seek;
+    // both requests must be observed in order rather than racing a sleep.
+    const auto playWithoutPump=[&] {
+        if(!play->isVisible()||!play->isEnabled())return false;
+        const auto pt=play->rect().center();
+        for(auto t:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){
+            QMouseEvent e(t,QPointF(pt),QPointF(play->mapToGlobal(pt)),Qt::LeftButton,
+                          t==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);
+            QApplication::sendEvent(play,&e);
+        }
+        return true;
+    };
+    bool pausedAfterEviction=false;
     const auto remaining=QObject::connect(w.hub(),&EventHub::eventBatch,&lifetime,[&](const QVector<RawEvent>& batch){
         for(const auto &r:batch)resumed.append(r.seq);
+        if(!pausedAfterEviction&&w.hub()->replayPlaying()&&!w.hub()->retainedEventTime(target)&&
+                w.hub()->replayCursorIndex()<Count)
+            pausedAfterEviction=playWithoutPump()&&!w.hub()->replayPlaying();
     });
+    const bool firstPlay=hit(play,play->rect().center())&&waitFor([&]{return pausedAfterEviction||
+        (!w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==Count);},20000);
+    if(!check(firstPlay&&pausedAfterEviction&&!w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()<Count&&
+              !w.hub()->retainedEventTime(target)&&scope->retainedSampleCount()==1&&legend->item(0,4)&&
+              legend->item(0,4)->data(Qt::UserRole).toULongLong()==target,
+              "actual Pause before EOF after natural raw eviction, real sparse Curve sample still accessible"))return 1;
+    const auto archiveForRace=w.hub()->replayArchive();
+    int raceResets=0;
+    const auto resetWatch=QObject::connect(w.hub(),&EventHub::reset,&lifetime,[&]{++raceResets;});
+    const auto queueCurveReturn=[&] {
+        legend->setCurrentCell(0,4);legend->setFocus(Qt::OtherFocusReason);
+        QKeyEvent e(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);
+        QApplication::sendEvent(legend,&e); // queues exact old sample navigation on actual signal path
+    };
+    const auto pausedOrdinal=w.hub()->replayCursorIndex();
+    queueCurveReturn();
+    if(!check(!w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==pausedOrdinal&&raceResets==0,
+              "actual Curve Return schedules uncached navigation without synchronously replacing current scene"))return 1;
+    const bool acceptedPlay=playWithoutPump()&&w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==pausedOrdinal;
+    pump(60); // deliver queued old Curve callback and actual play ticks
+    qInfo().noquote()<<"DEFERRED CURVE then PLAY actual accepted/ordinal before/after/playing/resets/raw target"
+                     <<acceptedPlay<<pausedOrdinal<<w.hub()->replayCursorIndex()<<w.hub()->replayPlaying()
+                     <<raceResets<<w.hub()->retainedEventTime(target).has_value();
+    if(!check(acceptedPlay&&raceResets==0&&w.hub()->replayArchive()==archiveForRace&&
+              w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()>=pausedOrdinal&&w.hub()->replayCursorIndex()<Count&&
+              !w.hub()->retainedEventTime(target),
+              "a newer actual Play before deferred Curve callback wins without stale pause/rebuild"))return 1;
+    const auto newerOrdinal=w.hub()->replayCursorIndex();const auto newerTime=w.hub()->replayPositionNs();
+    queueCurveReturn();
+    const bool acceptedPause=playWithoutPump()&&!w.hub()->replayPlaying();
+    pump(80);
+    qInfo().noquote()<<"DEFERRED CURVE then PAUSE actual accepted/ordinal before/after/playing/resets/raw target"
+                     <<acceptedPause<<newerOrdinal<<w.hub()->replayCursorIndex()<<w.hub()->replayPlaying()
+                     <<raceResets<<w.hub()->retainedEventTime(target).has_value();
+    if(!check(acceptedPause&&raceResets==0&&w.hub()->replayArchive()==archiveForRace&&!w.hub()->replayPlaying()&&
+              w.hub()->replayCursorIndex()==newerOrdinal&&w.hub()->replayPositionNs()==newerTime&&
+              !w.hub()->retainedEventTime(target),
+              "a newer actual Pause before deferred Curve callback wins and preserves the actual paused position"))return 1;
+    QObject::disconnect(resetWatch);
     const bool played=hit(play,play->rect().center())&&waitFor([&]{return !w.hub()->replayPlaying()&&w.hub()->replayCursorIndex()==Count;},20000);
     QObject::disconnect(remaining);
     bool exactRemaining=played&&resumed.size()==Count-2;

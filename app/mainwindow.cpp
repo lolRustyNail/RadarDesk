@@ -65,6 +65,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QTemporaryFile>
+#include <new>
 #include <QPointer>
 #include <QWindow>
 #include <QFileInfo>
@@ -184,6 +185,11 @@ QString html(const QString &s) {
 const QByteArray &payload(const RawEvent &e) {
     return e.serial ? e.data : e.can.data;
 }
+// If the owner is deleted while its file worker unwinds, another window must
+// not hand off the installer until the owning call has joined and cleared its stage.
+bool replayFaultTaskActive() {
+    return qApp->property("radarReplayFaultFileActive").toBool();
+}
 // Private file transactions may run while the user browses. Watch the lifetime from the first picker.
 class LocalFileWorkWatch final : public QObject {
   public:
@@ -223,14 +229,15 @@ class ReplayProgressDialog final : public QDialog {
     }
 };
 // File validation and indexed window preparation run in a worker; only the
-// final immutable result is applied on the UI thread. The modal progress
-// dialog prevents source/authorization transitions and allows cancellation.
-enum class FileProgress { Csv, Recovery };
+// final immutable result is applied on the UI thread. Index operations are
+// modal; file transactions stay nonmodal and guard their source separately.
+enum class FileProgress { Csv, Recovery, FaultWindow };
 template <typename Result, typename Work>
 Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *error,
                      bool *cancelled = nullptr, const std::atomic<bool> *fileInvalid = nullptr,
                      FileProgress kind = FileProgress::Csv) {
     const bool recovery = fileInvalid && kind == FileProgress::Recovery;
+    const bool fault = fileInvalid && kind == FileProgress::FaultWindow;
     if (cancelled) *cancelled = false;
     std::atomic<bool> cancel{false}, calculationDone{false};
     std::atomic<qint64> done{0}, total{0};
@@ -240,8 +247,8 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
     ReplayProgressDialog progress(fileInvalid ? nullptr : parent);
     if (fileInvalid)
         makeTransient(progress, parent);
-    progress.setObjectName(recovery ? "recoverPrefixProgress" : fileInvalid ? "replayCsvProgress" : "indexedReplayProgress");
-    progress.setWindowTitle(recovery ? QStringLiteral("恢复中断记录") : fileInvalid ? QStringLiteral("导出离线记录 CSV") : QStringLiteral("原始记录索引"));
+    progress.setObjectName(fault ? "faultWindowProgress" : recovery ? "recoverPrefixProgress" : fileInvalid ? "replayCsvProgress" : "indexedReplayProgress");
+    progress.setWindowTitle(fault ? QStringLiteral("导出回放故障片段") : recovery ? QStringLiteral("恢复中断记录") : fileInvalid ? QStringLiteral("导出离线记录 CSV") : QStringLiteral("原始记录索引"));
     progress.setWindowModality(fileInvalid ? Qt::NonModal : Qt::ApplicationModal);
     progress.setWindowFlag(Qt::WindowCloseButtonHint, false);
     progress.resize(460, 140);
@@ -252,7 +259,7 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
     bar->setRange(0, 1000);
     bar->setValue(0);
     auto *cancelButton = new QPushButton(QStringLiteral("取消"), &progress);
-    cancelButton->setObjectName(recovery ? "cancelRecoverPrefix" : fileInvalid ? "cancelReplayCsv" : "cancelIndexedReplay");
+    cancelButton->setObjectName(fault ? "cancelFaultWindow" : recovery ? "cancelRecoverPrefix" : fileInvalid ? "cancelReplayCsv" : "cancelIndexedReplay");
     layout->addWidget(label);
     layout->addWidget(bar);
     layout->addWidget(cancelButton, 0, Qt::AlignRight);
@@ -276,11 +283,21 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
         const qint64 all = total.load();
         const qint64 rows = done.load();
         bar->setValue(all > 0 ? qBound(0, int(1000.0L * rows / all), 1000) : 0);
-        if (fileInvalid && all > 0 && !recovery)
+        if (fault && all > 0 && rows == all)
+            bar->setFormat(QStringLiteral("已写入所选行，正在复核原档…"));
+        else if (fileInvalid && all > 0 && !recovery)
             bar->setFormat(QStringLiteral("%p% · %L1 / %L2 行").arg(rows).arg(all));
     });
     refresh.start(50);
-    progress.show();
+    // Avoid a flash for a tiny slice. The Session cancel action is live even
+    // before this dialog becomes visible, and both cancel paths share one gate.
+    if (fault) {
+        QTimer::singleShot(100, &progress, [&] {
+            if (!calculationDone.load() && !stopped()) progress.show();
+        });
+    } else {
+        progress.show();
+    }
     worker->start();
     if (!worker->isFinished())
         wait.exec();
@@ -292,7 +309,8 @@ Result runReplayWork(QWidget *parent, const QString &title, Work work, QString *
     if (stopped()) {
         if (cancelled) *cancelled = true;
         if (error)
-            *error = recovery ? QStringLiteral("已取消恢复，没有生成新文件。")
+            *error = fault ? QStringLiteral("已取消故障片段导出，没有生成新文件。")
+                              : recovery ? QStringLiteral("已取消恢复，没有生成新文件。")
                               : fileInvalid ? QStringLiteral("已取消导出，没有生成新 CSV。")
                                 : QStringLiteral("已取消，未应用新的回放数据。");
         return Result{};
@@ -1286,6 +1304,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *faultSlice = session->addAction(QStringLiteral("导出故障片段（前5s/后3s）…"), this,
                                           &MainWindow::exportFaultWindow);
     faultSlice->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    addFaultCancelAction(session);
     addReplayPlayAction(session);
     auto *marker = session->addAction(QStringLiteral("添加事件书签"), this, &MainWindow::mark);
     marker->setShortcut(Qt::Key_F8);
@@ -2837,8 +2856,11 @@ void MainWindow::refreshState() {
                                                  .arg(hub_->replayCursorIndex())
                                                  .arg(hub_->replayArchiveEventCount())
                                            : QStringLiteral("回放源失效");
-        if (declared.archiveAvailable && !hub_->replayCursorIndexConfirmed())
-            health += QStringLiteral(" · 位置未确认");
+        if (declared.archiveAvailable && !hub_->replayCursorIndexConfirmed()) {
+            health += QStringLiteral(" · 时标前缀未完整");
+            drops += QStringLiteral("\n档案游标尚未确认到当前时标的完整边界；不否定已核验单帧的身份和时标。"
+                                    "有界历史仍不代表此前全部帧均进入视图。");
+        }
         if (replay_health::missing(declared) ||
             (hub_->replayCanMode().startsWith("physical-") && !declared.externalCan))
             health += QStringLiteral(" · 源端丢弃有未知项");
@@ -3177,6 +3199,7 @@ bool MainWindow::updateInstallIdle() const {
     // worker and private staging descriptor. Wait for the transaction to unwind.
     if (!hub_ || storyRunning_ || replaySeeking_ || replayOpening_ || replayFinding_ || closeAfterCan_ ||
         property("csvExportInProgress").toBool() || property("recoveryInProgress").toBool() ||
+        replayFaultTaskActive() ||
         hub_->isMockRunning() || hub_->recording() || hub_->replayMode() || hub_->txArmed() || hub_->externalCanActive() ||
         (canDevicePanel_ && canDevicePanel_->isBusy())) return false;
 #ifdef RADARDESK_HAVE_SERIALPORT
@@ -3564,7 +3587,8 @@ void MainWindow::chooseReplay() {
         QMessageBox::warning(this, QStringLiteral("无法回放"), error);
 }
 void MainWindow::chooseRecoverTrace() {
-    if (property("recoveryInProgress").toBool() || property("csvExportInProgress").toBool()) {
+    if (property("recoveryInProgress").toBool() || property("csvExportInProgress").toBool() ||
+        replayFaultTaskActive()) {
         statusBar()->showMessage(QStringLiteral("已有文件任务正在进行，请在进度窗口查看或取消。"), 4000);
         return;
     }
@@ -4215,6 +4239,9 @@ bool MainWindow::canToggleReplayPlayback() const {
 }
 void MainWindow::toggleReplayPlayback() {
     if (!canToggleReplayPlayback()) return;
+    // An accepted explicit Play/Pause is newer than a queued Curve seek.
+    // A blocked command neither changes playback nor supersedes navigation.
+    ++replayNavigationIntent_;
     if (hub_->replayPlaying()) hub_->pauseReplay();
     else hub_->playReplay();
     updateReplayControls();
@@ -4362,6 +4389,10 @@ void MainWindow::updateReplayControls() {
     }
 }
 void MainWindow::exportSession() {
+    if (replayFaultTaskActive()) {
+        statusBar()->showMessage(QStringLiteral("片段正在导出，请先完成或取消。"), 4000);
+        return;
+    }
     if (property("csvExportInProgress").toBool() || property("recoveryInProgress").toBool()) {
         statusBar()->showMessage(property("csvExportInProgress").toBool()
             ? QStringLiteral("已有 CSV 导出正在进行，请在进度窗口查看或取消。")
@@ -4480,6 +4511,10 @@ QJsonObject MainWindow::recordingMetadata() const {
     return metadata;
 }
 void MainWindow::exportFaultWindow() {
+    if (replayFaultTaskActive()) {
+        statusBar()->showMessage(QStringLiteral("已有片段正在导出，可从“会话”菜单取消。"), 4000);
+        return;
+    }
     if (hub_->replayCanMode() == "imported-asc") {
         statusBar()->showMessage(QStringLiteral("外部 ASC 可导出 CSV，不生成伪装成本机录制的故障片段。"),
                                  5000);
@@ -4513,6 +4548,10 @@ void MainWindow::exportFaultWindow() {
     }
     if (!found) {
         statusBar()->showMessage(QStringLiteral("所选事件已不在当前会话历史中，请选择可用事件"), 4500);
+        return;
+    }
+    if (hub_->replayMode()) {
+        exportReplayFaultWindow(center);
         return;
     }
     // Pin the request before the native picker enters a nested event loop.
@@ -4577,6 +4616,144 @@ void MainWindow::exportFaultWindow() {
             statusBar()->showMessage(
                 QStringLiteral("故障片段已写入。文件元数据标明实际可用时间范围与可能的截断。"), 6500);
     });
+}
+void MainWindow::addFaultCancelAction(QMenu *menu) {
+    // Both menu layouts use the same window-owned QAction. Rebuilding the
+    // active menu must not leave cancellation attached to a hidden old menu.
+    if (!cancelFaultWindow_) {
+        cancelFaultWindow_ = new QAction(QStringLiteral("取消片段导出"), this);
+        cancelFaultWindow_->setObjectName("cancelReplayFaultWindowAction");
+        cancelFaultWindow_->setVisible(false);
+    }
+    menu->addAction(cancelFaultWindow_);
+}
+// Unlike live capture there is no three-second post-trigger wait: this
+// source is immutable. Only the selected, already-indexed blocks are copied.
+void MainWindow::exportReplayFaultWindow(qint64 center) {
+    if (property("recoveryInProgress").toBool() || property("csvExportInProgress").toBool()) {
+        statusBar()->showMessage(QStringLiteral("已有文件任务正在进行，请先完成或取消。"), 4000);
+        return;
+    }
+    QString error;
+    const auto archive = hub_->replayArchive();
+    const auto frozen = hub_->captureReplayFaultWindowSource(&error);
+    if (!frozen) {
+        QMessageBox::warning(this, QStringLiteral("原始片段导出失败"), error);
+        return;
+    }
+    const QPointer<MainWindow> owner(this);
+    const auto request = ++faultWindowRequest_, scene = sceneGeneration_;
+    const auto project = projectPath_, record = recordPath_;
+    const auto canGeneration = hub_->externalCanGeneration();
+    const bool mockRunning = hub_->isMockRunning();
+    const auto serialGenerations = [owner] {
+        QMap<QString, quint64> ports;
+#ifdef RADARDESK_HAVE_SERIALPORT
+        if (owner && owner->serialPanel_)
+            for (const auto &source : owner->serialPanel_->activeSources())
+                ports.insert(source, owner->serialPanel_->sourceGeneration(source));
+#endif
+        return ports;
+    };
+    const auto ports = serialGenerations();
+    LocalFileWorkWatch guard;
+    guard.owner = this;
+    qApp->installEventFilter(&guard);
+    connect(this, &QObject::destroyed, &guard, [&] { guard.invalidate(); });
+    connect(qApp, &QCoreApplication::aboutToQuit, &guard, [&] { guard.invalidate(); });
+    connect(hub_, &EventHub::reset, &guard, [&] { guard.invalidate(); });
+    connect(cancelFaultWindow_, &QAction::triggered, &guard, [&] { guard.invalidate(); });
+    connect(&guard, &QObject::destroyed, qApp, [owner, request] {
+        // All private stages declared below have already been destroyed.
+        if (owner && owner->faultWindowRequest_ == request) {
+            const QPointer<QAction> action = owner->cancelFaultWindow_;
+            owner->setProperty("faultWindowInProgress", false);
+            if (action) action->setVisible(false);
+        }
+        qApp->setProperty("radarReplayFaultFileActive", false);
+    });
+    // Install unwind handling before exposing any synchronously observable UI state.
+    qApp->setProperty("radarReplayFaultFileActive", true);
+    if (!owner) return;
+    owner->setProperty("faultWindowInProgress", true);
+    if (!owner) return;
+    owner->cancelFaultWindow_->setVisible(true);
+    if (!owner || guard.invalid.load()) return;
+    const auto current = [&] {
+        return owner && !guard.invalid.load() && request == owner->faultWindowRequest_ &&
+               scene == owner->sceneGeneration_ && project == owner->projectPath_ && record == owner->recordPath_ &&
+               owner->hub_->replayMode() && archive == owner->hub_->replayArchive() &&
+               canGeneration == owner->hub_->externalCanGeneration() && mockRunning == owner->hub_->isMockRunning() &&
+               ports == serialGenerations();
+    };
+    QString path;
+    {
+        QFileDialog picker(nullptr, QStringLiteral("导出原始故障片段（前5s/后3s，可用历史范围）"));
+        if (qApp->property("radarTestMode").toBool()) picker.setOption(QFileDialog::DontUseNativeDialog);
+        picker.setOption(QFileDialog::DontConfirmOverwrite); // never offers replacement
+        picker.setAcceptMode(QFileDialog::AcceptSave);
+        picker.setNameFilter(QStringLiteral("RadarDesk trace (*.jsonl)"));
+        picker.selectFile(QStringLiteral("RadarDesk_fault_%1.jsonl").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")));
+        makeTransient(picker, this);
+        guard.picker = &picker;
+        if (picker.exec() == QDialog::Accepted && !picker.selectedFiles().isEmpty())
+            path = picker.selectedFiles().first();
+    }
+    if (!current()) {
+        if (owner && owner->isVisible())
+            owner->statusBar()->showMessage(QStringLiteral("操作已取消或来源已切换，未导出故障片段。"), 5000);
+        return;
+    }
+    if (path.isEmpty()) return;
+    statusBar()->showMessage(QStringLiteral("正在导出可用原始故障片段…"));
+    if (!current()) { // a status observer can cancel or close synchronously
+        if (owner && owner->isVisible())
+            owner->statusBar()->showMessage(QStringLiteral("已取消故障片段导出，没有生成新文件。"), 5000);
+        return;
+    }
+    bool ok = false, cancelled = false;
+    {
+        QTemporaryFile stage;
+        if (EventHub::beginFaultWindow(path, stage, &error)) {
+            const int fd = stage.handle();
+            ok = runReplayWork<bool>(this, QStringLiteral("正在写入并校验所选片段。你可以继续使用工作台；取消或切换会话不会发布文件。"),
+                [frozen, fd, center](QString *why, EventHub::ReplayCancel stop, EventHub::ReplayProgress progress) {
+                    // No C++ exception may escape QThread and terminate the
+                    // process before the GUI joins and removes its private stage.
+                    try {
+                        return EventHub::writeFaultWindowStage(frozen, fd, center, 5000000000LL, 3000000000LL,
+                                                              why, std::move(stop), std::move(progress));
+                    } catch (const std::bad_alloc &) {
+                        *why = QStringLiteral("内存不足，未发布故障片段。");
+                    } catch (...) {
+                        *why = QStringLiteral("片段导出意外中止，未发布新文件。");
+                    }
+                    return false;
+                }, &error, &cancelled, &guard.invalid, FileProgress::FaultWindow);
+            if (!owner) return;
+            if (!current()) {
+                cancelled = true;
+                ok = false;
+            } else if (ok) {
+                // One GUI publisher: no callbacks between all scene/request,
+                // on-disk revision checks and the atomic no-replace commit.
+                ok = EventHub::publishFaultWindow(frozen, stage, path, &error);
+            }
+        }
+    }
+    // A completed publish cannot be retrospectively marked as cancelled.
+    if (!owner) return;
+    if (ok)
+        owner->statusBar()->showMessage(QStringLiteral("故障片段已写入。文件元数据标明实际可用时间范围与可能的截断。"), 6500);
+    else if (cancelled) {
+        if (owner->isVisible())
+            owner->statusBar()->showMessage(QStringLiteral("已取消故障片段导出，没有生成新文件。"), 5000);
+    } else {
+        // The next attempt must start a new visible status transition even if
+        // this warning was dismissed. Do not leave "writing" after a failure.
+        owner->statusBar()->showMessage(QStringLiteral("故障片段未保存。"), 6000);
+        if (owner) QMessageBox::warning(owner, QStringLiteral("原始片段导出失败"), error);
+    }
 }
 void MainWindow::cancelPendingReplaySeek() {
     if (pendingReplaySeek_ < 0) return;
@@ -4822,7 +4999,7 @@ void MainWindow::refreshHealth() {
             row(QStringLiteral("当前回放分发前缀（条）"),
                 declared.archiveAvailable
                     ? QString::number(hub_->replayCursorIndex()) +
-                          (hub_->replayCursorIndexConfirmed() ? QString() : QStringLiteral(" · 位置未确认"))
+                          (hub_->replayCursorIndexConfirmed() ? QString() : QStringLiteral(" · 尚未确认当前时标的完整档案前缀"))
                     : QStringLiteral("不可核验"));
         const auto value = [&](const std::optional<quint64> &n) { return replay_health::number(n); };
         const auto color = [&](const std::optional<quint64> &n) {
