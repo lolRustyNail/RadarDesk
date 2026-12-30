@@ -2,6 +2,8 @@
 
 ## 中文
 
+**从 RadarDesk 改名到 CanDesk 的首次安装：** 请直接从 Releases 下载新的 CanDesk 安装包。旧版 RadarDesk 的应用内更新器不支持此次改名；无需先卸载旧版。安装前请关闭两个软件，工程和日志仍保存在独立目录。
+
 优先从 [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases) 下载已通过双平台和实际安装验证的同版本 setup 与 update.json。若只有 CI 预览产物，当成功的 main CI 运行提供 CanDesk-windows-x64-installer 时，从 [GitHub Actions](https://github.com/lolRustyNail/RadarDesk/actions) 下载该产物并解压。安装包文件名为 CanDesk-<产品版本>-windows-x64-setup.exe，旁边的同版本 update.json 记录精确的文件大小、SHA-256 和更新目标，不是数字签名。正式预览 Release 的发布应另外确认对应 Linux/Windows 测试与资产一致；不要使用失败或未经审核的分支产物。
 
 双击 setup.exe 后按提示安装，无须管理员权限；同样不需要安装 Qt SDK 或配置环境变量。默认基础目录为当前用户的 LocalAppData\Programs；向导可选择安全的本地基础目录，实际安装到所选目录下 CanDesk\<产品版本>，并预览最终路径。默认勾选创建桌面快捷方式，可取消；另有独立的 Windows 开始菜单入口及应用列表卸载项。 正常交互升级时，若当前用户存在结构完整、路径安全且真实存在的旧版本注册，向导会优先建议最高有效旧版本的基础目录，并在界面标明来源；目录和桌面选项仍可修改。新成功安装会记录明确的桌面选择；旧版本未记录时继续显示默认勾选并提示偏好未知，不依据旧快捷方式是否存在推断。显式 /D= 或 /NODESKTOP 仍优先，静默安装不继承这些建议。此检查只识别本地安装结构，不执行旧注册中的命令，不代表二进制签名验证，也不会自动迁移或卸载旧版本。安装前需主动关闭正在运行的 CanDesk，安装器不会强制结束任何程序。旧版本、工程、日志及应用设置不会被新版本覆盖；可以在 Windows 设置里手动卸载不用的旧版本。请将工程和日志保存在独立工作目录。卸载只删除该版本安装的已知文件，不递归删除目录内其它文件。
@@ -9,6 +11,8 @@
 安装版与免安装 portable ZIP 提供同样的 Qt 和 VC++ 运行时、对应 Qt 原始源码及许可证。安装版另带 NSIS 的许可文本。Windows x64 全量版包含已核验的 ZLG 200U 厂商运行库与原始许可，设备页自动定位，无需选择 DLL；适用的设备驱动和微软 VC++ 2013 x64 运行库仍需由用户从官方渠道准备，不自动安装。安装界面默认正常交互，不会在后台静默安装，也不会默认启动软件。CI 测试才显式使用静默模式，验证真实安装/退出/卸载。安装文件没有发布者代码签名时，Windows 可能显示安全提示；请使用可信仓库、核对版本与 SHA-256，不跳过公司安全策略。
 
 ## English
+
+**First install after the RadarDesk-to-CanDesk rename:** download the new CanDesk setup directly from Releases; the old RadarDesk updater does not support this rename. No need to uninstall the old version first. Close both apps before installation and keep projects and logs in a separate directory.
 
 Prefer the verified versioned setup and adjacent manifest in [GitHub Releases](https://github.com/lolRustyNail/RadarDesk/releases); if only CI previews are available, extract the successful main CI CanDesk-windows-x64-installer artifact and run CanDesk-<productVersion>-windows-x64-setup.exe. The adjacent versioned update manifest identifies the exact setup by name, size and SHA-256, not a signature. The normal installer is interactive and per-user: select a local base folder (default LocalAppData\Programs), preview the version-isolated CanDesk\<productVersion> subfolder and optionally uncheck the default desktop shortcut; it does not require elevation, a Qt SDK or a PATH change. For an interactive upgrade, the highest structurally valid, existing older per-user installation may suggest its local base folder; the source is shown and both options remain editable. New successful wizard selections (or an explicit command-line desktop opt-out) record the desktop preference. Earlier installations without this typed preference keep the normal checked default and an explanation, regardless of shortcut existence. Explicit /D= and /NODESKTOP win, and silent deployment does not inherit. Registration and ordinary local path evidence are only a suggestion, not a binary authenticity/signature check; no registered command is executed and no earlier version is migrated or removed. It requires existing CanDesk processes to be closed voluntarily, does not terminate them, and never overwrites a prior version. The Start menu, default desktop shortcut and Windows uninstall entries are version-specific; uninstall does not delete changed/unrelated shortcuts. Uninstall removes only the owned payload and its registration, preserving unrelated files, previous versions and settings. Keep project data in a separate working directory.
 

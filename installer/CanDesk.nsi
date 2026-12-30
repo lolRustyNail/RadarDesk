@@ -99,7 +99,8 @@ Function ${NAME}
     StrCmp $1 "" blocked
     ; The filtered CSV output begins with the process image field when there
     ; is a match. No-match output is a localized informational message.
-    StrCpy $2 $1 15
+    StrLen $2 '"CanDesk.exe"'
+    StrCpy $2 $1 $2
     StrCmp $2 '"CanDesk.exe"' blocked
     Return
   blocked:
