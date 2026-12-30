@@ -1,3 +1,7 @@
+# CanDesk 0.11.1-preview candidate verification
+
+Integrate `088fb30`, `b1aa0af`, `6089aa4` and adapted documentation `5eddfe4` onto the published `c3ee80f` baseline. Retain the renamed installer running-process check and every existing native test/packaging gate. Re-run scope interaction, DBC encoding/fingerprint and malformed-input cases, direct explicit serial open with synthetic PTY, theme, CAN reserved/confirmed fake-backend workbench audit, linked-record layout, and real native installer checks. Historical evidence below does not qualify the new candidate or physical hardware.
+
 # CanDesk 0.11.0-preview verification
 
 - Build the CanDesk target and confirm that `CanDesk --version` prints `CanDesk 0.11.0-preview`. Run the theme, workspace, CAN device, serial, Trace, terminal, and update tests.

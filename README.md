@@ -1,4 +1,4 @@
-# CanDesk 0.11.0-preview — Automotive Bus Workbench
+# CanDesk 0.11.1-preview — Automotive Bus Workbench
 
 <img src="assets/CanDesk.png" width="88" alt="CanDesk">
 

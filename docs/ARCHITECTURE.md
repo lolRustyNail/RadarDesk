@@ -40,7 +40,7 @@ The time fields have different meanings: global event seq, per-source seq and ep
 
 The original generic vendor interface is historical. The v0.7 opt-in Windows x64 adapter below uses actual pinned official SDK declarations and explicit dynamic loading for receive/management methods only; physical CAN transmission remains absent. Verify Windows runtime, isolated bench, silent mode and timestamps before real use.
 
-Real SerialPort receive is optional and explicitly opened read-only; do not assume QSerialPort open leaves RTS/DTR unchanged on all USB adapters. Linux PTY tests use a local synthetic pseudo-terminal, not a vehicle device. Windows COM and ZLG hardware remain independent validation tasks.
+Real SerialPort is optional and manually opened read/write; opening does not submit bytes; the workspace requires per-send confirmation. do not assume QSerialPort open leaves RTS/DTR unchanged on all USB adapters. Linux PTY tests use a local synthetic pseudo-terminal, not a vehicle device. Windows COM and ZLG hardware remain independent validation tasks.
 
 ## v0.3 diagnostics and session paths
 

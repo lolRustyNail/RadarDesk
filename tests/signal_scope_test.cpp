@@ -2,6 +2,12 @@
 #include "ui/signal_scope.h"
 #include "ui/theme.h"
 #include <QColor>
+#include <QTimer>
+#include <QLineEdit>
+#include <QDialogButtonBox>
+#include <QPushButton>
+#include <QContextMenuEvent>
+#include <QWheelEvent>
 #include <QApplication>
 #include <QDebug>
 #include <QFile>
@@ -251,9 +257,76 @@ static void testCompactObservations(QApplication &app, const QString &proof) {
           "reused seq/time in a new acquisition epoch is not the still-displayed prior observation");
     app.setFont(original);
 }
+static void testPlotTools(QApplication &app) {
+    SignalScope view;
+    view.resize(880, 465);
+    view.setWindowSeconds(10);
+    QVector<ScopeSample> data;
+    for (int i = 0; i <= 10; ++i)
+        data << sample("CAN0", i + 1, (10LL + i) * 1000000000LL, i);
+    view.setSeries({data.front()});
+    view.ingest(data);
+    view.show();
+    app.processEvents();
+    auto *plot = view.findChild<QWidget *>("signalScopeCanvas");
+    const QPoint pt(plot->width() - 19, 70);
+    const auto before = plot->grab().toImage();
+    mouse(plot, QEvent::MouseMove, pt);
+    check(plot->grab().toImage() != before, "hover shows sample card");
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(plot, &leave);
+    int selections = 0;
+    QObject::connect(&view, &SignalScope::eventSelected, [&](quint64) { ++selections; });
+    for (auto pos : {pt, pt - QPoint(140, 0)}) {
+        mouse(plot, QEvent::MouseButtonPress, pos);
+        QMouseEvent release(QEvent::MouseButtonRelease, pos, plot->mapToGlobal(pos),
+                            Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+        QApplication::sendEvent(plot, &release);
+    }
+    check(plot->grab().toImage() != before && !selections, "measurement leaves trace selection alone");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, {});
+    QApplication::sendEvent(plot, &escape);
+    check(plot->grab().toImage() == before, "escape removes measurement");
+    QTimer::singleShot(0, [] {
+        auto *dialog = QApplication::activeModalWidget();
+        auto fields = dialog->findChildren<QLineEdit *>();
+        fields.at(0)->setText("-10");
+        fields.at(1)->setText("20");
+        dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+    });
+    QContextMenuEvent menu(QContextMenuEvent::Mouse, pt, plot->mapToGlobal(pt));
+    QApplication::sendEvent(plot, &menu);
+    check(plot->grab().toImage() != before, "manual track limits redraw plot");
+    QWheelEvent wheel(pt, plot->mapToGlobal(pt), {}, QPoint(0, 120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(plot, &wheel);
+    check(view.windowSeconds() == 5 && !view.following(), "wheel zoom freezes window");
+    view.setFollow(true);
+    mouse(plot, QEvent::MouseButtonPress, pt);
+    mouse(plot, QEvent::MouseMove, pt - QPoint(80, 0));
+    mouse(plot, QEvent::MouseButtonRelease, pt - QPoint(80, 0));
+    check(!view.following() && !selections, "drag pans without selecting an event");
+}
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     theme::apply(app, theme::Density::Compact, theme::Appearance::Light);
+    testPlotTools(app);
+    auto renderHistory = [&](int history) {
+        SignalScope view;
+        view.setWindowSeconds(2);
+        QVector<ScopeSample> data;
+        for (int i = 0; i < history; ++i)
+            data << sample("CAN0", i + 1, 1000000000LL + i * 1000000LL, i);
+        for (int i = 0; i < 10; ++i)
+            data << sample("CAN0", 501 + i, 5000000000LL + i * 200000000LL, i % 3);
+        view.setSeries({data.front()});
+        view.ingest(data);
+        view.resize(880, 465);
+        view.show();
+        app.processEvents();
+        return view.findChild<QWidget *>("signalScopeCanvas")->grab().toImage();
+    };
+    check(renderHistory(1) == renderHistory(400), "offscreen history does not change visible curve rendering");
     SignalScope scope;
     scope.resize(880, 465);
     scope.setSeries({sample("CAN0", 0, 0, 0), sample("CAN1", 0, 0, 0)});

@@ -1,4 +1,4 @@
-# CanDesk 0.11.0-preview — 汽车总线调试工作台
+# CanDesk 0.11.1-preview — 汽车总线调试工作台
 
 <img src="assets/CanDesk.png" width="88" alt="CanDesk">
 

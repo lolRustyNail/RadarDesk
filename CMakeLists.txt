@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(CanDesk VERSION 0.11.0 LANGUAGES CXX)
+project(CanDesk VERSION 0.11.1 LANGUAGES CXX)
 # The numeric CMake version remains package-compatible; the product and CLI
 # explicitly identify prerelease builds.
 set(CANDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")
@@ -40,6 +40,10 @@ add_library(radardesk_core STATIC core/engine.cpp core/engine.h core/asc_import.
             core/fault_trigger.cpp core/fault_trigger.h core/session_catalog.cpp core/session_catalog.h core/demo_story.cpp core/demo_story.h core/workspace_registry.cpp core/workspace_registry.h)
 target_include_directories(radardesk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(radardesk_core PUBLIC Qt6::Core Threads::Threads)
+if(NOT WIN32)
+    find_package(Iconv REQUIRED)
+    target_link_libraries(radardesk_core PRIVATE Iconv::Iconv)
+endif()
 add_library(radardesk_ui STATIC assets/brand.qrc ui/trace_terminal.cpp ui/trace_terminal.h ui/tx_panel.cpp ui/tx_panel.h ui/can_tx_inspector_state.h
             ui/signal_scope.cpp ui/signal_scope.h ui/dbc_browser.cpp ui/dbc_browser.h
             ui/replay_transport_strip.cpp ui/replay_transport_strip.h

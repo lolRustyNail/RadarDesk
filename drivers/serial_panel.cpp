@@ -11,7 +11,6 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QPlainTextEdit>
-#include <QMessageBox>
 #include <QTextDocument>
 #include <QTableWidget>
 #include <QHeaderView>
@@ -23,13 +22,6 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     setObjectName("realSerialReceiver");
     auto *l = new QVBoxLayout(this);
     l->setContentsMargins(7, 7, 7, 7);
-    auto *warning = new QLabel(QStringLiteral(
-        "真实串口 · 连接后可手动发送。打开端口可能由 OS/驱动改变 RTS/DTR 并复位目标。"
-        "最多 8 路，无扫描/自动连接/重连。无流控。"));
-    warning->setWordWrap(true);
-    warning->setProperty("rdRole", "pill");
-    warning->setProperty("rdState", "warning");
-    l->addWidget(warning);
     auto *f = new QFormLayout;
     port_ = new QLineEdit;
     port_->setObjectName("serialPortName");
@@ -56,7 +48,7 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     f->addRow(QStringLiteral("数据位 / 校验 / 停止位"), params);
     l->addLayout(f);
     auto *bar = new QHBoxLayout;
-    open_ = new QPushButton(QStringLiteral("确认新增端口"));
+    open_ = new QPushButton(QStringLiteral("打开串口"));
     open_->setObjectName("serialOpen");
     close_ = new QPushButton(QStringLiteral("断开所选"));
     closeAll_ = new QPushButton(QStringLiteral("全部断开"));
@@ -265,7 +257,7 @@ void SerialPanel::setWorkspaceSources(const QStringList &canonicalSources) {
     }
     if(workspaceManaged_&&workspaceSources_==next)return;
     const bool first=!workspaceManaged_;
-    workspaceManaged_=true;workspaceSources_=next;++workspaceRevision_;
+    workspaceManaged_=true;workspaceSources_=next;
     if(first){
         // Do not silently adopt an unmanaged connection into a new
         // configured identity. Explicit reconnect is required.
@@ -274,7 +266,7 @@ void SerialPanel::setWorkspaceSources(const QStringList &canonicalSources) {
         preview_->clear();preview_->hide();txInput_->clear();txInput_->hide();
         txFormat_->hide();txSuffix_->hide();sendTx_->hide();
         port_->setReadOnly(true);port_->setPlaceholderText(QStringLiteral("在设备管理器选择端口"));
-        open_->setText(QStringLiteral("确认连接"));
+        open_->setText(QStringLiteral("连接"));
     }
     if(!workspaceSources_.contains(workspaceSelection_)){
         workspaceSelection_.clear();port_->clear();setFormDraft(SerialRxConfig{});
@@ -303,7 +295,7 @@ bool SerialPanel::selectWorkspaceSource(const QString &source) {
     if(!workspaceManaged_||!workspaceSources_.contains(source))return false;
     if(workspaceSelection_!=source){
         storeFormDraft();
-        workspaceSelection_=source;++workspaceRevision_;
+        workspaceSelection_=source;
         setFormDraft(workspaceDrafts_.value(source));
     }
     port_->setText(source.mid(7)); // "SERIAL:" is not part of the physical port name.
@@ -344,7 +336,6 @@ void SerialPanel::storeFormDraft(){
         return;
     }
     workspaceDrafts_.insert(workspaceSelection_,formDraft());
-    ++workspaceRevision_;
 }
 QJsonObject SerialPanel::workspaceConfig(const QString &source) const {
     if(!workspaceManaged_||!workspaceSources_.contains(source))return {};
@@ -368,7 +359,6 @@ bool SerialPanel::applyWorkspaceConfig(const QString &source,const QJsonObject &
     draft.parity=value.parity;
     draft.allowTx=false;
     workspaceDrafts_.insert(source,draft);
-    ++workspaceRevision_;
     if(source==workspaceSelection_)setFormDraft(draft);
     refresh();
     return true;
@@ -416,7 +406,6 @@ void SerialPanel::openPort() {
     c.stopBits = stop_->currentText().toInt();
     c.allowTx = true;
     const QString source = SerialRegistry::sourceForPort(c.port);
-    const auto workspaceRevision=workspaceRevision_;
     if(workspaceManaged_&&(source.isEmpty()||!workspaceAllows(source)||source!=workspaceSelection_)){
         lastMessage_=QStringLiteral("请先在工作区添加并选择该有效本地串口。");refresh();return;
     }
@@ -429,17 +418,6 @@ void SerialPanel::openPort() {
         lastMessage_ = source + QStringLiteral(" 已连接，禁止重复打开");
         refresh();
         return;
-    }
-    if (QMessageBox::question(
-            this, QStringLiteral("打开真实串口"),
-            QStringLiteral("打开 %1 可能改变 RTS/DTR 并复位设备。连接后可手动发送，打开时不会发送。").arg(source),
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-        return;
-    if (!hub_ || hub_->replayMode() || activeSources().size()>=8 || activeSources().contains(source))
-        return;
-    if(workspaceManaged_&&(workspaceRevision_!=workspaceRevision||!workspaceAllows(source)||
-                          source!=workspaceSelection_||SerialRegistry::sourceForPort(port_->text())!=source)){
-        lastMessage_=QStringLiteral("确认期间端口或工作区配置已改变，请重新连接。");refresh();return;
     }
     if(workspaceManaged_){
         auto draft=c;draft.port.clear();draft.allowTx=false;
@@ -547,12 +525,12 @@ void SerialPanel::refresh() {
     stop_->setEnabled(editable);
     close_->setEnabled(active.contains(selected));
     closeAll_->setEnabled(!active.isEmpty());
-    status_->setText(QStringLiteral("%1 · %2/8 路真实串口 · %3")
+    status_->setText(QStringLiteral("%1 · %2/8 路真实串口%3")
                          .arg(!hub_ || hub_->replayMode() ? QStringLiteral("回放禁用真实串口")
                                                           : anyTxAvailable() ? QStringLiteral("REAL SERIAL · TX 可用")
                                                                          : QStringLiteral("REAL SERIAL · 未连接"))
                          .arg(active.size())
-                         .arg(lastMessage_.isEmpty() ? QStringLiteral("显式打开，默认关闭") : lastMessage_));
+                         .arg(lastMessage_.isEmpty() ? QString() : QStringLiteral(" · ") + lastMessage_));
     QSignalBlocker b(table_);
     QStringList keys = rows_.keys();
     keys.sort();

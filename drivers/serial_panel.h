@@ -62,7 +62,6 @@ class SerialPanel final : public QWidget {
     QHash<QString, SerialRxConfig> workspaceDrafts_;
     QString workspaceSelection_;
     bool workspaceManaged_ = false;
-    quint64 workspaceRevision_ = 0;
     QLineEdit *port_;
     QSpinBox *baud_;
     QComboBox *bits_, *parity_, *stop_;

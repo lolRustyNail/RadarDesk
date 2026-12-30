@@ -1772,7 +1772,7 @@ void MainWindow::buildTree() {
                 // Same path is not evidence that it is already open in that state.
                 if(hub_->replayMode()&&hub_->replayArchive()&&sameLocalFile(recordPath_,referencedRecordPath_))return;
                 QString error;
-                if(!openReplayAt(referencedRecordPath_,&error))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
+                if(!openReplayWithView(referencedRecordPath_,&error,ReplayOpenView::PreserveWorkspace))QMessageBox::warning(this,QStringLiteral("无法打开关联记录"),error);
             }
             return;
         }
@@ -3069,6 +3069,9 @@ void MainWindow::chooseRecord() {
         QMessageBox::warning(this, QStringLiteral("记录失败"), error);
 }
 bool MainWindow::openReplayAt(const QString &path, QString *error) {
+    return openReplayWithView(path, error, ReplayOpenView::ShowTrace);
+}
+bool MainWindow::openReplayWithView(const QString &path, QString *error, ReplayOpenView view) {
     if (error) error->clear();
     // The progress dialog runs a nested event loop. Commands arriving during
     // validation may not install a competing file or change the requested seek.
@@ -3155,7 +3158,11 @@ bool MainWindow::openReplayAt(const QString &path, QString *error) {
     recordStartSeq_ = recordEndSeq_ = 0;
     activateBookmarks();
     syncSessionUi(&quickBefore);
-    showTrace();
+    // Reopening an explicit project reference restores a source, not a
+    // reader. Keep every existing window, selection of the active control,
+    // and hidden state; ordinary imports retain their convenient Trace.
+    if (!deviceFirst_ || view == ReplayOpenView::ShowTrace)
+        showTrace();
     updateTree();
     replayOpening_ = false;
     updateReplayControls();
@@ -5093,8 +5100,10 @@ void MainWindow::refreshHealth() {
                        "style='background:%2;color:%3;padding:6px'>%4 · 主机近期开收 %5 事件/s</p><table "
                        "width='100%' cellspacing='0'>")
             .arg(p.text.name(), p.infoFill.name(), p.infoText.name(),
-                 hub_->externalCanActive() ? (hub_->externalCanTxMode() ? QStringLiteral("ZLG 正常模式")
-                                                                        : QStringLiteral("ZLG 只听模式"))
+                 hub_->externalCanActive() ? (!canDevicePanel_ || !canDevicePanel_->isReceiving()
+                                                   ? QStringLiteral("ZLG 占用 · 尚未确认接收")
+                                                   : hub_->externalCanTxMode() ? QStringLiteral("ZLG 正常模式")
+                                                                               : QStringLiteral("ZLG 只听模式"))
                  : hub_->isMockRunning()
                      ? QStringLiteral("Mock 目标 %1 帧/s").arg(hub_->mockRate())
                      : (hub_->mockAllowed() ? QStringLiteral("合成工作台 · 未运行 Mock")
@@ -5607,8 +5616,12 @@ void MainWindow::updateModeBanner() {
     } else if (hub_->externalCanActive()) {
         const bool receiving = canDevicePanel_ && canDevicePanel_->isReceiving();
         const bool active = hub_->externalCanTxMode();
-        mode = active ? QStringLiteral("ZLG NORMAL MODE") : QStringLiteral("ZLG LISTEN-ONLY");
-        description = !receiving ? QStringLiteral("真实 CAN 占用/过渡或故障 · 禁止 Mock 与 TX，等待明确关闭")
+        // The hub reserves its requested mode before the backend opens and
+        // keeps that reservation through stopping or failed cleanup. Only a
+        // confirmed receiving controller justifies naming a live bus mode.
+        mode = !receiving ? QStringLiteral("ZLG OCCUPIED")
+                          : active ? QStringLiteral("ZLG NORMAL MODE") : QStringLiteral("ZLG LISTEN-ONLY");
+        description = !receiving ? QStringLiteral("真实 CAN 占用 · 尚未确认接收 · 禁止 Mock 与 TX")
                     : active ? QStringLiteral("正常模式 · 手动单发 / Console · SDK 接受不代表送达")
                              : QStringLiteral("只听模式 · 硬件同步和丢帧情况未知");
         status = !receiving ? QStringLiteral("ZLG 占用")

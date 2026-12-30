@@ -436,6 +436,8 @@ class MainWindow final : public QMainWindow {
     void chooseReplay();
     QAction *addSessionCsvAction(QMenu *sessionMenu);
     bool hasCsvSource() const;
+    enum class ReplayOpenView { ShowTrace, PreserveWorkspace };
+    bool openReplayWithView(const QString &path, QString *error, ReplayOpenView view);
     void addArchiveSearchAction(QMenu *sessionMenu);
     void addUpdateAction(QMenu *help);
     bool canSearchReplayArchive() const;

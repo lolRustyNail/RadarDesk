@@ -13,6 +13,7 @@
 #include <QMenuBar>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QToolBar>
@@ -65,6 +66,9 @@ int main(int argc, char **argv) {
     check(!QPixmap(":/brand/CanDesk.png").isNull() && app.windowIcon().pixmap(256, 256).width() == 256,
           "embedded CanDesk application icon is available at desktop resolution");
     auto t = rd::theme::tokens();
+    check(contrast(t.tooltipText, t.tooltipFill) >= 4.5 && contrast(t.tooltipFill, t.surface) < 1.5, "light tooltip blends with surface and stays readable");
+    check(app.style()->styleHint(QStyle::SH_ToolTip_WakeUpDelay) == 900 &&
+          app.style()->styleHint(QStyle::SH_ToolTip_FallAsleepDelay) == 250, "tooltip hover delays");
     check(contrast(t.text, t.surface) >= 4.5, "main text contrast on white");
     check(contrast(t.secondary,t.chrome)>=4.5,"secondary text contrast on chrome");
     check(contrast(t.muted,t.canvas)>=4.5,"muted text contrast on canvas");
@@ -260,6 +264,7 @@ int main(int argc, char **argv) {
     const auto lightIcon=action.icon().cacheKey();
     rd::theme::setAppearance(app,rd::theme::Appearance::Dark);app.processEvents();
     auto dark=rd::theme::tokens();
+    check(contrast(dark.tooltipText, dark.tooltipFill) >= 4.5 && contrast(dark.tooltipFill, dark.surface) < 1.5, "dark tooltip blends with surface and stays readable");
     check(rd::theme::currentAppearance()==rd::theme::Appearance::Dark&&app.palette().color(QPalette::Base)==dark.surface,"live dark switch updates native palette");
     check(contrast(dark.text,dark.surface)>=4.5&&contrast(dark.secondary,dark.chrome)>=4.5&&contrast(dark.muted,dark.canvas)>=4.5&&contrast(dark.placeholder,dark.surface)>=4.5,"dark main, secondary, muted and placeholder contrast");
     check(contrast(dark.accent,dark.accentWash)>=4.5&&contrast(dark.foregroundOnAccent,dark.accent)>=4.5&&contrast(dark.selectionText,dark.selection)>=4.5,"dark primary, selection and accent contrast");

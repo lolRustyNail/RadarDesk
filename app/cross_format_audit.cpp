@@ -32,6 +32,7 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
+#include <QTextBrowser>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -481,6 +482,111 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
                      [&](quint64,const QString &,const CanPacket &){++physicalRequests;});
     auto *realConnect=can->findChild<QPushButton *>("canStart");
     const auto projectBefore=fx::bytes(project);
+    // Keep the real workbench presenter on its production owner. A second
+    // panel uses a strictly in-memory backend with the *same* hub, so a
+    // reservation is observable even when the actual owner is not receiving.
+    // Deliberately hold the worker inside open/close; do not rely on catching
+    // a transient during scheduling or fake any labels/states.
+    auto *healthAction=w.findChild<QAction *>("workspaceViewAction_healthDock");
+    auto *healthView=w.findChild<QTextBrowser *>("pipelineHealth");
+    auto *modeChip=w.findChild<QLabel *>("modeChip");
+    auto *modeStatus=w.findChild<QLabel *>("simulationStatus");
+    auto *modeBanner=w.findChild<QLabel *>("simulationBanner");
+    if(!ck(healthAction&&healthView&&modeChip&&modeStatus&&modeBanner&&realConnect,
+           "actual live health, main banner, mode chip, status and Connect controls"))return 1;
+    healthAction->trigger();
+    const auto offlineDisplay=[&]{return modeChip->text()==QStringLiteral("OFFLINE") &&
+        modeStatus->text()==QStringLiteral("未连接") && healthView->isVisible() &&
+        healthView->toPlainText().contains(QStringLiteral("当前无实时 CAN"));};
+    if(!ck(wait(offlineDisplay)&&offlineNormal()&&w.updateInstallIdle(),
+           "restored Normal draft stays offline in both live status and health heading"))return 1;
+    const auto occupiedDisplay=[&]{
+        const auto detail=healthView->toPlainText();
+        // An occupied reservation is not a confirmed receiving mode. The
+        // short labels cannot claim either mode; the banner and health must
+        // positively identify the unconfirmed/occupied state, not just hide it.
+        const bool ok=modeChip->text()==QStringLiteral("ZLG OCCUPIED") &&
+            modeStatus->text()==QStringLiteral("ZLG 占用") &&
+            modeBanner->toolTip().contains(QStringLiteral("禁止 Mock 与 TX")) &&
+            healthView->isVisible() && detail.contains(QStringLiteral("ZLG 占用")) &&
+            detail.contains(QStringLiteral("尚未确认接收")) &&
+            !detail.contains(QStringLiteral("ZLG 正常模式")) &&
+            !detail.contains(QStringLiteral("ZLG 只听模式"));
+        if(!ok)qInfo().noquote()<<"occupied-display actual:"<<modeChip->text()<<"|"<<modeStatus->text()
+                               <<"|"<<detail.section(QLatin1Char('\n'),0,2);
+        return ok;
+    };
+    struct HeldState {
+        std::atomic_bool allowOpen{false},allowClose{false};
+        std::atomic_int opens{0},closes{0},sends{0};
+    };
+    struct HeldProbe final : drivers::ICanRxBackend {
+        explicit HeldProbe(std::shared_ptr<HeldState> s):state(std::move(s)){}
+        static bool until(const std::atomic_bool &allowed, QString *error) {
+            // A failed GUI assertion cannot strand a worker or occupy CPU.
+            QElapsedTimer clock;clock.start();
+            while(!allowed.load()&&clock.elapsed()<6000)QThread::msleep(2);
+            if(allowed.load())return true;
+            if(error)*error=QStringLiteral("synthetic gate timeout");
+            return false;
+        }
+        bool open(const drivers::CanRxConfig &,drivers::CanRxOpenInfo *info,QString *error) override {
+            ++state->opens;
+            info->deviceDescription=QStringLiteral("synthetic held-open/close probe");
+            return until(state->allowOpen,error);
+        }
+        drivers::CanRxReadBatch readBatch(int) override{return {};}
+        drivers::CanTxResult transmit(int,const CanPacket &) override{++state->sends;return {};}
+        bool close(QString *error) override{++state->closes;return until(state->allowClose,error);}
+        std::shared_ptr<HeldState> state;
+    };
+    for(const auto busMode:{drivers::CanBusMode::ListenOnly,drivers::CanBusMode::ActiveBench}){
+        const bool activeBus=busMode==drivers::CanBusMode::ActiveBench;
+        const auto state=std::make_shared<HeldState>();
+        drivers::CanDevicePanel probe(hub,nullptr,[state]{return std::make_unique<HeldProbe>(state);});
+        // Release both wait conditions on every scope exit, before the panel
+        // destructor executes its unmodified bounded stop/cleanup path.
+        struct ReleaseWaits {
+            std::shared_ptr<HeldState> s;
+            ~ReleaseWaits(){s->allowOpen=true;s->allowClose=true;}
+        } release{state};
+        probe.setWorkspaceDevice(0,QUuid::createUuid().toString(QUuid::WithoutBraces));
+        drivers::CanRxConfig fake;
+        fake.sdkLibraryPath=QDir(qApp->applicationDirPath()).filePath("zlgcan.dll");
+        fake.mode=busMode;fake.channels.append(drivers::CanRxChannelConfig{});
+        const auto reservedSafe=[&]{return hub->externalCanActive() && hub->externalCanTxMode()==activeBus &&
+            !can->isBusy()&&!can->isReceiving()&&!can->physicalTxReady()&&!realConnect->isEnabled()&&
+            !hub->txArmed()&&!hub->canStartCanTx()&&!w.updateInstallIdle()&&!hub->health().txDepth&&
+            !probe.physicalTxReady()&&!probe.controller()->txPending()&& !state->sends.load()&& !physicalRequests;};
+        const auto stillOccupied=[&]{return modeStatus->text()==QStringLiteral("ZLG 占用") &&
+            healthView->isVisible()&&!healthView->toPlainText().contains(QStringLiteral("当前无实时 CAN"));};
+        if(!ck(probe.controller()->start(fake,&error) && wait([&]{return state->opens==1&&stillOccupied();}) &&
+               probe.controller()->state()==drivers::CanRxState::Opening && probe.stateText()==QStringLiteral("连接中")&&
+               reservedSafe(),activeBus?"Normal: held asynchronous open is reservation only, no send/connection claim":
+                                        "Listen-only: held asynchronous open is reservation only, no send/connection claim"))return 1;
+        const bool openingCaptured=!activeBus||screenshot(w,"mode-reserved-opening.png");
+        ck(occupiedDisplay()&&openingCaptured,
+           activeBus?"Normal opening: actual main and health labels identify occupancy, not a confirmed mode":
+                     "Listen-only opening: actual main and health labels identify occupancy, not a confirmed mode");
+        state->allowOpen=true;
+        if(!ck(wait([&]{return probe.isReceiving();}) &&
+               probe.stateText()==(activeBus?QStringLiteral("正常模式 · 已连接"):QStringLiteral("只听模式 · 已连接"))&&
+               reservedSafe(),"separate fake panel only reports its actual confirmed receive, never grants main-owner TX"))return 1;
+        probe.requestStop();
+        if(!ck(wait([&]{return state->closes==1&&stillOccupied();}) &&
+               probe.controller()->state()==drivers::CanRxState::Stopping&&probe.stateText()==QStringLiteral("断开中")&&
+               reservedSafe(),activeBus?"Normal: held asynchronous close still reserves, no receive or TX":
+                                        "Listen-only: held asynchronous close still reserves, no receive or TX"))return 1;
+        const bool stoppingCaptured=!activeBus||screenshot(w,"mode-reserved-stopping.png");
+        ck(occupiedDisplay()&&stoppingCaptured,
+           activeBus?"Normal stopping: actual main and health labels identify occupancy, not a confirmed mode":
+                     "Listen-only stopping: actual main and health labels identify occupancy, not a confirmed mode");
+        state->allowClose=true;
+        if(!ck(wait([&]{return !probe.isBusy()&&w.updateInstallIdle()&&offlineDisplay();}) &&
+               probe.stateText()==QStringLiteral("未连接")&&offlineNormal()&&state->opens==1&&state->closes==1&&
+               !state->sends.load()&&!physicalRequests&&fx::bytes(project)==projectBefore&&fx::bytes(native)==original,
+               "confirmed release returns actual headings and status to offline; Normal draft retained, no TX or source edits"))return 1;
+    }
     {
         drivers::CanDevicePanel probe(hub,nullptr,[&]{
             return std::make_unique<CleanupProbe>(probeOpens,probeSends);
@@ -503,6 +609,7 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
                hub->externalCanActive() && !probe.isBusy() &&
                probe.controller()->error().contains(QStringLiteral("synthetic shared-hub close failure")),
                "completed fake worker with failed cleanup retains reservation and visible diagnostic"))return 1;
+        ck(occupiedDisplay(),"retained failed-cleanup reservation never claims a receiving mode in actual main/health labels");
         probe.setWorkspaceDevice(7,replacementOwner);
         qApp->processEvents();
         QString projectRefusal,replayRefusal,removeRefusal;
@@ -528,6 +635,7 @@ int runCrossFormatAudit(MainWindow &w, const QString &captures) {
        !can->physicalTxReady() && !hub->txArmed() && probeOpens==1 && probeSends==0 &&
        physicalRequests==0 && fx::bytes(project)==projectBefore && fx::bytes(native)==original,
        "normal fake-panel destruction does not release the failed-cleanup hub reservation or alter originals");
+    ck(occupiedDisplay(),"retained reservation remains an unconfirmed occupancy after normal fake-panel destruction");
     // Intentionally do not call endExternalCan(): the simulated unreleased
     // ownership lives until this isolated application is destroyed.
     qInfo()<<"CROSS_FORMAT"<<checks<<"checks"<<failures<<"failures";

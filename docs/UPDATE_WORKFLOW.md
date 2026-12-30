@@ -17,10 +17,10 @@
 
 ## Release 协议（固定）
 
-Tag `v0.10.6-preview`，两个资产示例：`CanDesk-0.10.6-preview-windows-x64-setup.exe`、`CanDesk-0.10.6-preview-windows-x64-update.json`。清单字段：
+Tag `v0.11.0-preview`，两个资产示例：`CanDesk-0.11.0-preview-windows-x64-setup.exe`、`CanDesk-0.11.0-preview-windows-x64-update.json`。清单字段：
 
 ```json
-{"schema":1,"productVersion":"0.10.6-preview","tag":"v0.10.6-preview","platform":"windows","architecture":"x64","asset":"CanDesk-0.10.6-preview-windows-x64-setup.exe","size":123,"sha256":"<64位小写hex SHA-256>"}
+{"schema":1,"productVersion":"0.11.0-preview","tag":"v0.11.0-preview","platform":"windows","architecture":"x64","asset":"CanDesk-0.11.0-preview-windows-x64-setup.exe","size":123,"sha256":"<64位小写hex SHA-256>"}
 ```
 
 上述数字和哈希只是结构示例，不是合法实际校验值。真实清单由验证过的最终安装器生成，不能用源代码提交号或未经测试的二进制代替。发布后不要覆盖同版本资产；任何二进制变化使用更高版本重新通过测试。仅公开已授权、通过 Windows/Linux 与安装器验证的版本。用户另行明确批准的受限发布 CI 只对可信 main 新版本、双平台与实际安装器验证成功时自动发布；普通构建/测试仍是只读权限。发布不等于自动安装，用户仍需确认。
