@@ -9,8 +9,8 @@
 #include <QSpinBox>
 #include <limits>
 #include <QPushButton>
-#include <QMessageBox>
-#include <QAbstractButton>
+#include <QDialog>
+#include <QLabel>
 #include <QTemporaryDir>
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -279,19 +279,28 @@ int main(int argc, char **argv) {
         const bool controls = nameField && !allow && open && !arm && send && format && input;
         pass &= check(controls, "Native SerialPanel controls exist");
         if (controls) {
-            auto confirm = [&] {
-                QTimer::singleShot(0, &panel, [] {
-                    auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
-                    if (dialog && dialog->button(QMessageBox::Yes))
-                        dialog->button(QMessageBox::Yes)->click();
+            for (const auto *label : panel.findChildren<QLabel *>())
+                pass &= !label->text().contains("RTS/DTR");
+            auto openDirectly = [&] {
+                // Fail immediately if opening the port starts a modal event loop.
+                QTimer guard;
+                guard.setSingleShot(true);
+                bool prompted = false;
+                QObject::connect(&guard, &QTimer::timeout, &panel, [&] {
+                    if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+                        prompted = true;
+                        dialog->reject();
+                    }
                 });
+                guard.start(0);
+                open->click();
+                pass &= check(!prompted, "Serial port opens without a modal prompt");
             };
             pass &= check(!send->isEnabled() &&
                               !panel.anyTxAvailable(),
                           "Native panel defaults disconnected");
             nameField->setText(c1.port);
-            confirm();
-            open->click();
+            openDirectly();
             pass &= check(panel.activeSources() == QStringList{s1} && panel.anyTxAvailable() && readMaster(master).isEmpty() && !send->isEnabled(),
                           "Open enables TX without sending");
             format->setCurrentIndex(1);
@@ -332,7 +341,7 @@ int main(int argc, char **argv) {
                           "Leaving replay does not reopen SerialPanel");
             // Transition the isolated legacy panel to managed ownership:
             // use the already authorized virtual PTY only, no hardware.
-            nameField->setText(c1.port);confirm();open->click();
+            nameField->setText(c1.port);openDirectly();
             pass &= check(panel.activeSources()==QStringList{s1},"Explicit legacy PTY RX reopen for ownership test");
             panel.setWorkspaceSources({s1,s2,s1,QStringLiteral("SERIAL:/dev/pts/\tbad")});
             pass &= check(panel.activeSources().isEmpty()&&!panel.anyTxAvailable()&&nameField->isReadOnly()&&
@@ -366,7 +375,7 @@ int main(int argc, char **argv) {
                           "Nonfinite UART config rejected atomically");
             pass &= check(panel.selectWorkspaceSource(s1)&&panel.applyWorkspaceConfig(s1,wanted1,&error),
                           "Managed UART restores settings offline");
-            confirm();open->click();
+            openDirectly();
             const auto generation=panel.sourceGeneration(s1);
             pass &= check(generation&&panel.sourceTxStatus(s1).capable&&
                               !panel.applyWorkspaceConfig(s1,wanted2,&error),
@@ -384,7 +393,7 @@ int main(int argc, char **argv) {
             panel.setWorkspaceSources({s1,s2});panel.selectWorkspaceSource(s1);
             pass &= check(panel.workspaceConfig(s1)==defaults&&!panel.isOpen(),
                           "Reusing canonical UART endpoint creates fresh offline draft");
-            confirm();open->click();const auto newer=panel.sourceGeneration(s1);
+            openDirectly();const auto newer=panel.sourceGeneration(s1);
             pass &= check(newer>generation&&panel.sourceTxStatus(s1).capable,"Reopen generation changed, ready");
             pass &= check(panel.sourceTxStatus(s1).capable&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error)&&
                               panel.sendWorkspaceBytes(s1,newer,QByteArray::fromHex("00ff42"),&error),

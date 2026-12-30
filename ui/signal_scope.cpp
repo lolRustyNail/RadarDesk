@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include <QTimer>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QContextMenuEvent>
 #include <QShowEvent>
 #include "ui/signal_scope.h"
 #include "ui/theme.h"
@@ -106,12 +111,14 @@ QString gapDisplay(const ScopeSample &s) {
 }
 struct Range {
     double lo = 0, hi = 0;
-    bool any = false;
+    int visibleCount = 0;
+    bool any = false, fixed = false;
 };
 Range rangeOf(const std::deque<ScopeSample> &a, qint64 start, qint64 end) {
     Range r;
     for (const auto &s : a)
         if (s.valid && s.monoNs >= start && s.monoNs <= end) {
+            ++r.visibleCount;
             if (!r.any) {
                 r.lo = r.hi = s.value;
                 r.any = true;
@@ -131,6 +138,8 @@ double normalized(double value, const Range &r) {
     // MSVC long double is binary64; halve finite operands if extreme opposite
     // signs would overflow their subtraction. A chart ratio always stays finite.
     const long double ratio = std::isfinite(span) ? (v - lo) / span : (v / 2 - lo / 2) / (hi / 2 - lo / 2);
+    if (r.fixed)
+        return static_cast<double>(std::clamp(ratio, -100.0L, 101.0L));
     return std::isfinite(ratio) ? std::clamp(static_cast<double>(ratio), 0.0, 1.0) : .5;
 }
 } // namespace
@@ -153,6 +162,11 @@ class ScopeCanvas final : public QWidget {
         const double h = b.height() / std::max(1, count);
         const double gap = std::min(4.0, h / 9);
         return QRectF(b.left(), b.top() + index * h + gap, b.width(), std::max(1.0, h - 2 * gap));
+    }
+    static double plotY(const QRectF &lane, double fraction) {
+        // Keep the selected sample and its outline clear of the frame.
+        const double inset = std::min(6.0, lane.height() * .12);
+        return lane.bottom() - inset - (lane.height() - 2 * inset) * fraction;
     }
     static bool discrete(const SignalScope::Series &s) {
         for (const auto &q : s.samples)
@@ -177,7 +191,7 @@ class ScopeCanvas final : public QWidget {
         auto xFor = [&](qint64 t) {
             return global.left() + global.width() * double(t - start) / std::max<qint64>(1, end - start);
         };
-        auto yFor = [&](double value) { return lane.bottom() - lane.height() * normalized(value, range); };
+        auto yFor = [&](double value) { return plotY(lane, normalized(value, range)); };
         const auto &t = theme::tokens();
         const QColor curve = curveColor(s.color);
         if (physical) {
@@ -198,7 +212,7 @@ class ScopeCanvas final : public QWidget {
             p.setPen(t.text);
             QFontMetrics fm(p.font());
             const QString title = fm.elidedText(
-                s.desc.signal +
+                (range.fixed ? QStringLiteral("固定 · ") : QString()) + s.desc.signal +
                     (s.desc.unit.isEmpty() ? QString() : QStringLiteral("  [%1]").arg(s.desc.unit)),
                 Qt::ElideRight, int(label.width()));
             const bool veryCompact = lane.height() < 60;
@@ -239,16 +253,16 @@ class ScopeCanvas final : public QWidget {
                            Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("暂无有效值"));
         }
         p.save();
-        p.setClipRect(lane);
-        const bool dense = s.samples.size() > 350;
+        p.setClipRect(range.fixed ? lane.adjusted(0, 6, 0, -6) : lane);
+        const bool dense = range.visibleCount > lane.width() * devicePixelRatioF();
         p.setRenderHint(QPainter::Antialiasing, !dense);
         QVector<QLineF> segments;
-        segments.reserve(std::min<int>(MaxPerSeries, int(s.samples.size())) * (state ? 2 : 1));
+        segments.reserve(range.visibleCount * (state ? 2 : 1));
         QVector<QPointF> marks, gaps, highlights;
-        marks.reserve(std::min<int>(MaxPerSeries, int(s.samples.size())));
+        marks.reserve(range.visibleCount);
         const ScopeSample *previous = nullptr;
         QPointF previousPoint;
-        const bool points = !dense;
+        const bool points = range.visibleCount * 8 <= lane.width();
         for (const auto &q : s.samples) {
             if (q.monoNs < start || q.monoNs > end) {
                 previous = nullptr;
@@ -281,13 +295,13 @@ class ScopeCanvas final : public QWidget {
                 scope_->hasCursor_ && q.seq == scope_->cursorSeq_ && q.monoNs == scope_->cursorNs_;
             if (exact)
                 highlights.push_back(point);
-            else if (!join || points)
+            else if (!join || (points && x - previousPoint.x() >= 5))
                 marks.push_back(point);
             previous = &q;
             previousPoint = point;
         }
         QPen curvePen(curve, dense ? 1.0 : 1.75);
-        curvePen.setCosmetic(true);
+        curvePen.setCosmetic(false);
         curvePen.setCapStyle(Qt::RoundCap);
         p.setPen(curvePen);
         p.setBrush(Qt::NoBrush);
@@ -333,7 +347,7 @@ class ScopeCanvas final : public QWidget {
                 p.drawLine(QPointF(x, box.top()), QPointF(x, box.bottom()));
             }
             for (int i = 0; i <= 4; ++i) {
-                const double y = box.bottom() - box.height() * i / 4;
+                const double y = plotY(box, i / 4.0);
                 p.setPen(QPen(gridColor(), 1));
                 p.drawLine(QPointF(box.left(), y), QPointF(box.right(), y));
                 p.setPen(t.muted);
@@ -344,7 +358,7 @@ class ScopeCanvas final : public QWidget {
         int plotted = 0;
         for (int i = 0; i < visible.size(); ++i) {
             const auto &s = scope_->series_[visible[i]];
-            const auto range = rangeOf(s.samples, start, end);
+            const auto range = displayRange(s, start, end);
             if (range.any)
                 ++plotted;
             drawTrack(p, s, physical ? laneRect(box, i, visible.size()) : box, box, start, end, range,
@@ -389,12 +403,13 @@ class ScopeCanvas final : public QWidget {
                        visible.isEmpty() ? QStringLiteral("未显示曲线 · 在图例勾选信号")
                                          : QStringLiteral("等待有效样本 · 添加 DBC 观察信号"));
         }
+        drawReadouts(p, box, start, end);
     }
-    void mousePressEvent(QMouseEvent *event) override {
+
+    const ScopeSample *pick(QPointF pt) const {
         const auto box = plotRect();
-        const QPointF pt = event->position();
-        if (event->button() != Qt::LeftButton || !box.contains(pt))
-            return;
+        if (!box.contains(pt))
+            return nullptr;
         const qint64 start = scope_->startNs(), end = scope_->endNs();
         const qint64 t = start + qint64((pt.x() - box.left()) / box.width() * (end - start));
         const bool physical = scope_->scaleMode_ == 1;
@@ -407,7 +422,7 @@ class ScopeCanvas final : public QWidget {
             const auto lane = physical ? laneRect(box, i, visible.size()) : box;
             if (physical && !lane.contains(pt))
                 continue;
-            const auto range = rangeOf(s.samples, start, end);
+            const auto range = displayRange(s, start, end);
             const ScopeSample *candidate = nullptr;
             quint64 bestTime = std::numeric_limits<quint64>::max();
             double bestY = std::numeric_limits<double>::infinity();
@@ -420,8 +435,7 @@ class ScopeCanvas final : public QWidget {
                 // Coincident host timestamps can represent distinct raw frames.
                 // Use the clicked height to distinguish the actual drawn points;
                 // never construct an interpolated cursor sample.
-                const double dy = q.valid ? std::abs(pt.y() - (lane.bottom() - lane.height() *
-                                                               normalized(q.value, range)))
+                const double dy = q.valid ? std::abs(pt.y() - plotY(lane, normalized(q.value, range)))
                                           : std::numeric_limits<double>::infinity();
                 if (dt < bestTime || dy < bestY) {
                     candidate = &q;
@@ -452,8 +466,203 @@ class ScopeCanvas final : public QWidget {
         // the nearest such original event, not a fictional numeric value.
         if (!chosen)
             chosen = invalidMarker;
-        if (chosen)
-            scope_->setCursor(*chosen);
+        return chosen;
+    }
+
+    QPointF hover_{-1, -1}, press_;
+    bool pressed_ = false, dragging_ = false;
+    qint64 pressEnd_ = 0;
+    ScopeSample a_, b_;
+    QHash<QString, QPair<double, double>> limits_;
+
+    Range displayRange(const SignalScope::Series &s, qint64 start, qint64 end) const {
+        auto r = rangeOf(s.samples, start, end);
+        if (scope_->scaleMode_ == 1 && !limits_.isEmpty()) {
+            const auto it = limits_.constFind(SignalScope::key(s.desc));
+            if (it != limits_.cend()) {
+                r.lo = it->first;
+                r.hi = it->second;
+                r.fixed = true;
+            }
+        }
+        return r;
+    }
+
+    void drawReadouts(QPainter &p, QRectF box, qint64 start, qint64 end) {
+        const auto &theme = rd::theme::tokens();
+        p.setFont(plotFont());
+        auto x = [&](qint64 ns) { return box.left() + box.width() * double(ns - start) / (end - start); };
+        if (a_.valid) {
+            auto marker = [&](const ScopeSample &s, QString name, QColor color) {
+                if (!s.valid || s.monoNs < start || s.monoNs > end)
+                    return;
+                const double pos = x(s.monoNs);
+                p.setPen(QPen(color, 1.4, Qt::DashLine));
+                p.drawLine(QPointF(pos, box.top()), QPointF(pos, box.bottom()));
+                p.drawText(QPointF(pos > box.right() - 16 ? pos - 14 : pos + 3, box.top() + 14), name);
+            };
+            marker(a_, "A", theme.accent);
+            marker(b_, "B", theme.teal);
+            QString text = b_.valid
+                ? QStringLiteral("Δt %1 ms   Δ值 %2 %3   ·   %4 / %5")
+                      .arg(number(double(b_.monoNs - a_.monoNs) / 1e6), number(b_.value - a_.value),
+                           a_.unit, a_.channel, a_.signal)
+                : QStringLiteral("A  %1 %2   ·   Shift + 单击同一信号设置 B").arg(number(a_.value), a_.unit);
+            p.fillRect(QRect(0, 0, width(), 21), theme.canvas);
+            p.setPen(theme.text);
+            p.drawText(QRect(6, 0, width()-12, 21), Qt::AlignVCenter,
+                       p.fontMetrics().elidedText(text, Qt::ElideRight, width()-12));
+        }
+        if (pressed_ || !box.contains(hover_))
+            return;
+        const auto *s = pick(hover_);
+        if (!s || std::abs(x(s->monoNs) - hover_.x()) > 24)
+            return;
+        const auto fm = p.fontMetrics();
+        const QString title = s->channel + " / " + s->signal;
+        const QString value = (s->valid ? number(s->value) + " " + s->unit + " " + s->enumLabel
+                                        : QStringLiteral("无效")) +
+            QStringLiteral("   ·   %1 s").arg(number(double(s->monoNs - scope_->originNs_) / Ns, 10));
+        const int w = std::min(width(), std::max(fm.horizontalAdvance(title), fm.horizontalAdvance(value)) + 18);
+        const int h = 2 * fm.height() + 10;
+        const int left = int(hover_.x()) + 14;
+        const QRect card(left + w <= width() ? left : std::max(0, left - w - 28),
+                         std::clamp(int(hover_.y()) - h / 2, 0, std::max(0, height() - h)), w, h);
+        p.setPen(QPen(theme.line));
+        p.setBrush(theme.tooltipFill);
+        p.drawRoundedRect(card, 4, 4);
+        p.setPen(theme.secondary);
+        p.drawText(card.adjusted(8, 5, -8, -5), Qt::AlignTop, fm.elidedText(title, Qt::ElideRight, w-16));
+        p.setPen(theme.text);
+        p.drawText(card.adjusted(8, 5, -8, -5), Qt::AlignBottom, fm.elidedText(value, Qt::ElideRight, w-16));
+    }
+
+    void wheelEvent(QWheelEvent *e) override {
+        const auto box = plotRect();
+        if (!scope_->timeInitialized_ || !box.contains(e->position()) || !e->angleDelta().y() ||
+            e->modifiers().testFlag(Qt::ShiftModifier)) {
+            e->ignore();
+            return;
+        }
+        auto *combo = scope_->windowBox_;
+        const int idx = combo->currentIndex() + (e->angleDelta().y() > 0 ? -1 : 1);
+        if (idx < 0 || idx >= combo->count()) {
+            e->ignore();
+            return;
+        }
+        const double right = (box.right() - e->position().x()) / box.width();
+        const qint64 delta = qRound64(right * (combo->itemData(idx).toInt() - scope_->durationSeconds_) * Ns);
+        pin(scope_->endNs(), delta);
+        combo->setCurrentIndex(idx);
+    }
+
+    void pin(qint64 base, qint64 delta) {
+        QSignalBlocker block(scope_->followBox_);
+        scope_->followBox_->setChecked(false);
+        const qint64 max = std::numeric_limits<qint64>::max();
+        scope_->pinnedEnd_ = delta > 0 && base > max - delta ? max : std::max<qint64>(0, base + delta);
+    }
+
+    void mousePressEvent(QMouseEvent *e) override {
+        if (e->button() == Qt::LeftButton && plotRect().contains(e->position())) {
+            pressed_ = true;
+            press_ = e->position();
+            pressEnd_ = scope_->endNs();
+            setFocus();
+        }
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        hover_ = e->position();
+        const double dx = hover_.x() - press_.x();
+        if (pressed_ && scope_->timeInitialized_ && (dragging_ || std::abs(dx) >= QApplication::startDragDistance())) {
+            dragging_ = true;
+            setCursor(Qt::ClosedHandCursor);
+            pin(pressEnd_, qRound64(-dx / plotRect().width() * scope_->durationSeconds_ * Ns));
+            scope_->updateUi();
+        } else
+            update();
+    }
+    void leaveEvent(QEvent *) override {
+        hover_ = {-1,-1};
+        update();
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if (e->button() != Qt::LeftButton || !pressed_)
+            return;
+        pressed_ = false;
+        unsetCursor();
+        update();
+        if (dragging_) {
+            dragging_ = false;
+            return;
+        }
+        const auto *s = pick(e->position());
+        if (!s)
+            return;
+        if (!e->modifiers().testFlag(Qt::ShiftModifier)) {
+            scope_->setCursor(*s);
+            return;
+        }
+        if (!s->valid)
+            return;
+        if (!a_.valid || b_.valid || SignalScope::key(a_) != SignalScope::key(*s) ||
+            a_.epoch != s->epoch || a_.sourceKey != s->sourceKey) {
+            a_ = *s;
+            b_ = {};
+        } else
+            b_ = *s;
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (e->key() == Qt::Key_Escape) {
+            a_ = b_ = {};
+            update();
+        } else
+            QWidget::keyPressEvent(e);
+    }
+
+    void contextMenuEvent(QContextMenuEvent *e) override {
+        const auto visible = scope_->visibleIndices();
+        const auto box = plotRect();
+        for (int i = 0; scope_->scaleMode_ == 1 && i < visible.size(); ++i) {
+            const auto lane = laneRect(box, i, visible.size());
+            if (e->pos().y() < lane.top() || e->pos().y() > lane.bottom())
+                continue;
+            const auto &s = scope_->series_[visible[i]];
+            const auto key = SignalScope::key(s.desc);
+            const auto r = displayRange(s, scope_->startNs(), scope_->endNs());
+            QDialog dialog(this);
+            dialog.setWindowTitle(QStringLiteral("纵轴范围 · ") + s.desc.signal);
+            QFormLayout form(&dialog);
+            QLineEdit low(number(r.lo, 17)), high(number(r.hi, 17));
+            form.addRow(QStringLiteral("下限"), &low);
+            form.addRow(QStringLiteral("上限"), &high);
+            QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+            auto *automatic = buttons.addButton(QStringLiteral("自动量程"), QDialogButtonBox::ResetRole);
+            form.addRow(&buttons);
+            connect(automatic, &QPushButton::clicked, &dialog, [&] { dialog.done(2); });
+            connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            connect(&buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+                bool ok1, ok2;
+                const double lo = low.text().toDouble(&ok1), hi = high.text().toDouble(&ok2);
+                if (ok1 && ok2 && std::isfinite(lo) && std::isfinite(hi) && lo < hi)
+                    dialog.accept();
+                else
+                    QMessageBox::warning(&dialog, dialog.windowTitle(), QStringLiteral("请输入有效数字，下限须小于上限。"));
+            });
+            const int result = dialog.exec();
+            if (result == 2)
+                limits_.remove(key);
+            else if (result == QDialog::Accepted)
+                limits_.insert(key, {low.text().toDouble(), high.text().toDouble()});
+            update();
+            return;
+        }
+    }
+  public:
+    void resetTools() {
+        a_ = b_ = {};
+        limits_.clear();
+        update();
     }
 };
 SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
@@ -515,7 +724,7 @@ SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidget(canvas_);
     layout->addWidget(scroll, 1);
-    cursorSummary_ = new QLabel(QStringLiteral("点击曲线定位真实采样；鼠标游标不进行插值。"));
+    cursorSummary_ = new QLabel(QStringLiteral("单击定位 · 滚轮缩放 · 拖动平移 · Shift+单击测量 · Esc 清除 · 分轨右键设量程"));
     cursorSummary_->setObjectName("scopeCursorSummary");
     theme::setRole(cursorSummary_, "evidence");
     theme::setState(cursorSummary_, "info");
@@ -621,6 +830,7 @@ void SignalScope::setSeries(const QVector<ScopeSample> &descriptors) {
         if (unchanged)
             return;
     }
+    canvas_->resetTools();
     QVector<Series> next;
     QSet<QString> seen;
     for (auto d : descriptors) {
@@ -850,6 +1060,7 @@ void SignalScope::sizeLegend() {
     sizingLegend_ = false;
 }
 void SignalScope::clear() {
+    canvas_->resetTools();
     for (auto &s : series_) {
         s.samples.clear();
         s.pendingGap = false;
@@ -946,7 +1157,7 @@ void SignalScope::revealCursor() {
 }
 void SignalScope::updateCursorSummary() {
     if (!hasCursor_) {
-        cursorSummary_->setText(QStringLiteral("点击曲线定位真实采样；鼠标游标不进行插值。"));
+        cursorSummary_->setText(QStringLiteral("单击定位 · 滚轮缩放 · 拖动平移 · Shift+单击测量 · Esc 清除 · 分轨右键设量程"));
         cursorSummary_->setToolTip({});
         return;
     }

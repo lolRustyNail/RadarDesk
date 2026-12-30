@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "dbc/dbc.h"
+#include <QStringDecoder>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <string>
+#else
+#include <iconv.h>
+#endif
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -15,6 +22,36 @@ bool fail(QString *e, const QString &msg) {
     if (e)
         *e = msg;
     return false;
+}
+// DBC files have no mandatory charset field. Only try legacy Chinese text
+// when there is no explicit BOM and strict UTF-8 decoding failed.
+bool decodeGb18030(QByteArray &data, QString &text) {
+#ifdef Q_OS_WIN
+    constexpr UINT gb18030 = 54936;
+    const int size = int(data.size()); // bounded by the 16 MiB file limit
+    const int count = MultiByteToWideChar(gb18030, MB_ERR_INVALID_CHARS, data.constData(), size, nullptr, 0);
+    if (count <= 0)
+        return false;
+    std::wstring decoded(count, L'\0');
+    if (MultiByteToWideChar(gb18030, MB_ERR_INVALID_CHARS, data.constData(), size, decoded.data(), count) != count)
+        return false;
+    text = QString::fromStdWString(decoded);
+    return true;
+#else
+    // GB18030 needs at most two UTF-8 output bytes per input byte.
+    QByteArray utf8(data.size() * 2, Qt::Uninitialized);
+    char *src = data.data(), *dst = utf8.data();
+    size_t remaining = data.size(), available = utf8.size();
+    iconv_t codec = iconv_open("UTF-8", "GB18030");
+    if (codec == (iconv_t)-1)
+        return false;
+    const auto result = iconv(codec, &src, &remaining, &dst, &available);
+    iconv_close(codec);
+    if (result != 0 || remaining != 0)
+        return false;
+    text = QString::fromUtf8(utf8.constData(), dst - utf8.constData());
+    return true;
+#endif
 }
 bool legalLen(int len) {
     return (len >= 0 && len <= 8) || len == 12 || len == 16 || len == 20 || len == 24 || len == 32 ||
@@ -269,12 +306,20 @@ bool DbcDatabase::loadFile(const QString &path, QString *e) {
     QByteArray data = f.read(16 * 1024 * 1024 + 1);
     if (data.size() > 16 * 1024 * 1024)
         return fail(e, "DBC larger than 16 MiB limit");
-    if (data.startsWith(QByteArray::fromHex("EFBBBF")))
-        data.remove(0, 3);
-    const QString text = QString::fromUtf8(data);
-    if (text.toUtf8() != data)
-        return fail(e, "DBC is not valid UTF-8; convert explicitly before import");
-    return loadText(text, e);
+    const bool utf16 = data.startsWith(QByteArray::fromHex("FFFE")) ||
+                       data.startsWith(QByteArray::fromHex("FEFF"));
+    const bool utf8Bom = data.startsWith(QByteArray::fromHex("EFBBBF"));
+    QStringDecoder decoder(utf16 ? QStringDecoder::Utf16 : QStringDecoder::Utf8,
+                           QStringDecoder::Flag::Stateless);
+    QString text = decoder(data);
+    const bool legacy = decoder.hasError();
+    if ((legacy && (utf16 || utf8Bom || !decodeGb18030(data, text))) || text.contains(QChar::Null))
+        return fail(e, QStringLiteral("无法识别 DBC 编码或文件已损坏。请检查原文件，或另存为 UTF-8 后重试。"));
+    if (!loadText(text, e))
+        return false;
+    if (legacy)
+        warnings_.prepend(QStringLiteral("已按 GB18030（兼容 GBK）读取，请核对中文单位和枚举。"));
+    return true;
 }
 bool DbcDatabase::loadText(const QString &text, QString *e) {
     if (e)

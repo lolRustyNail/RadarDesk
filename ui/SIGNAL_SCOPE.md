@@ -32,3 +32,10 @@
 [ZXDoc 的 DBC 与窗口同步课程](https://www.zlg.cn/index/video/detail/id/381.html)和 [CANoe 的帧/信号离线评估说明](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)提供工作流参考。CanDesk 的判断依据仅限自身真实事件与时标，不等价于竞品功能、格式或设备同步能力。
 
 `signal_scope_tests` 和 `signal_scope_hidpi_tests` 使用真实 Qt 控件、全合成样本，覆盖标准/分数缩放、原生鼠标和键盘事件、等时不同帧、刷新间隙与缓存淘汰。没有真实车辆、雷达、CAN/UART 接收或发送测试。
+
+## 曲线交互
+
+- 在绘图区滚轮缩放时间窗，按住左键水平拖动平移。两者都冻结显示，勾选「跟随」回到最新数据。需要上下滚动多轨时，可将鼠标移到左侧标签区。
+- 悬停在采样点附近可查看信号、工程值和相对时间。单击定位原始事件。
+- 按住 Shift 依次单击同一信号的两个有效样本，顶部显示 B 减 A 的时间差和工程值差。切换信号、来源或采集周期会重新设置 A。测量保留所选样本的快照，移出窗口后仍显示差值。按 Esc 清除。
+- 在工程值分轨模式右键单条轨道，输入纵轴上下限或恢复自动量程。固定量程仅影响绘图，图例仍显示真实观测范围。清空数据或更换信号列表会重置量程和测量。

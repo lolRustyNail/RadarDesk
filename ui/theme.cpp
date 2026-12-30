@@ -99,9 +99,9 @@ Tokens makeTokens(Appearance appearance) {
     t.controlHover = c("#849eb5", "#758da6");
     t.accentHover = c("#284f73", "#b1d4f5");
     t.accentPressed = c("#234665", "#83b3e3");
-    t.tooltipFill = c("#27384a", "#11161d");
-    t.tooltipText = c("#f4f7fb", "#e7edf6");
-    t.tooltipLine = c("#465a6e", "#465465");
+    t.tooltipFill = t.surfaceAlt;
+    t.tooltipText = t.secondary;
+    t.tooltipLine = t.line;
     t.scrollHandle = c("#a9b1bb", "#606a76");
     t.scrollHover = c("#909da9", "#758597");
     t.iconNeutral = c("#465b6c", "#c4cfda");
@@ -161,7 +161,7 @@ QMainWindow { background:@canvas@; }
 QDialog,QMessageBox { background:@canvas@; color:@text@; }
 QWidget { color:@text@; selection-background-color:@selection@; selection-color:@selectionText@; }
 QWidget:disabled { color:@disabledText@; }
-QToolTip { color:@tooltipText@; background:@tooltipFill@; border:1px solid @tooltipLine@; border-radius:0px; padding:5px 8px; }
+QToolTip { color:@tooltipText@; background:@tooltipFill@; border:1px solid @tooltipLine@; border-radius:0px; padding:3px 6px; }
 QMenuBar { background:@chrome@; color:@text@; border-bottom:1px solid @line@; padding:2px 8px; }
 QMenuBar#workspaceTitleMenu { padding:0; }
 QMenuBar#workspaceTitleMenu QToolButton { padding:0; }
@@ -441,6 +441,10 @@ class WorkbenchStyle final : public QProxyStyle {
     }
     int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget,
                   QStyleHintReturn *returnData) const override {
+        if (hint == SH_ToolTip_WakeUpDelay)
+            return 900;
+        if (hint == SH_ToolTip_FallAsleepDelay)
+            return 250;
         // A maximized canvas pane must retain its own native title controls;
         // Qt otherwise takes both QMainWindow menu corners for MDI buttons
         // and hides the application's system title controls. Only change
@@ -489,7 +493,7 @@ static void applyWithPoints(QApplication &app, Density density, Appearance appea
     p.setColor(QPalette::Midlight, t.chromeStrong);
     p.setColor(QPalette::Mid, t.line);
     p.setColor(QPalette::Dark, t.scrollHandle);
-    p.setColor(QPalette::Shadow, t.tooltipFill);
+    p.setColor(QPalette::Shadow, QColor(currentAppearance() == Appearance::Dark ? "#11161d" : "#27384a"));
     p.setColor(QPalette::Highlight, t.selection);
     p.setColor(QPalette::HighlightedText, t.selectionText);
     p.setColor(QPalette::Link, t.accent);

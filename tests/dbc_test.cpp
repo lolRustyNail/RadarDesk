@@ -133,6 +133,36 @@ BO_ 10 Malformed: 8 N
     bom.write(QByteArray::fromHex("EFBBBF") + "BO_ 1 Valid: 8 N\n SG_ A : 0|8@1+ (1,0) [0|255] \"\" N\n");
     bom.flush();
     check(db.loadFile(bom.fileName(), &err) && db.find(1)->sendable, "UTF-8 BOM accepted");
+    const QByteArray prefix = "BO_ 123 Status: 1 ECU\n SG_ State : 0|8@1+ (1,0) [0|255] \"";
+    const QByteArray middle = "\" ECU\nVAL_ 123 State 1 \"";
+    const QByteArray suffix = "\";\n";
+    const auto loadBytes = [&](const QByteArray &bytes) {
+        QTemporaryFile file;
+        return file.open() && file.write(bytes) == bytes.size() && file.flush() &&
+               db.loadFile(file.fileName(), &err) && file.seek(0) && file.readAll() == bytes;
+    };
+    const auto utf8 = prefix + QStringLiteral("温度").toUtf8() + middle + QStringLiteral("开启").toUtf8() + suffix;
+    const auto gbk = prefix + QByteArray::fromHex("cec2b6c8") + middle + QByteArray::fromHex("bfaac6f4") + suffix;
+    check(loadBytes(utf8), "Chinese UTF-8 database");
+    const auto expected = db.fingerprint();
+    check(loadBytes(gbk) && db.fingerprint() == expected && db.find(123) &&
+              db.find(123)->fields.first().unit == QStringLiteral("温度") &&
+              db.find(123)->fields.first().choices.value(1) == QStringLiteral("开启") &&
+              db.warnings().join(' ').contains("GB18030"), "GBK units, enum and fingerprint preserved");
+    check(loadBytes(gbk + "CM_ \"" + QByteArray::fromHex("95328236") + "\";\n"),
+          "GB18030 four-byte Chinese comment");
+    for (bool little : {true, false}) {
+        QByteArray encoded = QByteArray::fromHex(little ? "fffe" : "feff");
+        for (QChar c : QString::fromUtf8(utf8)) {
+            encoded += char(c.unicode() >> (little ? 0 : 8));
+            encoded += char(c.unicode() >> (little ? 8 : 0));
+        }
+        check(loadBytes(encoded) && db.fingerprint() == expected, "UTF-16 BOM and normalized fingerprint");
+    }
+    check(!loadBytes(QByteArray::fromHex("efbbbf") + gbk) && db.fingerprint() == expected,
+          "explicit UTF-8 BOM prevents silent fallback");
+    check(!loadBytes(gbk + char(0x81)) && db.fingerprint() == expected,
+          "truncated GBK rejected without replacing previous database");
     // A CANdb++ database may store free-standing signals in a virtual, zero-
     // length container. It has no bus ID and cannot be interpreted as CAN ID 0.
     const QByteArray independentInput =
