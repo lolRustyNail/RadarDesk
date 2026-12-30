@@ -281,8 +281,10 @@ class TerminalPanel : public QWidget {
     CanRxFilter currentRxFilter() const;
     void rebuild();
     void ingest(const QVector<RawEvent> &);
-    void consume(const RawEvent &);
-    void appendLine(const RawEvent &, const QString &, const QByteArray &, quint64, bool,
+    struct LineBatch;
+    void publishLines(const LineBatch &);
+    void consume(LineBatch &, const RawEvent &);
+    void appendLine(LineBatch &, const RawEvent &, const QString &, const QByteArray &, quint64, bool,
                     const QVector<quint64> &fragments = {}, const QString &reason = {},
                     qint64 firstMonoNs = -1);
     void applyViewFilter();

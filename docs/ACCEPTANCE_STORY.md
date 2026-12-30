@@ -1,11 +1,11 @@
-# RadarDesk v0.5 · 五分钟联合调试验收路线
+# CanDesk v0.5 · 五分钟联合调试验收路线
 
 **目标：** 不连接任何硬件，在原生 Qt 工作台中复现一条可核验的调试链路：从 UART WARN 定位原始事件，查看时间邻近的 CAN0/CAN1 报文、独立终端及工程值，创建 DBC 草稿，然后重开工程与原始记录并确认 TX 锁定。不是整车或真实雷达台架测试，也不是把时间邻近当作故障因果。
 
 ## 1. 从哪里开始
 
-1. 正常启动 RadarDesk，在工具栏点击 **「验收演示」**，选择一个已存在、可写的本地普通目录（例如自己创建的本地工作目录）。不选择网络路径或符号链接。
-2. 软件创建独立验收窗口及唯一新子目录 `RadarDesk_Acceptance_日期时间_随机标识`；原工程、原文件、原硬件连接被保留，不把此窗口的锁定状态当作其他窗口的状态。
+1. 正常启动 CanDesk，在工具栏点击 **「验收演示」**，选择一个已存在、可写的本地普通目录（例如自己创建的本地工作目录）。不选择网络路径或符号链接。
+2. 软件创建独立验收窗口及唯一新子目录 `CanDesk_Acceptance_日期时间_随机标识`；原工程、原文件、原硬件连接被保留，不把此窗口的锁定状态当作其他窗口的状态。
 3. 等待夹具录制并独立校验 18 条原始 RX，自动停止采集及录制、撤销发送授权。左侧 **「验收路线 · 5 min」** 显示实际状态、证据序号、进度与下一可用动作。点击各步骤查看真实 UI 证据；无须向真实设备发送任何报文。
 4. 任何中途失败或主动停止都会保留已经创建的本地证据，并注明部分记录不是完整验收。若需重试，创建另一个独立验收窗口；不会覆盖旧证据。
 
@@ -30,7 +30,7 @@
 
 ## 3. 最终实际原生路线验收（已通过）
 
-依据最终实际验收输出末行 `RADARDESK ACCEPTANCE PASS`，并交叉检查本轮合成 JSONL（完整测试记录见 [TESTING.md](../TESTING.md)）。首次路线已通过；最终 1366×768、125% 缩放（1708×960）和 1720×1000 原生复拍均通过。以下数字属于本轮最终 1366×768，后续复跑的绝对主机时间或运行标识不必相同。
+依据最终实际验收输出末行 `CANDESK ACCEPTANCE PASS`，并交叉检查本轮合成 JSONL（完整测试记录见 [TESTING.md](../TESTING.md)）。首次路线已通过；最终 1366×768、125% 缩放（1708×960）和 1720×1000 原生复拍均通过。以下数字属于本轮最终 1366×768，后续复跑的绝对主机时间或运行标识不必相同。
 
 | 证据 | 最终实际结果 |
 |---|---|
@@ -60,15 +60,15 @@
 
 ```bash
 # 可手工点击验收路线，输出父目录必须事先存在
-./build/bin/RadarDesk --acceptance-dir /your/local/output
+./build/bin/CanDesk --acceptance-dir /your/local/output
 
 # 自动点击真实 UI 并验收，保留原始文件及可选截图
-QT_QPA_PLATFORM=offscreen ./build/bin/RadarDesk \
+QT_QPA_PLATFORM=offscreen ./build/bin/CanDesk \
   --acceptance-smoke --acceptance-dir /your/local/output \
   --window-size 1366x768 --acceptance-screens-dir /your/local/screens
 ```
 
-Windows 构建后可同样用 `./build-msvc/bin/Release/RadarDesk.exe --acceptance-dir "D:\RadarDeskDemo"`（先创建父目录；Windows 构建和真机仍待验证）。不指定 `--acceptance-dir` 的自动 smoke 使用临时目录，程序结束后可能清理；需要保留证据时必须显式给出本地目录。自动 smoke 返回 0 表示这次脚本实际验收全部通过，非零表示失败；检查终端末尾和各 PASS/FAIL，不能只凭绿色截图判断。
+Windows 构建后可同样用 `./build-msvc/bin/Release/CanDesk.exe --acceptance-dir "D:\CanDeskDemo"`（先创建父目录；Windows 构建和真机仍待验证）。不指定 `--acceptance-dir` 的自动 smoke 使用临时目录，程序结束后可能清理；需要保留证据时必须显式给出本地目录。自动 smoke 返回 0 表示这次脚本实际验收全部通过，非零表示失败；检查终端末尾和各 PASS/FAIL，不能只凭绿色截图判断。
 
 ## 5. 验收边界
 

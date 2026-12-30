@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>CanDesk</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#1550b9"/><stop offset=".62" stop-color="#092962"/><stop offset="1" stop-color="#061537"/>
+    </linearGradient>
+    <linearGradient id="signal" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#17ccff"/><stop offset="1" stop-color="#42ffcb"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#tile)"/>
+  <rect x="11" y="11" width="490" height="490" rx="109" fill="none" stroke="#92caff" stroke-opacity=".24" stroke-width="6"/>
+  <path d="M354 156 A144 144 0 1 0 354 356" fill="none" stroke="#f5fbff" stroke-width="66" stroke-linecap="round"/>
+  <path d="M191 259 H244 L274 204 L316 309 L346 254 H425" fill="none" stroke="url(#signal)" stroke-width="32" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="425" cy="254" r="26" fill="#42ffcb"/>
+</svg>

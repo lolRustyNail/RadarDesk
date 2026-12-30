@@ -7,7 +7,7 @@
 
 仅当设备（CAN、串口）、模拟、录制、回放和发送均停止、没有发送许可或待发任务时可以交换。导入不会自动绑定通道、载入 DBC、连接设备、授权、执行周期/序列或发送。与当前 CAN 绑定不一致的草稿仍保留其原始通道，不能从当前绑定启动；真实 CAN 仍受现有手动单次授权和发送限制。
 
-文件格式是 RadarDesk 自有、带版本的 UTF-8 JSON；**不是 ZXDoc、CANoe、CSV 或 ASC 兼容格式**。Schema 1 顶层包含 `format: "radardesk.tx-drafts"`、`schema: 1` 和 `drafts` 数组；最多 64 条、64 KiB。每条有名称、CAN0/CAN1、带明确 IDE 的十六进制 ID、Classic/FD/BRS、长度、DLC、原始 HEX、单次/周期/序列及保留时间参数，分别标识 RAW 或 DBC。DBC 保存原数据库内容 SHA-256 指纹，不包含 DBC 路径、数据库内容、设备 UUID、记录、发送计数/归属或权限。
+文件格式是 CanDesk 自有、带版本的 UTF-8 JSON；**不是 ZXDoc、CANoe、CSV 或 ASC 兼容格式**。Schema 1 顶层包含 `format: "radardesk.tx-drafts"`、`schema: 1` 和 `drafts` 数组；最多 64 条、64 KiB。每条有名称、CAN0/CAN1、带明确 IDE 的十六进制 ID、Classic/FD/BRS、长度、DLC、原始 HEX、单次/周期/序列及保留时间参数，分别标识 RAW 或 DBC。DBC 保存原数据库内容 SHA-256 指纹，不包含 DBC 路径、数据库内容、设备 UUID、记录、发送计数/归属或权限。
 
 导入 DBC 必须由用户先在当前工程手动关联到相应通道的同一指纹数据库，并能将存储的原字节完整解码、再编码为逐字节一致的结果。缺少映射、指纹改变、歧义、非法/未知字段、长度或 DLC 不匹配、重复 JSON 键、损坏或超限文件、完全重复草稿、现有列表容量不足均整批拒绝，不自动转为 RAW，不部分导入、不覆盖或改名旧任务。同一 ID 的不同数据可以是独立草稿。文件选择和预览期间若工程或工作台状态变化，本次操作取消。
 

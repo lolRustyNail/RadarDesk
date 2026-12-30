@@ -9,8 +9,8 @@
 
 合成专项指令（不连接设备）：
 
-    RadarDesk --terminal-density-audit --window-size 1366x768 --theme light
-    RadarDesk --terminal-density-audit --window-size 900x520 --theme dark --font-size 11
+    CanDesk --terminal-density-audit --window-size 1366x768 --theme light
+    CanDesk --terminal-density-audit --window-size 900x520 --theme dark --font-size 11
 
 125% 使用 QT_SCALE_FACTOR=1.25（GUI 测试由 CTest 配置）；加 --screenshot-dir 可保存真实 Qt 截图。专项通过真实原生工作区测量列表 visualItemRect 与父级视口交集、真正的设置菜单和 Aa 对话框、宽高回切、原始文件不变及 TX 锁。纯 Widgets 另测软件模拟的授权/会话代次，绝不调用发送。没有真实 CAN/UART 设备检测新增。
 

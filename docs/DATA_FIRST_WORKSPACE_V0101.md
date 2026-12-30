@@ -9,7 +9,7 @@
 
 ## 回归与边界
 
-`RadarDesk --data-first-workspace-audit --window-size 1366x768 --theme light --screenshot-dir <dir>` 在普通设备优先主窗中创建离线合成工程、严格回放 12 CAN + 3 UART RX、操作原生布局菜单和工程树/Focus。第二档用 `QT_SCALE_FACTOR=1.25`、`RADARDESK_EXPECT_MINIMUM_DATA_FIRST=1` 和 `--window-size 900x520 --theme dark --font-size 11`。真实 viewport、每层祖先剪裁、native item style padding 和源序号用来检验数据；不以仅存在于 model 的行冒充可见，也不以截图模拟数据。真实总线、串口、厂商驱动和 Windows 实体桌面不属于这次云端本地测试范围。
+`CanDesk --data-first-workspace-audit --window-size 1366x768 --theme light --screenshot-dir <dir>` 在普通设备优先主窗中创建离线合成工程、严格回放 12 CAN + 3 UART RX、操作原生布局菜单和工程树/Focus。第二档用 `QT_SCALE_FACTOR=1.25`、`RADARDESK_EXPECT_MINIMUM_DATA_FIRST=1` 和 `--window-size 900x520 --theme dark --font-size 11`。真实 viewport、每层祖先剪裁、native item style padding 和源序号用来检验数据；不以仅存在于 model 的行冒充可见，也不以截图模拟数据。真实总线、串口、厂商驱动和 Windows 实体桌面不属于这次云端本地测试范围。
 
 ## 真实离线主窗对照
 

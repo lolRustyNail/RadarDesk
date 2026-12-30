@@ -1,3 +1,9 @@
+# CanDesk 0.11.0-preview verification
+
+- Build the CanDesk target and confirm that `CanDesk --version` prints `CanDesk 0.11.0-preview`. Run the theme, workspace, CAN device, serial, Trace, terminal, and update tests.
+- On a fresh test profile, seed RadarDesk theme and font settings. Launch CanDesk twice, changing one preference between launches. Verify that the second launch preserves the change and that no device connects.
+- On Windows, check the executable, installer, uninstaller and shortcuts at native and high DPI. Confirm that an older RadarDesk install remains intact and that its verified base directory can be suggested for the new CanDesk folder.
+
 # Software verification — RadarDesk v0.10.25-preview candidate
 
 First parent: `fa92a64f22c201f1f8d44d7560814beee0352450`. Ordered independent inputs: Trace font `f0cda1af` (supersedes the incomplete native Windows fixes `ae59642d` and `3bdf16eb`), literal sources `013cdff0`, keyboard HEX `dd4568d8`, bookmark source visibility `b6005fcd`, retained cleanup notice `9f41b75a`, terminal overflow provenance `3eb1123e`. Preserve all .24 registrations, limits, 72-check packaging gate and source integrity requirements. Added registrations cover actual resolved Trace text in light/HiDPI and original-fragment terminal boundaries; the source, keyboard, bookmark and cleanup audits extend their existing real UI checks.

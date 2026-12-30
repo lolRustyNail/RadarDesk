@@ -1,4 +1,4 @@
-# RadarDesk v0.9.2 / 自由画布与原生停靠布局
+# CanDesk v0.9.2 / 自由画布与原生停靠布局
 
 ## 本轮为什么改
 
@@ -22,8 +22,8 @@ v0.9.2 新建空白工程默认使用真正的内部自由画布（Qt Widgets QM
 
 ## 验收
 
-- 真实原生入口 `RadarDesk --free-workspace-regression --window-size 1366x768 --theme light --screenshot-dir screenshots`；测试从Qt标题栏和边缘发送真实鼠标事件，覆盖独立窗口位移/尺寸、最小尺寸滚动、隐藏/恢复、工程与命名布局、新旧模式切换。
-- 保留旧原生停靠回归 `RadarDesk --workspace-lifecycle` 和 `--workspace-smoke`，入口明确选择旧布局模式以验证同一组旧功能，再另外验证自由工作区新默认路径。
+- 真实原生入口 `CanDesk --free-workspace-regression --window-size 1366x768 --theme light --screenshot-dir screenshots`；测试从Qt标题栏和边缘发送真实鼠标事件，覆盖独立窗口位移/尺寸、最小尺寸滚动、隐藏/恢复、工程与命名布局、新旧模式切换。
+- 保留旧原生停靠回归 `CanDesk --workspace-lifecycle` 和 `--workspace-smoke`，入口明确选择旧布局模式以验证同一组旧功能，再另外验证自由工作区新默认路径。
 - 本版为原生 Linux 软件验证版本；新 Windows/真实 ZLG 和物理 UART 运行仍需单独验收，不宣称已连接设备。
 
 ## 实际原生图

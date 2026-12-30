@@ -9,7 +9,7 @@ If a nonempty CAN or UART format is malformed, the open operation fails with the
 incoming profile's display name and a format-specific explanation. The current
 project is left in place, including its bindings, layout, trace filters, offline
 send drafts and device settings. Correct a copy of the invalid project before
-trying again. RadarDesk does not silently replace a malformed format with default
+trying again. CanDesk does not silently replace a malformed format with default
 bit rates or report a successful project load.
 
 - Missing per-device format or an entirely empty object retains the existing

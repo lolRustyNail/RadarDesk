@@ -60,7 +60,6 @@
 #include <QFileDialog>
 #include <QSaveFile>
 #include <QSet>
-#include <QStringBuilder>
 #include <QTextStream>
 #include <QMenu>
 #include <QWidgetAction>
@@ -548,6 +547,20 @@ class TraceModel : public QAbstractTableModel {
         quint64 segment = 0;
         QString gap;
     };
+    // Keep source and channel separate, including when either contains delimiters.
+    // BRS and ESI describe the latest frame and do not split an ID group.
+    struct GroupKey {
+        QString source, channel;
+        quint32 id;
+        bool extended, fd, tx;
+        bool operator==(const GroupKey &other) const noexcept {
+            return id == other.id && extended == other.extended && fd == other.fd && tx == other.tx &&
+                   channel == other.channel && source == other.source;
+        }
+        friend size_t qHash(const GroupKey &k, size_t seed = 0) noexcept {
+            return qHashMulti(seed, k.source, k.channel, k.id, k.extended, k.fd, k.tx);
+        }
+    };
     struct Group {
         Row latest;
         quint64 count = 0, intervalCount = 0;
@@ -870,8 +883,7 @@ class TraceModel : public QAbstractTableModel {
             Row row;
             if (!analyze(e, &row))
                 continue;
-            raw_.append(row);
-            addStat(row);
+            raw_.append(std::move(row));
         }
         trimReset();
         rebuildGroups();
@@ -885,20 +897,19 @@ class TraceModel : public QAbstractTableModel {
         rebuildGroups();
         endResetModel();
     }
-    void append(const QVector<RawEvent> &batch) {
+    bool append(const QVector<RawEvent> &batch) {
         QVector<Row> added;
-        QSet<QString> touched; // Only the fixed-ID view emits group-row notifications.
+        QSet<GroupKey> touched; // Only the fixed-ID view emits group-row notifications.
         for (const auto &e : batch) {
             Row row;
             if (!analyze(e, &row))
                 continue;
-            added.append(row);
-            addStat(row);
+            added.append(std::move(row));
             if (aggregate_)
                 touched.insert(key(e));
         }
         if (added.isEmpty())
-            return;
+            return false;
         int excess = std::max(0, int(raw_.size() + added.size()) - TraceLimit);
         int dropOld = std::min(excess, int(raw_.size()));
         int dropNew = excess - dropOld;
@@ -920,12 +931,12 @@ class TraceModel : public QAbstractTableModel {
                 raw_.erase(raw_.begin(), raw_.begin() + dropOld);
             if (dropNew)
                 added.erase(added.begin(), added.begin() + dropNew);
-            raw_ += added;
+            raw_.append(std::move(added));
             if (touched.size() > 512) {
                 beginResetModel();
                 rebuildGroups();
                 endResetModel();
-                return;
+                return true;
             }
             QVector<int> gone, changed;
             for (const auto &k : touched) {
@@ -937,7 +948,7 @@ class TraceModel : public QAbstractTableModel {
                 beginResetModel();
                 rebuildGroups();
                 endResetModel();
-                return;
+                return true;
             }
             std::sort(gone.begin(), gone.end(), std::greater<int>());
             for (int r : gone) {
@@ -956,10 +967,10 @@ class TraceModel : public QAbstractTableModel {
                 row.count = it->count;
                 const int r = groupIndex_.value(k, -1);
                 if (r >= 0) {
-                    groups_[r] = row;
+                    groups_[r] = std::move(row);
                     changed.append(r);
                 } else
-                    fresh.append(row);
+                    fresh.append(std::move(row));
             }
             if (!fresh.isEmpty()) {
                 const int first = groups_.size();
@@ -978,7 +989,7 @@ class TraceModel : public QAbstractTableModel {
                     b = changed[i++];
                 emit dataChanged(index(a, 0), index(b, columnCount() - 1));
             }
-            return;
+            return true;
         }
         if (dropOld) {
             beginRemoveRows({}, 0, dropOld - 1);
@@ -990,9 +1001,10 @@ class TraceModel : public QAbstractTableModel {
         if (!added.isEmpty()) {
             const int first = raw_.size();
             beginInsertRows({}, first, first + added.size() - 1);
-            raw_ += added;
+            raw_.append(std::move(added));
             endInsertRows();
         }
+        return true;
     }
     QString messageName(const RawEvent &e) const {
         auto it = dbcNames_.constFind(e.channel);
@@ -1088,8 +1100,8 @@ class TraceModel : public QAbstractTableModel {
 
   private:
     QVector<Row> raw_, groups_;
-    QHash<QString, int> groupIndex_;
-    QHash<QString, Group> stats_;
+    QHash<GroupKey, int> groupIndex_;
+    QHash<GroupKey, Group> stats_;
     QHash<QString, Progress> progress_;
     QHash<QString, QHash<quint64, QString>> dbcNames_;
     bool aggregate_ = false;
@@ -1098,12 +1110,8 @@ class TraceModel : public QAbstractTableModel {
     const QVector<Row> &visibleRows() const {
         return aggregate_ ? groups_ : raw_;
     }
-    static QString key(const RawEvent &e) {
-        // Keep the exact length-delimited key (and hash order); build its buffer only once.
-        return QString::number(e.sourceKey.size()) % QLatin1Char(':') % e.sourceKey %
-               QString::number(e.channel.size()) % QLatin1Char(':') % e.channel % QLatin1Char('|') %
-               QString::number(e.can.id) % QLatin1Char('|') % QLatin1Char(e.can.extended ? '1' : '0') %
-               QLatin1Char(e.can.fd ? '1' : '0') % QLatin1Char(e.tx ? '1' : '0');
+    static GroupKey key(const RawEvent &e) {
+        return {e.sourceKey, e.channel, e.can.id, e.can.extended, e.can.fd, e.tx};
     }
     void resetStorage() {
         raw_.clear();
@@ -1119,7 +1127,7 @@ class TraceModel : public QAbstractTableModel {
             gap = QStringLiteral("来源未知");
             return 0;
         }
-        if (!progress_.contains(e.sourceKey) && progress_.size() >= 256)
+        if (progress_.size() >= 256 && !progress_.contains(e.sourceKey))
             progress_.erase(progress_.begin());
         auto &p = progress_[e.sourceKey];
         if (!e.sourceSeq || e.monoNs < 0) {
@@ -1158,15 +1166,15 @@ class TraceModel : public QAbstractTableModel {
         r.event = e;
         r.segment = segment;
         r.frameValid = validateCan(e.can);
-        auto it = stats_.constFind(key(e));
+        auto &group = stats_[key(e)];
         if (!r.frameValid)
             r.gap = QStringLiteral("无效 CAN 帧");
         else if (!segment)
             r.gap = gap;
-        else if (it == stats_.cend())
+        else if (!group.count)
             r.gap = QStringLiteral("首个保留同类帧");
         else {
-            const Row &previous = it->latest;
+            const Row &previous = group.latest;
             if (previous.segment != segment)
                 r.gap = gap.isEmpty() ? QStringLiteral("来源连续性已断开（其他 ID 亦可见断点）") : gap;
             else if (!previous.frameValid || e.monoNs < previous.event.monoNs)
@@ -1182,12 +1190,12 @@ class TraceModel : public QAbstractTableModel {
                         r.mask |= quint64(1) << i;
             }
         }
+        addStat(group, r);
         *out = std::move(r);
         return true;
     }
-    void addStat(const Row &r) {
+    void addStat(Group &g, const Row &r) {
         txCount_ += int(r.event.tx);
-        auto &g = stats_[key(r.event)];
         ++g.count;
         g.latest = r;
         if (r.period >= 0) {
@@ -1222,6 +1230,9 @@ class TraceModel : public QAbstractTableModel {
         for (int i = 0; i < excess; ++i)
             removeStat(raw_[i]);
         raw_.erase(raw_.begin(), raw_.begin() + excess);
+        // A replay snapshot can exceed the display limit. Release its unused
+        // prefix capacity once on reset, never on the steady-state append path.
+        raw_.squeeze();
     }
     void reindexGroups() {
         groupIndex_.clear();
@@ -2024,14 +2035,21 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
     });
     connect(hub_, &EventHub::eventBatch, this, [this](const QVector<RawEvent> &b) {
         if (!b.isEmpty()) lastObserved_ = std::max(lastObserved_, b.constLast().seq);
-        if (!workspaceManaged_)
-            for (const auto &e : b)
-                if (!e.serial && channel_->findText(e.channel) < 0)
+        if (!workspaceManaged_) {
+            QSet<QString> seen;
+            for (const auto &e : b) {
+                if (e.serial || seen.contains(e.channel))
+                    continue;
+                seen.insert(e.channel);
+                if (channel_->findText(e.channel) < 0)
                     channel_->addItem(e.channel);
+            }
+        }
         if (!frozen_) {
             QSignalBlocker selection(table_->selectionModel());
+            bool appended = false;
             if (!workspaceManaged_ && !displayCutoff_)
-                model_->append(b);
+                appended = model_->append(b);
             else if (!workspaceManaged_ || (workspaceReplay_ && hub_->replayMode()) ||
                      (workspaceOnline_ && !workspaceReplay_ && !hub_->replayMode() &&
                       hub_->externalCanGeneration() == workspaceGeneration_ &&
@@ -2040,9 +2058,10 @@ TracePanel::TracePanel(EventHub *hub, QWidget *parent) : QWidget(parent), hub_(h
                 for (const auto &e : b)
                     if (acceptsWorkspaceEvent(e))
                         accepted.append(e);
-                model_->append(accepted);
+                appended = model_->append(accepted);
             }
-            followLatest();
+            if (appended)
+                followLatest();
         }
         refreshStatus();
     });
@@ -3685,6 +3704,22 @@ void TerminalPanel::enforceWorkspaceChannel() {
     }
     channel_->setEnabled(false);
 }
+// Stage only the suffix that can survive both display limits. Parsing and
+// live trigger delivery still see every event, even on very large snapshots.
+struct TerminalPanel::LineBatch {
+    struct Row {
+        TerminalLine line;
+        QString full;
+        QByteArray preview;
+        bool truncated;
+        int payloadStart, payloadVisible;
+        qint64 cost;
+    };
+    QList<Row> rows;
+    qint64 bytes = 0;
+    quint64 dropped = 0;
+};
+
 void TerminalPanel::setWorkspaceBinding(const QString &channel, bool online, quint64 generation, bool replaySource) {
     const bool validCan = channel == "CAN0" || channel == "CAN1";
     const bool validUart = !channel.isEmpty() && channel.size() <= 128 && channel.trimmed() == channel &&
@@ -3726,13 +3761,15 @@ void TerminalPanel::setWorkspaceBinding(const QString &channel, bool online, qui
         // Finish retained partial text visibly, never as new live trigger input.
         if (!active && workspaceHadSession_ && !workspaceReplay_) {
             QScopedValueRollback<bool> rebuilding(rebuilding_, true);
+            LineBatch output;
             for (auto it = streams_.begin(); it != streams_.end(); ++it) {
                 const auto &st = it.value();
                 if (!st.pending.isEmpty())
-                    appendLine(st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true,
+                    appendLine(output, st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true,
                                st.fragments, QStringLiteral("数据源已断开"), st.firstNs);
             }
             streams_.clear();
+            publishLines(output);
             refreshPending();
         }
         updateState();
@@ -3824,7 +3861,6 @@ void TerminalPanel::rebuild() {
     appliedRx_ = currentRxFilter();
     if (rx_) rx_->setModified(false);
     if (tx_) tx_->setModified(false);
-    refreshConfig();
     ingest(hub_->snapshot());
     rebuilding_ = false;
     updateState();
@@ -3843,16 +3879,19 @@ void TerminalPanel::ingest(const QVector<RawEvent> &batch) {
              ? hub_->externalSerialEpoch(workspaceChannel_) == workspaceEpoch_ && workspaceEpoch_ != 0
              : hub_->externalCanGeneration() == workspaceGeneration_ && workspaceGeneration_ != 0 &&
                    hub_->externalCanChannels().contains(workspaceChannel_));
+    LineBatch output;
     for (const auto &e : batch)
         if (e.seq > highestSeenSeq_) {
             highestSeenSeq_ = e.seq;
             if (!workspaceManaged_ || workspaceLive || (workspaceReplay_ && hub_->replayMode()) || rebuilding_)
-                consume(e);
+                consume(output, e);
         }
+    publishLines(output);
     refreshPending();
-    followLatest();
+    if (!output.rows.isEmpty() || rebuilding_)
+        followLatest();
 }
-void TerminalPanel::consume(const RawEvent &e) {
+void TerminalPanel::consume(LineBatch &output, const RawEvent &e) {
     if (e.channel != (workspaceManaged_ ? workspaceChannel_ : channel_->currentText()) ||
         !acceptsWorkspaceEvent(e))
         return;
@@ -3877,7 +3916,7 @@ void TerminalPanel::consume(const RawEvent &e) {
                     const auto &st = stream.value();
                     if (st.lastEvent.sourceKey == evicted) {
                         if (!st.pending.isEmpty())
-                            appendLine(st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true,
+                            appendLine(output, st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true,
                                        st.fragments, QStringLiteral("源跟踪缓存已满"), st.firstNs);
                         stream = streams_.erase(stream);
                     } else
@@ -3911,7 +3950,7 @@ void TerminalPanel::consume(const RawEvent &e) {
         if (old.sourceKey == e.sourceKey && old.channel == e.channel && old.serial == e.serial &&
             (old.epoch != e.epoch || gap)) {
             if (!st.pending.isEmpty())
-                appendLine(old, direction(old), st.pending, st.lastSeq, true, st.fragments,
+                appendLine(output, old, direction(old), st.pending, st.lastSeq, true, st.fragments,
                            old.epoch != e.epoch ? QStringLiteral("断开/epoch 变化")
                                                 : QStringLiteral("源序号间断，可能缺失分片"),
                            st.firstNs);
@@ -3935,7 +3974,7 @@ void TerminalPanel::consume(const RawEvent &e) {
     if (hex_->isChecked() || framing_->currentIndex() == 2) {
         // The displayed raw fragment itself is exact; the gap count still
         // explains that previous source events might be missing.
-        appendLine(e, prefix, b, e.seq, false);
+        appendLine(output, e, prefix, b, e.seq, false);
         if (progress)
             progress->uncertain = false;
         return;
@@ -3951,10 +3990,13 @@ void TerminalPanel::consume(const RawEvent &e) {
     if (!streams_.contains(key) && streams_.size() >= 32) {
         auto oldest = streams_.begin();
         for (auto it = streams_.begin(); it != streams_.end(); ++it)
-            if (it->lastArrivalMs < oldest->lastArrivalMs)
+            // Prefer completed streams. Event order is stable across replay speeds
+            // and independent of hash iteration order and wall-clock resolution.
+            if (it->pending.isEmpty() != oldest->pending.isEmpty()
+                    ? it->pending.isEmpty() : it->lastSeq < oldest->lastSeq)
                 oldest = it;
         if (!oldest->pending.isEmpty())
-            appendLine(oldest->lastEvent, direction(oldest->lastEvent), oldest->pending, oldest->lastSeq,
+            appendLine(output, oldest->lastEvent, direction(oldest->lastEvent), oldest->pending, oldest->lastSeq,
                        true, oldest->fragments, QStringLiteral("独立流缓存已满"), oldest->firstNs);
         streams_.erase(oldest);
     }
@@ -3979,10 +4021,15 @@ void TerminalPanel::consume(const RawEvent &e) {
     st.lastEvent = e;
     if (st.fragments.size() < 8192)
         st.fragments.append(e.seq);
+    const auto previousSize = st.pending.size();
     st.pending.append(b);
     const QByteArray delim = framing_->currentIndex() == 0 ? QByteArray("\r\n") : QByteArray("\n");
+    // The old buffer has already been scanned. Only CRLF can span fragments.
+    qsizetype from = previousSize;
+    if (delim.size() == 2 && from && st.pending.at(from - 1) == '\r')
+        --from;
     for (;;) {
-        int at = st.pending.indexOf(delim);
+        const auto at = st.pending.indexOf(delim, from);
         if (at < 0)
             break;
         // The delimiter (including CRLF across two fragments) belongs to
@@ -3990,10 +4037,11 @@ void TerminalPanel::consume(const RawEvent &e) {
         previousOnly = false;
         QByteArray line = st.pending.left(at);
         st.pending.remove(0, at + delim.size());
+        from = 0;
         if (delim == "\n" && line.endsWith('\r'))
             line.chop(1);
         const bool uncertain = progress && progress->uncertain;
-        appendLine(e, prefix, line, e.seq, uncertain, st.fragments,
+        appendLine(output, e, prefix, line, e.seq, uncertain, st.fragments,
                    uncertain ? QStringLiteral("源序号间断后首行，完整性未知") : QString(), st.firstNs);
         if (uncertain)
             progress->uncertain = false;
@@ -4006,7 +4054,7 @@ void TerminalPanel::consume(const RawEvent &e) {
     while (st.pending.size() > PendingLimit) {
         const auto &endEvent = previousOnly ? previousEnd : e;
         const auto &refs = previousOnly ? previousRefs : st.fragments;
-        appendLine(endEvent, prefix, st.pending.left(PendingLimit), endEvent.seq, true, refs, QString(),
+        appendLine(output, endEvent, prefix, st.pending.left(PendingLimit), endEvent.seq, true, refs, QString(),
                    st.firstNs);
         st.pending.remove(0, PendingLimit);
         previousOnly = false;
@@ -4019,7 +4067,7 @@ void TerminalPanel::consume(const RawEvent &e) {
         st.firstNs = e.monoNs;
     }
 }
-void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByteArray &b, quint64 seq,
+void TerminalPanel::appendLine(LineBatch &output, const RawEvent &e, const QString &dir, const QByteArray &b, quint64 seq,
                                bool partial, const QVector<quint64> &fragments, const QString &reason,
                                qint64 firstMonoNs) {
     QString rendered = hex_->isChecked()             ? hexText(b)
@@ -4070,69 +4118,96 @@ void TerminalPanel::appendLine(const RawEvent &e, const QString &dir, const QByt
     if (rendered.size() > DisplayLineLimit)
         rendered = rendered.left(DisplayLineLimit) + QStringLiteral(" … [显示截断，原始事件保留]");
     QString full = QStringLiteral("%1  %2  %3").arg(elapsed(e.monoNs), dir, rendered);
-    QSignalBlocker itemSignals(lines_);
-    auto *item = new QListWidgetItem(full, lines_);
-    item->setData(Qt::UserRole + 3, QVariant::fromValue(line));
-    // Highlighting matches displayed payload only; timestamps, RX/TX metadata
-    // and truncation annotations are not fed into the rule engine.
-    item->setData(Qt::UserRole + 4, int(full.size() - rendered.size()) + payloadPrefix);
-    item->setData(Qt::UserRole + 5, payloadVisible);
-    QVariantList refs;
-    QStringList ids;
-    for (auto n : line.fragmentSeqs) {
-        refs.append(QVariant::fromValue(n));
-        if (ids.size() < 16)
-            ids.append(QString::number(n));
+    const auto preview = b.left(1024);
+    const qint64 cost = full.size() * 2 + line.text.size() * 2 + qint64(line.fragmentSeqs.size()) * 56 +
+                        preview.size() * 6 + line.channel.size() * 2 + line.sourceKey.size() * 2 + 768;
+    const int start = int(full.size() - rendered.size()) + payloadPrefix;
+    output.rows.append({std::move(line), std::move(full), preview, b.size() > 1024, start, payloadVisible, cost});
+    output.bytes += cost;
+    while (output.rows.size() > TerminalLimit || output.bytes > TerminalViewLimit) {
+        output.bytes -= output.rows.first().cost;
+        output.rows.removeFirst();
+        ++output.dropped;
     }
-    item->setData(Qt::UserRole, refs.first());
-    item->setData(Qt::UserRole + 1, refs);
-    const QString boundary = line.rawFragment ? QStringLiteral("原始分片（非组装行）")
-                             : line.complete  ? QStringLiteral("已见行终止符")
-                                              : QStringLiteral("未终结");
-    const auto fragmentTime = QStringLiteral("%1 %2–%3 ns")
-                                  .arg(observation::timeLabel(hub_))
-                                  .arg(line.firstMonoNs)
-                                  .arg(line.lastMonoNs);
-    item->setToolTip(
-        QStringLiteral("%1 / %2 · %3 %4 · epoch %5\n%6%7 · %8\n原始分片首 #%9 / 末 #%10 · 引用 "
-                       "%11%12\n%13\n显示行内容 HEX（不等于含终止符/相邻字节的原始帧）：%14%15")
-            .arg(line.channel, line.sourceKey.isEmpty() ? QStringLiteral("未知来源") : line.sourceKey,
-                 line.serial ? QStringLiteral("UART") : formatId(line.canId),
-                 observation::direction(hub_, line.tx))
-            .arg(line.epoch)
-            .arg(boundary, line.uncertain ? QStringLiteral(" / 完整性不确定") : QString(), fragmentTime)
-            .arg(line.firstSeq)
-            .arg(line.lastSeq)
-            .arg(refs.size())
-            .arg(line.fragmentRefsComplete ? QString() : QStringLiteral("（列表截断）"))
-            .arg(ids.join(", ") + (refs.size() > 16 ? QStringLiteral(" …") : QString()))
-            .arg(hexText(b.left(1024)), b.size() > 1024 ? QStringLiteral(" …") : QString()) +
-        (line.replay
-             ? QStringLiteral("\n") + observation::timeDetail(hub_) + QStringLiteral("\n") +
-                   observation::sourceDetail(hub_) + QStringLiteral("\n") + observation::directionDetail(hub_)
-             : QString{}));
-    qint64 cost = full.size() * 2 + line.text.size() * 2 + qint64(refs.size()) * 56 +
-                  qint64(b.size() < 1024 ? b.size() : 1024) * 6 + line.channel.size() * 2 +
-                  line.sourceKey.size() * 2 + 768;
-    item->setData(Qt::UserRole + 2, cost);
-    viewBytes_ += cost;
-    item->setHidden(!filter_->text().isEmpty() && !full.contains(filter_->text(), Qt::CaseInsensitive));
-    while (lines_->count() > TerminalLimit || viewBytes_ > TerminalViewLimit) {
-        const bool wasCurrent = lines_->currentItem() == lines_->item(0);
-        auto *old = lines_->takeItem(0);
-        if (!old)
-            break;
+}
+void TerminalPanel::publishLines(const LineBatch &output) {
+    if (output.rows.isEmpty() && !output.dropped)
+        return;
+    QSignalBlocker itemSignals(lines_);
+    // Once new rows alone overflow, every older row has already expired.
+    const int existing = lines_->count();
+    int remove = 0;
+    bool lostFocus = false;
+    while (remove < existing && (output.dropped || existing - remove + output.rows.size() > TerminalLimit ||
+                                  viewBytes_ + output.bytes > TerminalViewLimit)) {
+        const auto *old = lines_->item(remove++);
         viewBytes_ -= old->data(Qt::UserRole + 2).toLongLong();
-        if (old == lastNotifiedItem_ || wasCurrent) {
+        if (old == lastNotifiedItem_ || old == lines_->currentItem())
+            lostFocus = true;
+    }
+    if (remove) {
+        if (lostFocus) {
             lastNotifiedItem_ = nullptr;
             focusedFragmentSeq_ = 0;
         }
-        if (wasCurrent) {
+        if (lines_->currentRow() >= 0 && lines_->currentRow() < remove) {
             lines_->clearSelection();
             lines_->setCurrentItem(nullptr);
         }
-        delete old;
-        ++rolledLines_;
+        lines_->model()->removeRows(0, remove);
+    }
+    rolledLines_ += remove + output.dropped;
+    viewBytes_ += output.bytes;
+    const auto filter = filter_->text();
+    for (const auto &row : output.rows) {
+        const auto &line = row.line;
+        const auto &full = row.full;
+        // Populate roles before insertion so the view sees one complete row.
+        auto *item = new QListWidgetItem(full);
+        item->setData(Qt::UserRole + 3, QVariant::fromValue(line));
+        // Highlighting matches displayed payload only; timestamps, RX/TX metadata
+        // and truncation annotations are not fed into the rule engine.
+        item->setData(Qt::UserRole + 4, row.payloadStart);
+        item->setData(Qt::UserRole + 5, row.payloadVisible);
+        QVariantList refs;
+        refs.reserve(line.fragmentSeqs.size());
+        QStringList ids;
+        for (auto n : line.fragmentSeqs) {
+            refs.append(QVariant::fromValue(n));
+            if (ids.size() < 16)
+                ids.append(QString::number(n));
+        }
+        item->setData(Qt::UserRole, refs.first());
+        item->setData(Qt::UserRole + 1, refs);
+        const QString boundary = line.rawFragment ? QStringLiteral("原始分片（非组装行）")
+                                 : line.complete  ? QStringLiteral("已见行终止符")
+                                                  : QStringLiteral("未终结");
+        const auto fragmentTime = QStringLiteral("%1 %2–%3 ns")
+                                      .arg(observation::timeLabel(hub_))
+                                      .arg(line.firstMonoNs)
+                                      .arg(line.lastMonoNs);
+        item->setToolTip(
+            QStringLiteral("%1 / %2 · %3 %4 · epoch %5\n%6%7 · %8\n原始分片首 #%9 / 末 #%10 · 引用 "
+                           "%11%12\n%13\n显示行内容 HEX（不等于含终止符/相邻字节的原始帧）：%14%15")
+                .arg(line.channel, line.sourceKey.isEmpty() ? QStringLiteral("未知来源") : line.sourceKey,
+                     line.serial ? QStringLiteral("UART") : formatId(line.canId),
+                     observation::direction(hub_, line.tx))
+                .arg(line.epoch)
+                .arg(boundary, line.uncertain ? QStringLiteral(" / 完整性不确定") : QString(), fragmentTime)
+                .arg(line.firstSeq)
+                .arg(line.lastSeq)
+                .arg(refs.size())
+                .arg(line.fragmentRefsComplete ? QString() : QStringLiteral("（列表截断）"))
+                .arg(ids.join(", ") + (refs.size() > 16 ? QStringLiteral(" …") : QString()))
+                .arg(hexText(row.preview), row.truncated ? QStringLiteral(" …") : QString()) +
+            (line.replay
+                 ? QStringLiteral("\n") + observation::timeDetail(hub_) + QStringLiteral("\n") +
+                       observation::sourceDetail(hub_) + QStringLiteral("\n") + observation::directionDetail(hub_)
+                 : QString{}));
+        item->setData(Qt::UserRole + 2, row.cost);
+        lines_->addItem(item);
+        if (!filter.isEmpty() && !full.contains(filter, Qt::CaseInsensitive))
+            item->setHidden(true);
     }
 }
 void TerminalPanel::refreshPending() {
@@ -4188,19 +4263,19 @@ void TerminalPanel::flushTimeouts() {
           (kind_ == Kind::Uart ? hub_->externalSerialEpoch(workspaceChannel_) != workspaceEpoch_
                               : hub_->externalCanGeneration() != workspaceGeneration_))))
         return;
-    bool flushed = false;
+    LineBatch output;
     const auto now = arrivalClock_.elapsed();
     for (auto it = streams_.begin(); it != streams_.end(); ++it) {
         auto &st = it.value();
         if (!st.pending.isEmpty() && now - st.lastArrivalMs >= timeout_->value()) {
-            appendLine(st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true, st.fragments,
+            appendLine(output, st.lastEvent, direction(st.lastEvent), st.pending, st.lastSeq, true, st.fragments,
                        QStringLiteral("等待超时"), st.firstNs);
             st.pending.clear();
             st.fragments.clear();
-            flushed = true;
         }
     }
-    if (flushed) {
+    if (!output.rows.isEmpty()) {
+        publishLines(output);
         refreshPending();
         followLatest();
     }
@@ -4256,7 +4331,7 @@ void TerminalPanel::saveView() {
         return;
     }
     const QByteArray head =
-        QStringLiteral("RadarDesk terminal view; visible rows only; original raw stream is separate.\n")
+        QStringLiteral("CanDesk terminal view; visible rows only; original raw stream is separate.\n")
             .toUtf8();
     bool ok = f.write(head) == head.size();
     for (int i = 0; i < lines_->count() && ok; ++i) {

@@ -124,7 +124,7 @@ int main(int argc,char **argv){
     auto *summary=panel.findChild<QLabel*>("canReceiveSummary");
     auto *badge=panel.findChild<QLabel*>("canModeBadge");
     auto *scroll=panel.findChild<QScrollArea*>();
-    check(start&&stop&&guard&&status&&diagnostic&&help&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&modeWarning&&counters&&toggle&&diag&&termWarning&&summary&&badge&&scroll,"native CAN device controls");
+    check(start&&stop&&guard&&status&&diagnostic&&help&&c0&&c1&&t0&&t1&&a0&&a1&&d0&&d1&&index&&mode&&!modeWarning&&counters&&toggle&&diag&&termWarning&&summary&&badge&&scroll,"native CAN device controls");
     if(failures)return 1;
     check(!panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive(),"starts disconnected, no physical access");
     check(!panel.findChild<QWidget*>("canSdkPath")&&!panel.findChild<QWidget*>("canSdkProbe")&&
@@ -141,7 +141,7 @@ int main(int argc,char **argv){
     check(mode->itemText(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)))==QStringLiteral("正常模式")&&
           mode->itemText(mode->findData(int(rd::drivers::CanBusMode::ListenOnly)))==QStringLiteral("只听模式"),
           "operator-facing mode labels are Normal and Listen-only, not grant or connection status");
-    check(badge->text()==QStringLiteral("未连接")&&!modeWarning->isVisible()&&!termWarning->isVisible()&&
+    check(badge->text()==QStringLiteral("未连接")&&!termWarning->isVisible()&&
           !status->isVisible()&&!summary->isVisible()&&!a1->isVisible()&&c1->isVisible()&&a0->isVisible(),
           "idle panel shows status and enabled-channel parameters without redundant warnings");
     check(!toggle->isChecked()&&!diag->isVisible()&&!help->isVisible()&&!counters->isVisible(),"diagnostics hidden on first open");
@@ -164,8 +164,7 @@ int main(int argc,char **argv){
     check(counters->text().contains(QStringLiteral("SDK 接受不等于"))&&counters->text().contains(QStringLiteral("ACK")),"SDK accepted is never labeled wire/ACK delivery");
     mode->setCurrentIndex(mode->findData(int(rd::drivers::CanBusMode::ActiveBench)));
     app.processEvents();
-    check(modeWarning->isVisible()&&modeWarning->text().contains(QStringLiteral("隔离台架"))&&modeWarning->text().contains(QStringLiteral("ACK"))&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),"choosing active mode warns electrical participation but does not connect or arm");
-    check(modeWarning->hasHeightForWidth()&&modeWarning->height()>=modeWarning->heightForWidth(modeWarning->width()),"active warning wraps without clipping");
+    check(!modeWarning&&!panel.isBusy()&&!hub.externalCanActive()&&!panel.physicalTxReady(),"choosing active mode has no warning and does not connect or arm");
     check(!panel.physicalTxReady() && !hub.txArmed(),"active selection alone cannot send or arm");
     if(argc>1){QString dir=QString::fromLocal8Bit(argv[1]);QDir().mkpath(dir);check(panel.grab().save(dir+"/can_active_selection_light.png"),"actual unconnected active-mode panel image");}
     panel.resetSafetyState();
@@ -345,7 +344,7 @@ int main(int argc,char **argv){
     // Isolated QSettings: no real product preferences or hardware.
     QTemporaryDir preferences;
     check(preferences.isValid(),"temporary local preference store");
-    app.setOrganizationName("RadarDeskModeTest");app.setApplicationName("RadarDeskModeTest");
+    app.setOrganizationName("CanDeskModeTest");app.setApplicationName("CanDeskModeTest");
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,preferences.path());
     const QString profile=QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -447,8 +446,8 @@ int main(int argc,char **argv){
                issue->isVisible()&&issue->text().contains(reason)&&raw->text().contains(reason)&&
                p.controller()->error().contains(reason);
     };
-    const QString restartCopy=QStringLiteral("设备资源未释放，请重启 RadarDesk。");
-    const QString restartEnglish=QStringLiteral("Device resources not released. Restart RadarDesk.");
+    const QString restartCopy=QStringLiteral("设备资源未释放，请重启 CanDesk。");
+    const QString restartEnglish=QStringLiteral("Device resources not released. Restart CanDesk.");
     const auto noRestartPrompt=[&](rd::drivers::CanDevicePanel &p){
         for(const auto &name:{"canStartGuard","canStateStatus","canModeBadge"}){
             const auto *label=p.findChild<QLabel*>(name);

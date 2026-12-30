@@ -16,7 +16,7 @@ QString DemoStory::makeToken() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
 }
 QString DemoStory::dbcText() {
-    return QStringLiteral("VERSION \"RadarDesk generic acceptance fixture; not real device data\"\n"
+    return QStringLiteral("VERSION \"CanDesk generic acceptance fixture; not real device data\"\n"
                           "NS_ :\nBS_:\nBU_: DemoHost DemoNode\n\n"
                           "BO_ 801 Demo_Status: 12 DemoHost\n"
                           " SG_ DemoLevel : 0|8@1+ (0.5,0) [0|100] \"%\" DemoNode\n"

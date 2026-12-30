@@ -106,7 +106,7 @@ private:
         q.setAttribute(QNetworkRequest::AuthenticationReuseAttribute,QNetworkRequest::Manual);
         q.setAttribute(QNetworkRequest::CookieLoadControlAttribute,QNetworkRequest::Manual);
         q.setAttribute(QNetworkRequest::CookieSaveControlAttribute,QNetworkRequest::Manual);
-        q.setRawHeader("User-Agent","RadarDesk-update");q.setRawHeader("Accept-Encoding","identity");q.setTransferTimeout(20000);
+        q.setRawHeader("User-Agent","CanDesk-update");q.setRawHeader("Accept-Encoding","identity");q.setTransferTimeout(20000);
         if(u==Releases){
             q.setRawHeader("Accept","application/vnd.github+json");
             q.setRawHeader("X-GitHub-Api-Version","2022-11-28");

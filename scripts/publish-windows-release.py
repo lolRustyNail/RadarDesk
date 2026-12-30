@@ -63,8 +63,8 @@ def unique_object(pairs):
 
 
 def source_version(cmake):
-    numeric = re.search(r"^project\(RadarDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)", cmake, re.MULTILINE)
-    product = re.search(r'^set\(RADARDESK_PRODUCT_VERSION "([^"]+)"\)', cmake, re.MULTILINE)
+    numeric = re.search(r"^project\(CanDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)", cmake, re.MULTILINE)
+    product = re.search(r'^set\(CANDESK_PRODUCT_VERSION "([^"]+)"\)', cmake, re.MULTILINE)
     require(numeric and product, "Cannot identify product version")
     version = product.group(1).replace("${PROJECT_VERSION}", numeric.group(1))
     require(re.fullmatch(PRODUCT_PATTERN, version), "Unexpected preview product version")
@@ -72,8 +72,8 @@ def source_version(cmake):
 
 
 def verify_installer(folder, version):
-    setup = folder / f"RadarDesk-{version}-windows-x64-setup.exe"
-    manifest = folder / f"RadarDesk-{version}-windows-x64-update.json"
+    setup = folder / f"CanDesk-{version}-windows-x64-setup.exe"
+    manifest = folder / f"CanDesk-{version}-windows-x64-update.json"
     require(set(folder.iterdir()) == {setup, manifest} and all(p.is_file() and not p.is_symlink() for p in (setup, manifest)),
             "Unexpected installer artifact file set")
     require(0 < manifest.stat().st_size <= MANIFEST_LIMIT, "Update manifest exceeds client size limit")
@@ -90,7 +90,7 @@ def verify_installer(folder, version):
 
 
 REQUIRED_PORTABLE = {
-    "RadarDesk.exe", "BUILD-INFO.txt", "PORTABLE-THIRD-PARTY-NOTICES.md", "qt.conf",
+    "CanDesk.exe", "BUILD-INFO.txt", "PORTABLE-THIRD-PARTY-NOTICES.md", "qt.conf",
     "Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6SerialPort.dll", "Qt6Network.dll",
     "licenses/zlg/README.md",  # project-authored provenance; covered by the full ZIP manifest
     "platforms/qwindows.dll", "tls/qschannelbackend.dll",
@@ -101,7 +101,7 @@ REQUIRED_PORTABLE = {
 
 
 def verify_portable(folder, version, commit, source_hashes=QT_SOURCES, zlg_hashes=ZLG_RUNTIME):
-    path = folder / f"RadarDesk-{version}-windows-x64-portable.zip"
+    path = folder / f"CanDesk-{version}-windows-x64-portable.zip"
     require(set(folder.iterdir()) == {path} and path.is_file() and not path.is_symlink(),
             "Unexpected portable release artifact file set")
     require(0 < path.stat().st_size < 500 * 1024 * 1024, "Invalid portable ZIP size")
@@ -169,7 +169,7 @@ def release_notes(text, version):
     body = ""
     if headings and not text[:headings[0].start()].strip():
         top = headings[0].group(1).strip()
-        if re.fullmatch(r"RadarDesk " + re.escape(version) + r"(?:\s+—\s+.+)?", top):
+        if re.fullmatch(r"CanDesk " + re.escape(version) + r"(?:\s+—\s+.+)?", top):
             end = headings[1].start() if len(headings) > 1 else len(text)
             section = text[headings[0].end():end].strip()
             body = top + ("\n\n" + section if section else "")
@@ -230,7 +230,7 @@ class GitHub:
 
     def create_draft(self, tag, version, commit, files, notes):
         self.cli("release", "create", tag, "--repo", REPO, "--draft", "--prerelease",
-                 "--target", commit, "--title", f"RadarDesk {version}", "--notes", notes,
+                 "--target", commit, "--title", f"CanDesk {version}", "--notes", notes,
                  *[str(path) for path in files])
 
     def release(self, release_id):

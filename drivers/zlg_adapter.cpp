@@ -267,7 +267,7 @@ bool inspectZlgWorkingDirectory(QString *error) {
     const QString canonical = QDir(appDir).canonicalPath();
     if (!explicitLocalPath(appDir) || canonical.isEmpty() || !samePath(appDir,canonical) ||
         !samePath(QDir::current().canonicalPath(),canonical))
-        return fail(error,QStringLiteral("工作目录不等于已核验的程序目录。请从完整安装或便携目录重新启动 RadarDesk；不会搜索其他目录。"));
+        return fail(error,QStringLiteral("工作目录不等于已核验的程序目录。请从完整安装或便携目录重新启动 CanDesk；不会搜索其他目录。"));
     return true;
 }
 

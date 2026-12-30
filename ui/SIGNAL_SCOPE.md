@@ -29,6 +29,6 @@
 
 ## 实现与对照
 
-[ZXDoc 的 DBC 与窗口同步课程](https://www.zlg.cn/index/video/detail/id/381.html)和 [CANoe 的帧/信号离线评估说明](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)提供工作流参考。RadarDesk 的判断依据仅限自身真实事件与时标，不等价于竞品功能、格式或设备同步能力。
+[ZXDoc 的 DBC 与窗口同步课程](https://www.zlg.cn/index/video/detail/id/381.html)和 [CANoe 的帧/信号离线评估说明](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)提供工作流参考。CanDesk 的判断依据仅限自身真实事件与时标，不等价于竞品功能、格式或设备同步能力。
 
 `signal_scope_tests` 和 `signal_scope_hidpi_tests` 使用真实 Qt 控件、全合成样本，覆盖标准/分数缩放、原生鼠标和键盘事件、等时不同帧、刷新间隙与缓存淘汰。没有真实车辆、雷达、CAN/UART 接收或发送测试。

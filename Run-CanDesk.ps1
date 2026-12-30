@@ -162,7 +162,7 @@ function Wait-LocalProcess([Diagnostics.ProcessStartInfo]$Info, [int]$WaitMs, [b
                 $process.Kill() # Only the chosen local deploy tool or isolated smoke process.
                 throw "Timed out waiting for $($Info.FileName); output (if any) was left untouched."
             }
-            Write-Host "RadarDesk started (PID $($process.Id))."
+            Write-Host "CanDesk started (PID $($process.Id))."
             return
         }
         if ($process.ExitCode -ne 0) {
@@ -171,7 +171,7 @@ function Wait-LocalProcess([Diagnostics.ProcessStartInfo]$Info, [int]$WaitMs, [b
         }
     } finally { $process.Dispose() }
 }
-function Invoke-RadarDeskLauncher {
+function Invoke-CanDeskLauncher {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or ![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
         throw 'This artifact launcher requires Windows x64 and a 64-bit x64 PowerShell process.'
     }
@@ -180,10 +180,11 @@ function Invoke-RadarDeskLauncher {
     }
     $root = Resolve-LocalPath $PSScriptRoot $true
     Assert-ExeOnlyFolder $root
-    $exe = Resolve-LocalPath (Join-Path $root 'RadarDesk.exe') $false
+    $exe = Resolve-LocalPath (Join-Path $root 'CanDesk.exe') $false
     Assert-X64Pe $exe
     if (!$QtPrefix) {
-        if ($env:RADARDESK_QT_PREFIX) { $QtPrefix = $env:RADARDESK_QT_PREFIX }
+        if ($env:CANDESK_QT_PREFIX) { $QtPrefix = $env:CANDESK_QT_PREFIX }
+        elseif ($env:RADARDESK_QT_PREFIX) { $QtPrefix = $env:RADARDESK_QT_PREFIX }
         else {
             $QtPrefix = "$([Environment]::SystemDirectory.Substring(0,2))\Qt\$RequiredQtVersion\msvc2022_64"
             if ($PromptIfMissing) {
@@ -201,7 +202,7 @@ function Invoke-RadarDeskLauncher {
         throw ("Missing Microsoft x64 VC++ runtime: " + ($missing -join ', ') + ". Install the official current x64 Visual C++ v14 Redistributable: $MsvcDownload")
     }
     foreach ($dll in $MsvcDlls) { Assert-X64Pe (Join-Path $system $dll) }
-    Write-Host "RadarDesk: $exe"
+    Write-Host "CanDesk: $exe"
     Write-Host "Qt $RequiredQtVersion MSVC x64: $prefix"
     Write-Host 'Known Qt/VC++ requirements present (not a full transitive dependency check).'
     if ($CheckOnly) { return }
@@ -211,7 +212,7 @@ function Invoke-RadarDeskLauncher {
         $destination = Resolve-DeployTarget $DeployTo $root $prefix
         $null = New-Item -Path $destination -ItemType Directory -ErrorAction Stop
         try {
-            $copy = Join-Path $destination 'RadarDesk.exe'
+            $copy = Join-Path $destination 'CanDesk.exe'
             [IO.File]::Copy($exe, $copy, $false)
             foreach ($file in @('LICENSE','THIRD_PARTY_NOTICES.md','BUILD-INFO.txt','WINDOWS-LAUNCH.md','zlgcan License.txt')) {
                 $source = Join-Path $root $file
@@ -250,5 +251,5 @@ function Invoke-RadarDeskLauncher {
 # environment settings, fetches packages, installs software or opens hardware.
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
-    Invoke-RadarDeskLauncher
+    Invoke-CanDeskLauncher
 }

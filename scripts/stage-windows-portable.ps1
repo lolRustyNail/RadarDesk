@@ -8,7 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-. (Join-Path $repo 'Run-RadarDesk.ps1') -QtPrefix $QtPrefix
+. (Join-Path $repo 'Run-CanDesk.ps1') -QtPrefix $QtPrefix
 . (Join-Path $repo 'scripts/windows-portable-common.ps1')
 if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
     [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
@@ -21,8 +21,8 @@ $buildDir = Join-Path $repo 'build-msvc'
 $cache = Get-Content -LiteralPath (Join-Path $buildDir 'CMakeCache.txt') -Raw
 if ($cache -notmatch '(?m)^CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\r?$' -or
     $cache -notmatch '(?m)^CMAKE_GENERATOR_PLATFORM:INTERNAL=x64\r?$' -or
-    $cache -notmatch '(?m)^RADARDESK_ENABLE_ZLG_RX:BOOL=ON\r?$' -or
-    $cache -notmatch '(?m)^RADARDESK_ENABLE_SERIALPORT:BOOL=ON\r?$') {
+    $cache -notmatch '(?m)^CANDESK_ENABLE_ZLG_RX:BOOL=ON\r?$' -or
+    $cache -notmatch '(?m)^CANDESK_ENABLE_SERIALPORT:BOOL=ON\r?$') {
     throw 'Portable stage requires the tested x64 VS 2022 build, SerialPort ON and ZLG ON.'
 }
 $instanceMatch = [regex]::Match($cache, '(?m)^CMAKE_GENERATOR_INSTANCE:INTERNAL=([^\r\n,]+)(?:,[^\r\n]*)?\r?$')
@@ -75,12 +75,12 @@ foreach ($name in $crtFiles) {
 # Collect all public candidate diagnostics before failing. No deployment or
 # output folder is created unless every required/selected runtime passed.
 if ($crtErrors.Count) { throw ("CRT validation failed:`n" + ($crtErrors -join "`n")) }
-$exe = Resolve-LocalPath (Join-Path $buildDir 'bin/Release/RadarDesk.exe') $false
+$exe = Resolve-LocalPath (Join-Path $buildDir 'bin/Release/CanDesk.exe') $false
 Assert-X64Pe $exe
 $null = New-Item -Path $destination -ItemType Directory
-$stagedExe = Join-Path $destination 'RadarDesk.exe'
+$stagedExe = Join-Path $destination 'CanDesk.exe'
 [IO.File]::Copy($exe, $stagedExe, $false)
-# RadarDesk uses Qt Widgets/Fusion and the Qt Base built-in image support.
+# CanDesk uses Qt Widgets/Fusion and the Qt Base built-in image support.
 # Limit plugin types to native Windows platform and Schannel TLS (Qt Base).
 # Exclude alternate TLS implementations and platform plugins. Unexpected
 # binary modules are a hard failure for review; no OpenSSL redistribution.
@@ -102,7 +102,7 @@ try {
     & (Join-Path $prefix 'bin/windeployqt.exe') @argsDeploy $stagedExe
     if ($LASTEXITCODE -ne 0) { throw 'windeployqt failed; package must not be published.' }
 } finally { $env:PATH = $oldPath }
-Assert-PortableFileSet $destination (@('RadarDesk.exe') + @($PortableQtOriginals.Keys))
+Assert-PortableFileSet $destination (@('CanDesk.exe') + @($PortableQtOriginals.Keys))
 if ((Get-PortableHash $stagedExe) -cne (Get-PortableHash $exe)) { throw 'Tested EXE was changed.' }
 foreach ($name in $PortableQtOriginals.Keys) {
     $file = Join-Path $destination $name
@@ -144,7 +144,7 @@ foreach ($name in $PortableZlgHashes.Keys) {
 $commit = & git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify source commit.' }
 $details = @(
-    'RadarDesk Windows x64 - portable CI artifact',
+    'CanDesk Windows x64 - portable CI artifact',
     "Source commit: $commit",
     "Source: https://github.com/lolRustyNail/RadarDesk/tree/$commit",
     "Build run: $env:GITHUB_RUN_ID / attempt $env:GITHUB_RUN_ATTEMPT",

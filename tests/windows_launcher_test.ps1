@@ -26,7 +26,7 @@ function Expect-Failure([scriptblock]$Action, [string]$Pattern) {
     try { & $Action } catch { $caught = $_.Exception.Message }
     Assert-True ($null -ne $caught -and $caught -match $Pattern) "Failure is diagnosed: $Pattern"
 }
-# RadarDesk.exe uses the WIN32/GUI subsystem. Qt 6.8's command-line parser
+# CanDesk.exe uses the WIN32/GUI subsystem. Qt 6.8's command-line parser
 # may show a blocking native message box for --version without a console or
 # redirected handles. Request noninteractive parser output only for this
 # child probe; ordinary GUI/help behavior remains unchanged.
@@ -132,13 +132,13 @@ if ($HelpersOnly) {
 }
 if (!$Kit) { throw 'Windows test requires the official installed Qt kit.' }
 $artifact = Split-Path $Launcher -Parent
-$expectedFiles = @('BUILD-INFO.txt','LICENSE','README.md','README_zh.md','RadarDesk.exe','Run-RadarDesk.cmd',
-                   'Run-RadarDesk.ps1','THIRD_PARTY_NOTICES.md','WINDOWS-LAUNCH.md','examples/Demo_Radar.dbc','zlgcan License.txt') | Sort-Object
+$expectedFiles = @('BUILD-INFO.txt','LICENSE','README.md','README_zh.md','CanDesk.exe','Run-CanDesk.cmd',
+                   'Run-CanDesk.ps1','THIRD_PARTY_NOTICES.md','WINDOWS-LAUNCH.md','examples/Demo_Radar.dbc','zlgcan License.txt') | Sort-Object
 $actualFiles = @(Get-ChildItem -LiteralPath $artifact -Recurse -File | ForEach-Object {
     $_.FullName.Substring($artifact.Length+1).Replace('\','/')
 } | Sort-Object)
 Assert-True (!@(Compare-Object $expectedFiles $actualFiles).Count) 'Staged flat artifact matches the exact allowlist'
-$exe = Join-Path $artifact 'RadarDesk.exe'
+$exe = Join-Path $artifact 'CanDesk.exe'
 $before = (Get-FileHash -LiteralPath $exe).Hash
 & $Launcher -QtPrefix $Kit -CheckOnly
 $badKit = Join-Path $Scratch 'bad-kit'
@@ -149,12 +149,12 @@ Expect-Failure { & $Launcher -QtPrefix $badKit -CheckOnly } 'Qt kit files missin
 # separately from the longer offscreen synthetic workspace test. The parser
 # runs after QApplication construction, so the child must load qwindows.
 $cmakeText = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../CMakeLists.txt') -Raw
-$sourceVersion = [regex]::Match($cmakeText, '(?m)^project\(RadarDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)')
+$sourceVersion = [regex]::Match($cmakeText, '(?m)^project\(CanDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)')
 Assert-True ($sourceVersion.Success) 'Source version found'
 # Keep the check in sync with the version expression in CMakeLists.txt.
-$productVersion = [regex]::Match($cmakeText, '(?m)^set\(RADARDESK_PRODUCT_VERSION "([^"]+)"\)')
+$productVersion = [regex]::Match($cmakeText, '(?m)^set\(CANDESK_PRODUCT_VERSION "([^"]+)"\)')
 Assert-True ($productVersion.Success) 'Source product version expression found'
-$expectedVersion = 'RadarDesk ' + $productVersion.Groups[1].Value.Replace('${PROJECT_VERSION}', $sourceVersion.Groups[1].Value)
+$expectedVersion = 'CanDesk ' + $productVersion.Groups[1].Value.Replace('${PROJECT_VERSION}', $sourceVersion.Groups[1].Value)
 $version = New-NativeVersionProbe $exe $artifact (Join-Path $Kit 'bin') (Join-Path $Kit 'plugins')
 Write-Host 'RUN: staged EXE --version with qwindows and redirected output (30s)'
 $stagedVersion = Read-LocalProcessOutput $version 30000
@@ -170,7 +170,7 @@ Expect-Failure { & $Launcher -QtPrefix $Kit -DeployTo $already } 'already exists
 Assert-True ([IO.File]::ReadAllText($sentinel) -eq 'original') 'Existing deployment untouched'
 $deployment = Join-Path $Scratch 'fresh local deployment'
 & $Launcher -QtPrefix $Kit -DeployTo $deployment
-$copy = Join-Path $deployment 'RadarDesk.exe'
+$copy = Join-Path $deployment 'CanDesk.exe'
 Assert-True ((Get-FileHash -LiteralPath $copy).Hash -eq $before) 'Deployment EXE identical to staged EXE'
 $deployedVersion = New-NativeVersionProbe $copy $deployment $deployment $deployment
 $deployedPath = $deployedVersion.EnvironmentVariables['PATH'] -split ';'

@@ -1,4 +1,4 @@
-# RadarDesk v0.8 · USBCANFD-200U 监听与隔离主动台架接入指南
+# CanDesk v0.8 · USBCANFD-200U 监听与隔离主动台架接入指南
 
 > **0.10.18-preview 操作变更**　设备默认只听。只有在获准的隔离台架上才应选择主动模式，控制器可能参与 ACK。主动连接并绑定后，点击发送或在 CAN Console 回车即可提交，无需单独解锁。停止 TX 取消待发任务，后续手动发送仍可用。参见[发送工作台](LOCAL_TX_WORKBENCH.md)。本文保留 v0.8 的 SDK 和验收历史，旧版操作和测试数据不代表当前版本的实物结果。
 
@@ -37,9 +37,9 @@
 从本项目 Releases 取得完整 **setup.exe** 或 **portable ZIP**，便携版需完整解压。添加或恢复 200U 后，直接配置设备索引、通道、速率、FD 协议和终端电阻。Windows x64 适配器在应用启动时将工作目录设为程序目录，避免快捷方式的起始目录影响连接。每次点击连接都会先检查程序目录中的固定文件和系统依赖，再显示手动确认。检查失败时可复制状态区中的具体原因，使用「连接帮助」中的官方驱动/VC++ 2013 x64 链接修复后重试。若工作目录不符合要求，请从完整安装或便携目录重启；不会搜索其他 SDK 位置。程序不会自动连接、重连或授权发送。现场验证仅限授权隔离台架，先选择**默认监听**。
 
 - 安装 [ZLG 官方硬件驱动](https://www.zlg.cn/can/down/down/id/223.html)；在 Windows 设备管理器确认设备能被系统识别。安装过其他工具并不能代替检查。
-- ZLG 两个 DLL 导入 `MSVCR120.dll`/`MSVCP120.dll`，需要 [微软 VC++ 2013 x64 运行库](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)。它与 RadarDesk/Qt 自身使用的 VC143 不同。程序只读检查系统目录中的 x64 文件；不会下载或安装驱动/VC120，不要从第三方 DLL 站点取得单文件。
-- 在 Windows 安装目录运行 `RadarDesk.exe --zlg-package-check` 可离线检查程序文件和 VC120 依赖，不加载厂商 DLL、不打开设备。`RX only` 表示只接收模式。只有进入“只读接收中”才表示此会话已成功开始监听，实际收帧仍需独立验证。
-- 如果旧版本报 `Unexpected file or directory in 200U deployment: kerneldlls/devices_property/candtu.ini`，请退出 RadarDesk，将该文件单独移到安装目录外备份，再做离线检查。不要改动 `dll_cfg.ini`、DLL 或 XML。旧版再次遇到此文件时仍可能报错。
+- ZLG 两个 DLL 导入 `MSVCR120.dll`/`MSVCP120.dll`，需要 [微软 VC++ 2013 x64 运行库](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)。它与 CanDesk/Qt 自身使用的 VC143 不同。程序只读检查系统目录中的 x64 文件；不会下载或安装驱动/VC120，不要从第三方 DLL 站点取得单文件。
+- 在 Windows 安装目录运行 `CanDesk.exe --zlg-package-check` 可离线检查程序文件和 VC120 依赖，不加载厂商 DLL、不打开设备。`RX only` 表示只接收模式。只有进入“只读接收中”才表示此会话已成功开始监听，实际收帧仍需独立验证。
+- 如果旧版本报 `Unexpected file or directory in 200U deployment: kerneldlls/devices_property/candtu.ini`，请退出 CanDesk，将该文件单独移到安装目录外备份，再做离线检查。不要改动 `dll_cfg.ini`、DLL 或 XML。旧版再次遇到此文件时仍可能报错。
 - 0.10.10 起允许 `kerneldlls/devices_property/candtu.ini` 作为本地可选运行数据。它可以不存在，也可以是空文件或不超过 64 KiB 的普通文本文件（本地 ANSI/GBK 字节或带 BOM 的 UTF-16；拒绝 NUL、其他非文本控制字符和 PE 伪装，不限制 INI 键名）。检查过程不修改该文件。相同名称的目录、符号链接/重解析点、其他位置的同名文件及未知插件仍会被拒绝。`dll_cfg.ini` 和全部固定组件仍强制校验精确哈希。安装包和绿色 ZIP 的固定文件清单不变，不包含这份本地数据；现场收发和重新连接仍需实机验收。
 - 若报告固定文件缺失或指纹不匹配，请使用完整安装包修复，或将同版本便携包解压到新目录。若校验通过后仍无法打开设备，请核对 USB 连接、设备索引、官方驱动以及是否被其他程序占用。
 

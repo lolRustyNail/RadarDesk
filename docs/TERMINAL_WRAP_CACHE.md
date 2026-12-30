@@ -1,6 +1,6 @@
 # Terminal wrapping and smooth following
 
-RadarDesk keeps complete raw event capture, display accounting, the bounded per-Terminal row history, exact source/fragment anchors, variable-height native wrapping, real selection and explicit follow/pause. The cache in this release is solely a presentation optimization for the extra conservative bold text layout the delegate previously recalculated every time Qt requested a row's height.
+CanDesk keeps complete raw event capture, display accounting, the bounded per-Terminal row history, exact source/fragment anchors, variable-height native wrapping, real selection and explicit follow/pause. The cache in this release is solely a presentation optimization for the extra conservative bold text layout the delegate previously recalculated every time Qt requested a row's height.
 
 The native Qt base size hint is calculated fresh on every call, including row-specific SizeHintRole. If enabled highlighting can use bold, the additional height remains the same QTextLayout with unchanged word-boundary-or-anywhere wrapping. Cache entries contain the exact complete displayed text and integer extra height; context includes the full effective bold font with its paint-device DPI, actual final usable width, horizontal alignment, layout direction, relevant native style/font/locale/screen/DPI context and application font. A context change, successful rule change, font database or primary screen change invalidates reusable heights. The bounded 1 MiB per-delegate cost includes text storage/capacity and overhead; no item pointers, raw bytes, layout objects or painting results are cached. The existing keyword match cache is separate and unchanged.
 
@@ -26,8 +26,8 @@ These measurements are from the synthetic private instrumented experiment, not a
 
 The exact uninstrumented product candidate (source and binary hashes in [TESTING.md](../TESTING.md)) passed all 87 serial local CTest targets after a fresh full Release build. Two direct native terminal audits each passed 22/22, including original 2,505-line offline raw capture, rolling view size and rule/project correctness. The screenshots below come directly from the actual product, replay-only with independently highlighted CLI, Log and UART; the dark fractional-DPI rendering keeps the original multiline text heights.
 
-![Actual RadarDesk 0.10.5 normal light three-Terminal replay](images/terminal-wrap-v0105-light.png)
+![Actual CanDesk 0.10.5 normal light three-Terminal replay](images/terminal-wrap-v0105-light.png)
 
-![Actual RadarDesk 0.10.5 dark 125% three-Terminal replay, 11 pt](images/terminal-wrap-v0105-dark125.png)
+![Actual CanDesk 0.10.5 dark 125% three-Terminal replay, 11 pt](images/terminal-wrap-v0105-dark125.png)
 
 A separate strict mixed normal-follow run of the final uninstrumented binary captured for 119.720 seconds (120 seconds requested), with 287,309 accepted = observed = recorded = complete strict replay events and 0/0/0 ingress/display/record loss. Strict midpoint seek succeeded with TX locked. GUI timer P50/P95/P99 were 20/98/144 ms (interval spacing, not reaction or transfer latency). This mixed-mode result is a standalone product verification, not an additional paired baseline comparison. No real hardware was used, and Hosted Windows/Linux checks remain required before promotion.

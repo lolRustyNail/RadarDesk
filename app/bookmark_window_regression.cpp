@@ -245,7 +245,7 @@ int runBookmarkWindowRegression(MainWindow &w) {
     if (!check(!w.hub()->txArmed() && !w.hub()->externalCanActive() && !w.hub()->isMockRunning() &&
                w.hub()->replayMode() && QCryptographicHash::hash(bytes(archive),QCryptographicHash::Sha256)==digest,
                "original recording unchanged, no physical or TX activity")) return 1;
-    qInfo()<<"RADARDESK BOOKMARK WINDOW PASS"<<checked;
+    qInfo()<<"CANDESK BOOKMARK WINDOW PASS"<<checked;
     return 0;
 }
 }

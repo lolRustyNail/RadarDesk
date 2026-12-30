@@ -97,9 +97,9 @@ int main(int argc, char **argv) {
           welcome.findChild<QLabel*>("welcomeInstructionsText")->text().contains("Ctrl+B"),
           "collapsed tree enables keyboard-discoverable welcome fallback");
     check(workbenchTxSummary(false,false,true).isEmpty() &&
-          workbenchTxSummary(false,true,false)==QStringLiteral("UART 已授权") &&
+          workbenchTxSummary(false,true,false)==QStringLiteral("UART 可发送") &&
           workbenchTxSummary(true,false,true)==QStringLiteral("CAN 正常模式") &&
-          workbenchTxSummary(true,true,true)==QStringLiteral("CAN 正常模式 / UART 已授权") &&
+          workbenchTxSummary(true,true,true)==QStringLiteral("CAN 正常模式 / UART 可发送") &&
           workbenchTxSummary(true,false,false)==QStringLiteral("仿真已许可"),
           "global status never says locked when either independent TX gate is armed");
     welcome.hide();

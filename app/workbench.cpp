@@ -384,7 +384,7 @@ void MainWindow::setWorkbenchAppearance(theme::Appearance appearance, bool persi
 void MainWindow::showPreferences() {
     QDialog d(this);
     d.setObjectName("workbenchSettingsDialog");
-    d.setWindowTitle(QStringLiteral("RadarDesk · 工作台设置"));
+    d.setWindowTitle(QStringLiteral("CanDesk · 工作台设置"));
     auto *outer = new QVBoxLayout(&d);
     outer->setContentsMargins(22, 18, 22, 18);
     outer->setSpacing(10);

@@ -23,6 +23,14 @@
 #include <QPointer>
 #include <QVector>
 #include <cmath>
+static const QPixmap &canDeskMark() {
+    static const QPixmap mark = [] {
+        Q_INIT_RESOURCE(brand);
+        return QPixmap(QStringLiteral(":/brand/CanDesk.png"));
+    }();
+    return mark;
+}
+
 namespace rd::theme {
 namespace {
 Appearance appearanceNow = Appearance::Light;
@@ -148,7 +156,7 @@ QString styleSheet(Density density, Appearance appearance) {
     const bool compact = density == Density::Compact;
     const auto &t = paletteTokens(appearance);
     QString q = QStringLiteral(R"QSS(
-/* RadarDesk workspace. Every surface and foreground is a palette token; dimensions are logical px. */
+/* CanDesk workspace. Every surface and foreground is a palette token; dimensions are logical px. */
 QMainWindow { background:@canvas@; }
 QDialog,QMessageBox { background:@canvas@; color:@text@; }
 QWidget { color:@text@; selection-background-color:@selection@; selection-color:@selectionText@; }
@@ -830,19 +838,8 @@ void paintGlyph(QPainter &p, const QString &raw, const QColor &ink) {
         p.drawPath(a);
         ellipse(11.3, 16.2, 1.4, 1.4);
     } else if (n == "app") {
-        p.save();
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor("#233e54"));
-        p.drawRoundedRect(QRectF(1, 1, 22, 22), 4, 4);
-        p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(QColor("#76e0ce"), 1.25, Qt::SolidLine, Qt::RoundCap));
-        p.drawArc(QRectF(5, 5, 14, 14), -15 * 16, 285 * 16);
-        p.drawArc(QRectF(8.5, 8.5, 7, 7), -10 * 16, 260 * 16);
-        line(12, 12, 18, 6);
-        p.setBrush(QColor("#e0fff6"));
-        p.setPen(Qt::NoPen);
-        p.drawEllipse(QRectF(14, 8, 2.7, 2.7));
-        p.restore();
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawPixmap(QRect(0, 0, 24, 24), canDeskMark());
     } else {
         path({{6, 3}, {14, 3}, {19, 8}, {19, 21}, {6, 21}, {6, 3}});
         path({{14, 3}, {14, 8}, {19, 8}});
@@ -906,7 +903,8 @@ QIcon icon(const QString &name, Tone t) {
     return icon(name, color(t));
 }
 QIcon appIcon() {
-    return icon(QStringLiteral("app"), Tone::Primary);
+    static const QIcon brand(canDeskMark());
+    return brand;
 }
 void setState(QWidget *widget, const QString &state) {
     setProp(widget, "rdState", state);

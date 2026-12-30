@@ -1,6 +1,6 @@
-# Contributing to RadarDesk
+# Contributing to CanDesk
 
-RadarDesk is a native automotive embedded-debugging project. In this preview, CAN traffic and all CAN transmissions are synthetic; optional real serial access is explicitly receive-only. Preserve these boundaries and add evidence before any new device-facing feature.
+CanDesk is a native automotive embedded-debugging project. In this preview, CAN traffic and all CAN transmissions are synthetic; optional real serial access is explicitly receive-only. Preserve these boundaries and add evidence before any new device-facing feature.
 
 ## Development checklist
 

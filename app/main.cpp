@@ -106,12 +106,13 @@
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
-    app.setApplicationName("RadarDesk");
-    app.setOrganizationName("RadarDesk");
+    app.setApplicationName("CanDesk");
+    app.setDesktopFileName("CanDesk");
+    app.setOrganizationName("CanDesk");
     app.setApplicationVersion(RADARDESK_VERSION);
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("RadarDesk Native · automotive development workspace: mock CAN / optional ZLG Win64 "
+        QStringLiteral("CanDesk Native · automotive development workspace: mock CAN / optional ZLG Win64 "
                        "default listen-only / explicit bench CAN TX / optional UART RX/TX"));
     parser.addHelpOption();
     parser.addVersionOption();
@@ -250,14 +251,14 @@ int main(int argc, char **argv) {
             (runtime||!runtimeError.isEmpty())&&
             mode->currentData().toInt()==int(rd::drivers::CanBusMode::ListenOnly)&&
             !panel.isBusy()&&!panel.isReceiving()&&!hub.externalCanActive()&&!panel.physicalTxReady();
-        qInfo().noquote()<<"RADARDESK ZLG PACKAGE"<<(ok?"PASS":"FAIL")
+        qInfo().noquote()<<"CANDESK ZLG PACKAGE"<<(ok?"PASS":"FAIL")
                          <<"app-local, file-only, no hardware; VC120 files:"
                          <<(runtime?QStringLiteral("present (not loaded)"):runtimeError)<<error;
         return ok?0:1;
     }
     if(parser.isSet(updateTlsCheck)) {
         const bool ok=rd::updates::nativeTlsReady();
-        qInfo()<<"RADARDESK UPDATE TLS"<<QSslSocket::activeBackend()<<(ok?"PASS":"FAIL");
+        qInfo()<<"CANDESK UPDATE TLS"<<QSslSocket::activeBackend()<<(ok?"PASS":"FAIL");
         return ok?0:1;
     }
 #endif
@@ -284,6 +285,16 @@ int main(int argc, char **argv) {
         qWarning() << "Cannot set the ZLG working directory, hardware access will remain blocked.";
 #endif
     QSettings uiPreferences;
+    if (!testMode && !uiPreferences.contains("migration/radarDeskV1")) {
+        QSettings legacy(QStringLiteral("RadarDesk"), QStringLiteral("RadarDesk"));
+        for (const auto &key : legacy.allKeys()) {
+            if ((key == "ui/fontPt" || key == "ui/appearance" || key.startsWith("devices/zlg200u/mode/")) &&
+                !uiPreferences.contains(key))
+                uiPreferences.setValue(key, legacy.value(key));
+        }
+        uiPreferences.setValue("migration/radarDeskV1", true);
+        uiPreferences.sync();
+    }
     const QString requested = parser.isSet(appearance) ? parser.value(appearance).trimmed().toLower()
                               : testMode               ? QStringLiteral("dark")
                                          : uiPreferences.value("ui/appearance", "dark").toString();
@@ -569,7 +580,7 @@ int main(int argc, char **argv) {
                     !w.hub()->externalSerialEpoch("SERIAL:COM3")&&!w.hub()->txArmed()&&
                     !w.hub()->recording()&&!w.hub()->replayMode()&&w.hub()->snapshot().isEmpty();
 #ifdef RADARDESK_HAVE_SERIALPORT
-                ok=ok&&serialSettings&&!serialSettings->isOpen()&&!serialSettings->anyTxArmed()&&
+                ok=ok&&serialSettings&&!serialSettings->isOpen()&&!serialSettings->anyTxAvailable()&&
                     !serialSettings->hasPendingSerialTx();
 #endif
                 return ok;
@@ -786,7 +797,7 @@ int main(int argc, char **argv) {
             if (loaded) {
                 if (!shots.isEmpty()) {
                     QDir().mkpath(shots);
-                    check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Long_Replay_End.png")),
+                    check(w.grab().save(QDir(shots).filePath("CanDesk_V080_Long_Replay_End.png")),
                           "Actual final native long replay EOF screenshot");
                 }
                 auto *scrub = w.findChild<QSlider *>("replayPosition");
@@ -802,13 +813,13 @@ int main(int argc, char **argv) {
                               h->totalCount() < count && !h->txArmed(), "Actual rapid seek latest request wins");
                     qInfo() << "Native rapid seek ms" << elapsed.elapsed() << "midpoint events" << h->totalCount();
                     if (!shots.isEmpty())
-                        check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Long_Replay_Midpoint.png")),
+                        check(w.grab().save(QDir(shots).filePath("CanDesk_V080_Long_Replay_Midpoint.png")),
                               "Actual final native long replay midpoint screenshot");
                 } else
                     check(false, "Native replay slider exists");
                 h->leaveReplay();
             }
-            qInfo().noquote() << (ok ? "RADARDESK LONG NATIVE REPLAY PASS" : "RADARDESK LONG NATIVE REPLAY FAIL");
+            qInfo().noquote() << (ok ? "CANDESK LONG NATIVE REPLAY PASS" : "CANDESK LONG NATIVE REPLAY FAIL");
             w.close();
             app.exit(ok ? 0 : 1);
         });
@@ -876,7 +887,7 @@ int main(int argc, char **argv) {
             if (!shots.isEmpty()) {
                 QDir().mkpath(shots);
                 wait(80);
-                check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Device_RX.png")),
+                check(w.grab().save(QDir(shots).filePath("CanDesk_V080_ZLG_Device_RX.png")),
                       "Actual native ZLG read-only configuration screenshot");
                 if (auto *secondary = panel->findChild<QCheckBox *>("canChannel1Enabled"))
                     secondary->setChecked(
@@ -888,7 +899,7 @@ int main(int argc, char **argv) {
                     }
                 }
                 wait(80);
-                check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Channels.png")),
+                check(w.grab().save(QDir(shots).filePath("CanDesk_V080_ZLG_Channels.png")),
                       "Actual dual-channel configuration screenshot; no connection");
                 if (mode) {
                     mode->setCurrentIndex(1); // draft only; no physical open or authorization
@@ -899,7 +910,7 @@ int main(int argc, char **argv) {
                     wait(70);
                     check(!w.hub()->externalCanActive() && !w.hub()->txArmed() && !panel->physicalTxReady(),
                           "Active-bench draft is not device connection or transmit permission");
-                    check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_ZLG_Active_Draft.png")),
+                    check(w.grab().save(QDir(shots).filePath("CanDesk_V080_ZLG_Active_Draft.png")),
                           "Actual active-mode draft screenshot, no physical connection");
                     mode->setCurrentIndex(0);
                 }
@@ -907,12 +918,12 @@ int main(int argc, char **argv) {
                     serial->show();
                     serial->raise();
                     wait(80);
-                    check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Serial_Disconnected.png")),
+                    check(w.grab().save(QDir(shots).filePath("CanDesk_V080_Serial_Disconnected.png")),
                           "Actual serial configuration screenshot, no physical port");
                 }
                 qInfo() << "Viewport actual" << w.size() << "font" << qApp->font().pointSize();
             }
-            qInfo().noquote() << (ok ? "RADARDESK ZLG DEVICE UI PASS" : "RADARDESK ZLG DEVICE UI FAIL");
+            qInfo().noquote() << (ok ? "CANDESK ZLG DEVICE UI PASS" : "CANDESK ZLG DEVICE UI FAIL");
             w.close();
             app.exit(ok ? 0 : 1);
         });
@@ -1008,7 +1019,7 @@ int main(int argc, char **argv) {
                     check(mode && density && apply,
                           "Actual settings dialog provides appearance, font and apply");
                     if (!shots.isEmpty())
-                        check(dialog->grab().save(QDir(shots).filePath("RadarDesk_V080_Settings.png")),
+                        check(dialog->grab().save(QDir(shots).filePath("CanDesk_V080_Settings.png")),
                               "Native settings screenshot");
                     if (mode)
                         mode->setCurrentIndex(
@@ -1029,7 +1040,7 @@ int main(int argc, char **argv) {
                       qApp->font().pointSize() == 10 && !w.hub()->txArmed(),
                   "Actual preference Apply changes theme/font but no TX authorization");
             if (!shots.isEmpty())
-                check(w.grab().save(QDir(shots).filePath("RadarDesk_V080_Settings_Applied.png")),
+                check(w.grab().save(QDir(shots).filePath("CanDesk_V080_Settings_Applied.png")),
                       "Applied native window screenshot");
             if (themeAction)
                 themeAction->trigger();
@@ -1047,7 +1058,7 @@ int main(int argc, char **argv) {
             check(font11 && font11->isChecked() && font10 && !font10->isChecked() && inspector &&
                       inspector->document()->defaultFont().pointSize()==11 && qApp->font().pointSize()==11 && !w.hub()->txArmed(),
                   "View menu immediately updates the inspector and keeps TX locked");
-            qInfo().noquote() << (ok ? "RADARDESK SETTINGS PASS" : "RADARDESK SETTINGS FAIL");
+            qInfo().noquote() << (ok ? "CANDESK SETTINGS PASS" : "CANDESK SETTINGS FAIL");
             w.close();
             app.exit(ok ? 0 : 1);
         });
@@ -1155,7 +1166,7 @@ int main(int argc, char **argv) {
                   "Exact early raw ID/channel/payload/time recovered after strict replay seek");
             qInfo().noquote() << "BOOKMARK capture ms" << run.elapsed() << "exact tree lookup/seek ms"
                               << delay << "escaped history " << 1021;
-            qInfo().noquote() << (ok ? "RADARDESK BOOKMARK PASS" : "RADARDESK BOOKMARK FAIL");
+            qInfo().noquote() << (ok ? "CANDESK BOOKMARK PASS" : "CANDESK BOOKMARK FAIL");
             w.close();
             app.exit(ok ? 0 : 1);
         });
@@ -1193,7 +1204,7 @@ int main(int argc, char **argv) {
             check(!w.acceptanceRunning() && w.acceptancePassed(),
                   "Actual isolated native story records and independently verifies all RX events");
             if (!w.acceptancePassed()) {
-                qInfo() << "RADARDESK ACCEPTANCE FAIL";
+                qInfo() << "CANDESK ACCEPTANCE FAIL";
                 app.exit(1);
                 return;
             }
@@ -1229,7 +1240,7 @@ int main(int argc, char **argv) {
                     return;
                 wait(100);
                 const auto pix = w.grab();
-                check(!pix.isNull() && pix.save(QDir(shots).filePath("RadarDesk_V080_" + name + ".png")),
+                check(!pix.isNull() && pix.save(QDir(shots).filePath("CanDesk_V080_" + name + ".png")),
                       QStringLiteral("Actual native screenshot: ") + name);
             };
             auto action = [&](const QString &key) {
@@ -1343,7 +1354,7 @@ int main(int argc, char **argv) {
                   "recording");
             cancelled.close();
             qInfo().noquote() << "ACCEPTANCE evidence folder" << w.acceptanceFolder();
-            qInfo().noquote() << (passed ? "RADARDESK ACCEPTANCE PASS" : "RADARDESK ACCEPTANCE FAIL");
+            qInfo().noquote() << (passed ? "CANDESK ACCEPTANCE PASS" : "CANDESK ACCEPTANCE FAIL");
             w.close();
             app.exit(passed ? 0 : 1);
         });
@@ -1488,17 +1499,17 @@ int main(int argc, char **argv) {
                         props->show();
                         props->raise();
                     }
-                    capture("RadarDesk_V080_Native_Workbench.png");
+                    capture("CanDesk_V080_Native_Workbench.png");
                     if (!doSmoke) {
                         auto before = w.trace()->config();
                         w.trace()->showAggregate(true);
                         wait(120);
-                        capture("RadarDesk_V080_Native_Trace_Period.png");
+                        capture("CanDesk_V080_Native_Trace_Period.png");
                         w.trace()->applyConfig(before);
                     }
                     w.showTx();
                     wait(80);
-                    capture("RadarDesk_V080_Native_CAN_TX.png");
+                    capture("CanDesk_V080_Native_CAN_TX.png");
                     w.showTrace();
                     wait(80);
                     if (!doSmoke) {
@@ -1517,7 +1528,7 @@ int main(int argc, char **argv) {
                         h->setMockRate(1200);
                         check(w.startRecordingAt(rec, &e), "Synthetic capture session opened");
                         wait(1350);
-                        capture("RadarDesk_V080_Native_Health.png");
+                        capture("CanDesk_V080_Native_Health.png");
                         check(w.addWatch("CAN0", 0x321, false, "DemoLevel"), "Scope DemoLevel");
                         check(w.addWatch("CAN0", 0x321, false, "DemoValue"), "Scope DemoValue");
                         check(w.addWatch("CAN0", 0x321, false, "Mode"), "Scope Mode");
@@ -1529,7 +1540,7 @@ int main(int argc, char **argv) {
                         }
                         wait(1800);
                         check(scope && scope->retainedSampleCount() > 12, "Scope plots synthetic RX history");
-                        capture("RadarDesk_V080_Native_Signal_Scope.png");
+                        capture("CanDesk_V080_Native_Signal_Scope.png");
                         w.showDbcBrowser();
                         if (auto *m = w.findChild<QTableView *>("dbcMessages"))
                             if (m->model()->rowCount())
@@ -1538,10 +1549,10 @@ int main(int argc, char **argv) {
                             if (v->model()->rowCount())
                                 v->selectRow(0);
                         wait(80);
-                        capture("RadarDesk_V080_Native_DBC_Dictionary.png");
+                        capture("CanDesk_V080_Native_DBC_Dictionary.png");
                         w.showStats();
                         wait(450);
-                        capture("RadarDesk_V080_Native_Measurement_Stats.png");
+                        capture("CanDesk_V080_Native_Measurement_Stats.png");
                         w.showTrace();
                         if (auto *d = w.findChild<QDockWidget *>("faultTriggerDock")) {
                             d->show();
@@ -1550,7 +1561,7 @@ int main(int argc, char **argv) {
                         if (auto *b = w.findChild<QPushButton *>("faultTriggerArm"))
                             b->click();
                         wait(1800);
-                        capture("RadarDesk_V080_Native_Fault_Bookmarks.png");
+                        capture("CanDesk_V080_Native_Fault_Bookmarks.png");
                         h->stopMock();
                         w.stopRecording();
                         wait(90);
@@ -1560,7 +1571,7 @@ int main(int argc, char **argv) {
                             if (v->model()->rowCount())
                                 v->selectRow(0);
                         wait(80);
-                        capture("RadarDesk_V080_Native_Session_Center.png");
+                        capture("CanDesk_V080_Native_Session_Center.png");
                         w.showTrace();
                         if (auto *props = w.findChild<QDockWidget *>("propertyDock")) {
                             props->show();
@@ -1570,7 +1581,7 @@ int main(int argc, char **argv) {
                         h->pauseReplay();
                         wait(100);
                         w.mark();
-                        capture("RadarDesk_V080_Native_Replay.png");
+                        capture("CanDesk_V080_Native_Replay.png");
                         h->leaveReplay();
                     }
                 }
@@ -1931,7 +1942,7 @@ int main(int argc, char **argv) {
                     check(custom && custom->windowTitle() == "Synthetic named log",
                           "Project restores custom panel title");
                 }
-                qInfo().noquote() << (ok ? "RADARDESK SMOKE PASS" : "RADARDESK SMOKE FAIL");
+                qInfo().noquote() << (ok ? "CANDESK SMOKE PASS" : "CANDESK SMOKE FAIL");
                 w.close();
                 app.exit(ok ? 0 : 1);
             });

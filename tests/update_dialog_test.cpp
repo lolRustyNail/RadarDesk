@@ -117,7 +117,7 @@ bool until(const std::function<bool()> &done){
     QCoreApplication::processEvents();return done();
 }
 QStringList updateFolders(){
-    return QDir(QDir::tempPath()).entryList({"RadarDesk-update-*"},QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name);
+    return QDir(QDir::tempPath()).entryList({"CanDesk-update-*"},QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name);
 }
 }
 int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVersion("0.10.5-preview");app.setProperty("radarTestMode",true);
@@ -324,7 +324,7 @@ int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationVer
         if(!pref.isValid())return 1;
         QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,pref.path());
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        app.setOrganizationName("RadarDesk");app.setApplicationName("RadarDesk");
+        app.setOrganizationName("CanDesk");app.setApplicationName("CanDesk");
         app.setApplicationVersion("0.10.12-preview");
         {QSettings old;old.setValue("ui/fontPt",11);old.setValue("ui/appearance","light");old.sync();}
         app.setApplicationVersion("0.10.13-preview");

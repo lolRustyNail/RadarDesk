@@ -22,8 +22,8 @@ $expectedFields = @('architecture','asset','platform','productVersion','schema',
 if (@(Compare-Object ($data.PSObject.Properties.Name | Sort-Object) $expectedFields -CaseSensitive).Count -or
     $data.schema -ne 1 -or $data.productVersion -cnotmatch '^\d+\.\d+\.\d+-preview$' -or
     $data.tag -cne "v$($data.productVersion)" -or $data.platform -cne 'windows' -or $data.architecture -cne 'x64' -or
-    $data.asset -cne "RadarDesk-$($data.productVersion)-windows-x64-setup.exe" -or
-    $jsonNames[0].Name -cne "RadarDesk-$($data.productVersion)-windows-x64-update.json" -or
+    $data.asset -cne "CanDesk-$($data.productVersion)-windows-x64-setup.exe" -or
+    $jsonNames[0].Name -cne "CanDesk-$($data.productVersion)-windows-x64-update.json" -or
     $data.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Unexpected manifest schema, tag or asset.' }
 $setup = Join-Path $Installer $data.asset
 Assert-PortableFileSet $Installer @($data.asset, $jsonNames[0].Name)
@@ -31,11 +31,11 @@ if ((Get-Item -LiteralPath $setup).Length -ne $data.size -or (Get-PortableHash $
     throw 'Setup does not match its update manifest.'
 }
 $version = $data.productVersion
-$base = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'Programs/RadarDesk'
+$base = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'Programs/CanDesk'
 $installed = Join-Path $base $version
-$reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RadarDesk-$version"
-$shortcut = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) "RadarDesk/RadarDesk $version.lnk"
-$desktop = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) "RadarDesk $version.lnk"
+$reg = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CanDesk-$version"
+$shortcut = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) "CanDesk/CanDesk $version.lnk"
+$desktop = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) "CanDesk $version.lnk"
 if ((Test-Path -LiteralPath $desktop) -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $shortcut) -or
     (Test-Path -LiteralPath $Scratch)) { throw 'Installer test requires fresh version and probe paths.' }
 $null = New-Item -Path $Scratch -ItemType Directory
@@ -148,9 +148,9 @@ public static class RDWideShortcut {
 '@
 function Test-ShellLinkLaunch([string]$Link,[string]$ExpectedExe,[string]$Label) {
     # Hosted runner only: no hardware, no real configured projects, and no
-    # previously running RadarDesk process. Open the .lnk exactly as Explorer
+    # previously running CanDesk process. Open the .lnk exactly as Explorer
     # would, with no caller-provided executable target or working directory.
-    if (@(Get-Process -Name RadarDesk -ErrorAction SilentlyContinue).Count) { throw "Unexpected pre-existing RadarDesk process: $Label" }
+    if (@(Get-Process -Name CanDesk -ErrorAction SilentlyContinue).Count) { throw "Unexpected pre-existing CanDesk process: $Label" }
     $evidence=[RDWideShortcut]::Read($Link)
     if ($evidence.TargetPath -ine $ExpectedExe -or $evidence.WorkingDirectory -ine [IO.Path]::GetDirectoryName($ExpectedExe)) {
         throw "Cannot launch mismatched shortcut: target=[$($evidence.TargetPath)] workingDirectory=[$($evidence.WorkingDirectory)]"
@@ -167,10 +167,10 @@ function Test-ShellLinkLaunch([string]$Link,[string]$ExpectedExe,[string]$Label)
             if ($actualPath -and $process.MainWindowHandle -ne [IntPtr]::Zero) { $ready=$true; break }
             Start-Sleep -Milliseconds 150
         }
-        if (!$ready) { throw "Shell link did not open real RadarDesk window: $Label (PID $linkPid, exe=[$actualPath])" }
-        Write-Host "PASS: $Label opened actual RadarDesk through Windows Shell, pid=$linkPid exe=[$actualPath] workingDirectory=[$($evidence.WorkingDirectory)]"
+        if (!$ready) { throw "Shell link did not open real CanDesk window: $Label (PID $linkPid, exe=[$actualPath])" }
+        Write-Host "PASS: $Label opened actual CanDesk through Windows Shell, pid=$linkPid exe=[$actualPath] workingDirectory=[$($evidence.WorkingDirectory)]"
     } finally {
-        # Only close our own exact disposable RadarDesk fixture, never a
+        # Only close our own exact disposable CanDesk fixture, never a
         # pre-existing process. This is test cleanup, not installer behavior.
         if (!$process.HasExited -and $actualPath -ieq $ExpectedExe) {
             $null=$process.CloseMainWindow()
@@ -204,7 +204,7 @@ function Run-App([string]$Arguments,[string]$Label,[int]$Timeout) {
         throw "Missing intended installed application probe arguments: $Label"
     }
     Write-Host "Starting installed EXE probe $Label with arguments: $Arguments"
-    $proc = Start-Probe (Join-Path $installed 'RadarDesk.exe') $Arguments $Label $true
+    $proc = Start-Probe (Join-Path $installed 'CanDesk.exe') $Arguments $Label $true
     try {
         $outTask=$proc.StandardOutput.ReadToEndAsync()
         $errTask=$proc.StandardError.ReadToEndAsync()
@@ -233,15 +233,15 @@ function Test-InstalledZlgRuntime([string]$Label) {
     # opening, starting or sending. Only run for an approved bundled runtime.
     if (@(Get-ChildItem -LiteralPath $Package -Filter 'zlgcan.dll' -File -Recurse).Count) {
         $result = Run-App '--zlg-package-check' $Label 30000
-        if (($result.Out + "`n" + $result.Err) -notmatch 'RADARDESK ZLG PACKAGE PASS') {
+        if (($result.Out + "`n" + $result.Err) -notmatch 'CANDESK ZLG PACKAGE PASS') {
             throw "Installed ZLG package check failed at $Label."
         }
         Write-Host "PASS: $Label - packaged ZLG runtime without hardware access."
     }
 }
 
-# Installation must not forcibly close an existing actual RadarDesk process.
-$running = Start-Probe (Join-Path $Package 'RadarDesk.exe') '--theme light' 'running-app' $true
+# Installation must not forcibly close an existing actual CanDesk process.
+$running = Start-Probe (Join-Path $Package 'CanDesk.exe') '--theme light' 'running-app' $true
 try {
     $outTask=$running.StandardOutput.ReadToEndAsync()
     $errTask=$running.StandardError.ReadToEndAsync()
@@ -251,12 +251,12 @@ try {
         $running.Refresh()
         if ($running.MainWindowHandle -ne [IntPtr]::Zero) { $ready=$true; break }
     }
-    if (!$ready) { throw 'Existing RadarDesk window did not start.' }
+    if (!$ready) { throw 'Existing CanDesk window did not start.' }
     Run-Setup $setup 'running-rejection' 2
     if ($running.HasExited -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $reg)) {
         throw 'Running application was stopped or installer wrote before refusal.'
     }
-    Write-Host 'PASS: actual running RadarDesk refused, no process termination, no installation.'
+    Write-Host 'PASS: actual running CanDesk refused, no process termination, no installation.'
 } finally {
     if (!$running.HasExited) { $running.Kill(); $null = $running.WaitForExit(5000) }
     $running.Dispose()
@@ -265,8 +265,8 @@ try {
 # Simulate preferences left by an older installed version *before* installing
 # this version. These are the actual app's Qt native-format user keys, not
 # only a sentinel written after the installer has already completed.
-$uiPrefs='HKCU:\Software\RadarDesk\RadarDesk\ui'
-foreach ($key in @('HKCU:\Software\RadarDesk','HKCU:\Software\RadarDesk\RadarDesk',$uiPrefs)) {
+$uiPrefs='HKCU:\Software\CanDesk\CanDesk\ui'
+foreach ($key in @('HKCU:\Software\CanDesk','HKCU:\Software\CanDesk\CanDesk',$uiPrefs)) {
     if (!(Test-Path -LiteralPath $key)) { $null=New-Item -Path $key }
 }
 $oldPrefs=Get-ItemProperty -LiteralPath $uiPrefs
@@ -293,18 +293,18 @@ foreach ($name in $owned) {
     }
 }
 $marker = Join-Path $installed 'installed.marker'
-if ([IO.File]::ReadAllText($marker) -cne "RadarDesk windows-x64 installed`n") { throw 'Unexpected installer marker.' }
+if ([IO.File]::ReadAllText($marker) -cne "CanDesk windows-x64 installed`n") { throw 'Unexpected installer marker.' }
 if ((Get-Content -LiteralPath (Join-Path $installed 'NSIS-LICENSE.txt') -Raw) -notmatch '(?i)zlib') { throw 'NSIS license missing.' }
 $entry = Get-ItemProperty -LiteralPath $reg
 if ($entry.InstallLocation -ine $installed -or $entry.DisplayVersion -cne $version -or
     $entry.UninstallString -ine ('"' + (Join-Path $installed 'Uninstall.exe') + '"') -or
     !(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'Incorrect per-user uninstall entry or Start menu shortcut.' }
 $link = [RDWideShortcut]::Read($shortcut)
-if ($link.TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or $link.WorkingDirectory -ine $installed) {
+if ($link.TargetPath -ine (Join-Path $installed 'CanDesk.exe') -or $link.WorkingDirectory -ine $installed) {
     throw 'Start menu shortcut target or working directory mismatch.'
 }
 if (!(Test-Path -LiteralPath $desktop -PathType Leaf) -or
-    [RDWideShortcut]::Read($desktop).TargetPath -ine (Join-Path $installed 'RadarDesk.exe') -or
+    [RDWideShortcut]::Read($desktop).TargetPath -ine (Join-Path $installed 'CanDesk.exe') -or
     [RDWideShortcut]::Read($desktop).WorkingDirectory -ine $installed) {
     throw 'Default desktop shortcut target or working directory mismatch.'
 }
@@ -317,7 +317,7 @@ foreach ($name in $owned) {
     }
 }
 $versionResult = Run-App '--version' 'installed-version' 30000
-if ($versionResult.Out -cne "RadarDesk $version") { throw "Installed version mismatch: $($versionResult.Out)" }
+if ($versionResult.Out -cne "CanDesk $version") { throw "Installed version mismatch: $($versionResult.Out)" }
 Test-InstalledZlgRuntime 'default-zlg-runtime'
 # Real version-isolated install, not the packaged staging tree. Preserve the
 # optional vendor runtime file across separate process starts and uninstall.
@@ -406,9 +406,9 @@ $null = New-Item -Path $previous -ItemType Directory
 $previousFile = Join-Path $previous 'old-version-must-remain.txt'
 [IO.File]::WriteAllText($unknownFile,'synthetic user project')
 [IO.File]::WriteAllText($previousFile,'synthetic old version')
-$settings = 'HKCU:\Software\RadarDesk\RadarDesk'
+$settings = 'HKCU:\Software\CanDesk\CanDesk'
 $settingName = 'synthetic-installer-probe'
-foreach ($key in @('HKCU:\Software\RadarDesk', $settings)) {
+foreach ($key in @('HKCU:\Software\CanDesk', $settings)) {
     if (!(Test-Path -LiteralPath $key)) { $null = New-Item -Path $key }
 }
 if ((Get-ItemProperty -LiteralPath $settings).PSObject.Properties.Name -contains $settingName) { throw 'Preference fixture already exists.' }
@@ -477,8 +477,8 @@ try {
 # /D= is the base directory and MUST be the last raw argument. Spaces
 # (including spaces in the fixture path) are supported without quotes.
 $customRoot = Join-Path $Scratch 'My Apps 自选路径'
-$custom = Join-Path (Join-Path $customRoot 'RadarDesk') $version
-$customExe = Join-Path $custom 'RadarDesk.exe'
+$custom = Join-Path (Join-Path $customRoot 'CanDesk') $version
+$customExe = Join-Path $custom 'CanDesk.exe'
 $customUninst = Join-Path $custom 'Uninstall.exe'
 $customMarker = Join-Path $custom 'installed.marker'
 $null = New-Item -Path $customRoot -ItemType Directory
@@ -487,11 +487,11 @@ $sibling = Join-Path $customRoot 'notes from owner.txt'
 
 foreach ($pair in @(
     @{ Label='reject-root'; Base=[IO.Path]::GetPathRoot($customRoot) },
-    @{ Label='reject-system'; Base=(Join-Path $env:windir 'RadarDesk installer test') },
+    @{ Label='reject-system'; Base=(Join-Path $env:windir 'CanDesk installer test') },
     @{ Label='reject-empty-base'; Base='' },
     @{ Label='reject-drive-relative'; Base=([IO.Path]::GetPathRoot($customRoot).TrimEnd('\') + 'relative') },
     @{ Label='reject-noncanonical'; Base=($customRoot + '\..\another') },
-    @{ Label='reject-unc'; Base='\\localhost\RadarDeskProbeShare\apps' }
+    @{ Label='reject-unc'; Base='\\localhost\CanDeskProbeShare\apps' }
 )) {
     Run-Setup $setup $pair.Label 3 ('/S /D=' + $pair.Base)
     if ((Test-Path -LiteralPath $reg) -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $desktop)) {
@@ -499,7 +499,7 @@ foreach ($pair in @(
     }
 }
 $occupiedRoot = Join-Path $Scratch 'occupied'
-$occupied = Join-Path (Join-Path $occupiedRoot 'RadarDesk') $version
+$occupied = Join-Path (Join-Path $occupiedRoot 'CanDesk') $version
 $null = New-Item -Path $occupied -ItemType Directory -Force
 $occupiedFile = Join-Path $occupied 'keep.txt'
 [IO.File]::WriteAllText($occupiedFile,'existing data')
@@ -539,7 +539,7 @@ if ($customState.Values -contains $false) {
 }
 Run-Setup $setup 'custom-repeat' 3 ('/S /D=' + (Join-Path $Scratch 'alt root'))
 $installed = $custom
-if ((Run-App '--version' 'custom-version' 30000).Out -cne "RadarDesk $version") { throw 'Custom executable did not launch.' }
+if ((Run-App '--version' 'custom-version' 30000).Out -cne "CanDesk $version") { throw 'Custom executable did not launch.' }
 Test-InstalledZlgRuntime 'custom-zlg-runtime'
 Test-ShellLinkLaunch $shortcut $customExe 'custom Unicode Start menu shortcut'
 $directUninst = Join-Path $Scratch 'uninstall-guard.exe'
@@ -558,7 +558,7 @@ try {
     Run-Setup $directUninst 'refuse-wrong-marker' 5 $directArgs
     if (!(Test-Path -LiteralPath $customExe)) { throw 'Mismatched marker removed files.' }
 } finally {
-    [IO.File]::WriteAllText($customMarker,"RadarDesk windows-x64 installed`n",[Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($customMarker,"CanDesk windows-x64 installed`n",[Text.UTF8Encoding]::new($false))
 }
 # A user-edited shortcut is no longer owned. Leave it, the opted-out
 # desktop link, and unrelated files in the selected base untouched.
@@ -688,7 +688,7 @@ function Get-WizardControl($Process,[string]$Class,[string]$Pattern,[int]$Second
     throw "Wizard did not show $Class/$Pattern."
 }
 $uiRoot = Join-Path $Scratch 'Chosen In Wizard 自选目录'
-$uiInstall = Join-Path (Join-Path $uiRoot 'RadarDesk') $version
+$uiInstall = Join-Path (Join-Path $uiRoot 'CanDesk') $version
 $wizard = Start-Probe $setup '' 'interactive-wizard' $false
 try {
     [RDSetupFixture]::Click($wizard,(Get-WizardControl $wizard 'Button' '(?i)Next|下一步'))
@@ -723,7 +723,7 @@ try {
         if ((Test-Path -LiteralPath $reg) -and (Test-Path -LiteralPath (Join-Path $uiInstall 'installed.marker') -PathType Leaf)) {
             $location=(Get-ItemProperty -LiteralPath $reg).InstallLocation
             if ($location -ine $uiInstall) { throw "Wizard registered wrong folder [$location]." }
-            if ([IO.File]::ReadAllText((Join-Path $uiInstall 'installed.marker')) -cne "RadarDesk windows-x64 installed`n") {
+            if ([IO.File]::ReadAllText((Join-Path $uiInstall 'installed.marker')) -cne "CanDesk windows-x64 installed`n") {
                 throw 'Wizard wrote wrong install marker.'
             }
             $committed=$true
@@ -767,7 +767,7 @@ try {
     if (!$wizard.HasExited) { $wizard.Kill(); $null = $wizard.WaitForExit(5000) }
     $wizard.Dispose()
 }
-$target = Join-Path $uiInstall 'RadarDesk.exe'
+$target = Join-Path $uiInstall 'CanDesk.exe'
 if ((Get-ItemPropertyValue -LiteralPath $reg -Name OptionsPreferenceSchema) -ne 1 -or
     (Get-ItemPropertyValue -LiteralPath $reg -Name DesktopShortcutPreference) -ne 1 -or
     (Get-ItemPropertyValue -LiteralPath $reg -Name InstallLocation) -ine $uiInstall -or
@@ -803,12 +803,12 @@ if ($priorNumeric.Build -gt 0) {
 } else { throw 'No older canonical fixture version exists.' }
 $priorVersion="$priorNumeric-preview"
 $regRoot='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-$priorReg=Join-Path $regRoot "RadarDesk-$priorVersion"
+$priorReg=Join-Path $regRoot "CanDesk-$priorVersion"
 $priorBase=Join-Path $Scratch 'Previous Choice 旧安装目录'
-$priorInstall=Join-Path (Join-Path $priorBase 'RadarDesk') $priorVersion
-$priorNew=Join-Path (Join-Path $priorBase 'RadarDesk') $version
-$priorStart=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) "RadarDesk/RadarDesk $priorVersion.lnk"
-$priorDesktop=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) "RadarDesk $priorVersion.lnk"
+$priorInstall=Join-Path (Join-Path $priorBase 'CanDesk') $priorVersion
+$priorNew=Join-Path (Join-Path $priorBase 'CanDesk') $version
+$priorStart=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)) "CanDesk/CanDesk $priorVersion.lnk"
+$priorDesktop=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)) "CanDesk $priorVersion.lnk"
 $fixtureBuild=Join-Path $Scratch 'prior-setup-source-fixture'
 if (@($priorReg,$priorBase,$priorStart,$priorDesktop,$fixtureBuild | Where-Object { Test-Path -LiteralPath $_ }).Count) {
     throw 'Previous-version test requires fresh fixture paths and registration.'
@@ -825,7 +825,7 @@ $deleteLines=[Collections.Generic.List[string]]::new()
 $sourceLines.Add('  Push "$INSTDIR"')
 $sourceLines.Add('  Call CheckOrdinaryParent')
 $sourceLines.Add('  SetOutPath "$INSTDIR"')
-foreach ($name in @('RadarDesk.exe','SHA256SUMS.txt')) {
+foreach ($name in @('CanDesk.exe','SHA256SUMS.txt')) {
     $source=Join-Path $Package $name
     if ($source -match '["\r\n]') { throw 'Unsafe local fixture payload path.' }
     $sourceLines.Add('  ClearErrors')
@@ -845,7 +845,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf) -or
     ((& $compiler /VERSION | Out-String).Trim() -notmatch '^v?3\.10(?:\b|$)')) {
     throw 'Real previous-version fixture requires the same official runner compiler.'
 }
-& $compiler /V3 /WX /INPUTCHARSET UTF8 '/DMAX_BASE_CHARS=180' "/DPRODUCT_VERSION=$priorVersion" "/DPRODUCT_VERSION_NUM=$priorNumeric" "/DSETUP_FILE=$fixtureSetup" '/DESTIMATED_KIB=4096' "/DINSTALL_INCLUDE=$fixtureInstall" "/DUNINSTALL_INCLUDE=$fixtureRemove" "/DUNINSTALL_CHECK_INCLUDE=$fixtureCheck" "/DPORTABLE_NOTICE=$(Join-Path $Package 'PORTABLE-THIRD-PARTY-NOTICES.md')" (Join-Path $repo 'installer/RadarDesk.nsi')
+& $compiler /V3 /WX /INPUTCHARSET UTF8 '/DMAX_BASE_CHARS=180' "/DPRODUCT_VERSION=$priorVersion" "/DPRODUCT_VERSION_NUM=$priorNumeric" "/DSETUP_FILE=$fixtureSetup" '/DESTIMATED_KIB=4096' "/DINSTALL_INCLUDE=$fixtureInstall" "/DUNINSTALL_INCLUDE=$fixtureRemove" "/DUNINSTALL_CHECK_INCLUDE=$fixtureCheck" "/DPORTABLE_NOTICE=$(Join-Path $Package 'PORTABLE-THIRD-PARTY-NOTICES.md')" (Join-Path $repo 'installer/CanDesk.nsi')
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $fixtureSetup -PathType Leaf)) { throw 'Previous fixture compilation failed.' }
 Run-Setup $fixtureSetup 'prior-real-setup' 0 ('/S /NODESKTOP /D=' + $priorBase)
 $oldEntry=Get-ItemProperty -LiteralPath $priorReg
@@ -856,7 +856,7 @@ if ($oldEntry.InstallLocation -ine $priorInstall -or $oldEntry.DisplayVersion -c
     throw 'Actual previous fixture did not write expected per-version registration or desktop choice.'
 }
 $priorFiles=@{}
-foreach ($name in @('RadarDesk.exe','SHA256SUMS.txt','Uninstall.exe','installed.marker')) {
+foreach ($name in @('CanDesk.exe','SHA256SUMS.txt','Uninstall.exe','installed.marker')) {
     $priorFiles[$name]=Get-PortableHash (Join-Path $priorInstall $name)
 }
 $priorStartHash=Get-PortableHash $priorStart
@@ -879,11 +879,11 @@ function Assert-PriorPreserved {
 }
 function Set-PriorLocation([string]$Loc) {
     Set-ItemProperty -LiteralPath $priorReg -Name InstallLocation -Value $Loc
-    Set-ItemProperty -LiteralPath $priorReg -Name DisplayIcon -Value ($Loc+'\RadarDesk.exe')
+    Set-ItemProperty -LiteralPath $priorReg -Name DisplayIcon -Value ($Loc+'\CanDesk.exe')
     Set-ItemProperty -LiteralPath $priorReg -Name UninstallString -Value ('"'+$Loc+'\Uninstall.exe"')
 }
 function Open-PreferenceWizard([string]$Label,[string]$ExpectedBase,[bool]$ExpectedDesktop,[string]$ExpectedSource='',[bool]$Unknown=$false,[string]$SetupArgs='', [bool]$Commit=$false) {
-    $target=Join-Path (Join-Path $ExpectedBase 'RadarDesk') $version
+    $target=Join-Path (Join-Path $ExpectedBase 'CanDesk') $version
     $beforeTarget=Test-Path -LiteralPath $target
     $beforeShortcut=Test-Path -LiteralPath $shortcut
     $beforeDesktop=Test-Path -LiteralPath $desktop
@@ -923,7 +923,7 @@ function Open-PreferenceWizard([string]$Label,[string]$ExpectedBase,[bool]$Expec
         # values. Never silently accept the previous path or desktop state.
         $other=Join-Path $Scratch 'Alternative Editable 修改选择'
         [RDSetupFixture]::Edit($edit,$other)
-        $null=Get-WizardControl $p 'Static' ([regex]::Escape((Join-Path (Join-Path $other 'RadarDesk') $version)))
+        $null=Get-WizardControl $p 'Static' ([regex]::Escape((Join-Path (Join-Path $other 'CanDesk') $version)))
         [RDSetupFixture]::SetChecked($box,!$ExpectedDesktop)
         if ([RDSetupFixture]::Checked($box) -eq $ExpectedDesktop) { throw 'Desktop inherited value could not be changed.' }
         [RDSetupFixture]::Edit($edit,$ExpectedBase)
@@ -1016,23 +1016,23 @@ try {
     $null=New-ItemProperty -LiteralPath $priorReg -Name InstallLocation -PropertyType String -Value $priorInstall
 }
 try {
-    Set-PriorLocation (Join-Path (Join-Path (Join-Path $Scratch 'Never existed') 'RadarDesk') $priorVersion)
+    Set-PriorLocation (Join-Path (Join-Path (Join-Path $Scratch 'Never existed') 'CanDesk') $priorVersion)
     Open-PreferenceWizard 'stale-folder' $freshBase $true
-    Set-PriorLocation ("\\localhost\RadarDeskProbeShare\RadarDesk\$priorVersion")
+    Set-PriorLocation ("\\localhost\CanDeskProbeShare\CanDesk\$priorVersion")
     Open-PreferenceWizard 'network-path' $freshBase $true
     $inheritedJunction=Join-Path $Scratch 'prior-junction'
     $null=New-Item -ItemType Junction -Path $inheritedJunction -Target $priorBase
-    Set-PriorLocation (Join-Path (Join-Path $inheritedJunction 'RadarDesk') $priorVersion)
+    Set-PriorLocation (Join-Path (Join-Path $inheritedJunction 'CanDesk') $priorVersion)
     Open-PreferenceWizard 'reparse-ancestor' $freshBase $true
 } finally { Set-PriorLocation $priorInstall }
 # Wrong marker, missing PE and occupied destination are distinct refusals.
 $priorMarker=Join-Path $priorInstall 'installed.marker'
 $markerBytes=[IO.File]::ReadAllBytes($priorMarker)
 try {
-    [IO.File]::WriteAllText($priorMarker,'not a RadarDesk installation')
+    [IO.File]::WriteAllText($priorMarker,'not a CanDesk installation')
     Open-PreferenceWizard 'wrong-marker' $freshBase $true
 } finally { [IO.File]::WriteAllBytes($priorMarker,$markerBytes) }
-$oldExe=Join-Path $priorInstall 'RadarDesk.exe'
+$oldExe=Join-Path $priorInstall 'CanDesk.exe'
 $heldExe=Join-Path $fixtureBuild 'temporarily-held.exe'
 [IO.File]::Move($oldExe,$heldExe)
 try {
@@ -1052,16 +1052,16 @@ try {
 # crafted metadata. This deliberately does not claim old binary authenticity.
 # All malformed/future names must be rejected even if their folders exist.
 function New-StructuralPreferenceFixture([string]$Ver,[string]$Name) {
-    $key=Join-Path $regRoot "RadarDesk-$Ver"
+    $key=Join-Path $regRoot "CanDesk-$Ver"
     $folder=Join-Path $Scratch $Name
-    $loc=Join-Path (Join-Path $folder 'RadarDesk') $Ver
+    $loc=Join-Path (Join-Path $folder 'CanDesk') $Ver
     if (Test-Path -LiteralPath $key) { throw "Unexpected structural-key collision: $key" }
     $null=New-Item -ItemType Directory -Path $loc -Force
     foreach ($name in $priorFiles.Keys) { [IO.File]::Copy((Join-Path $priorInstall $name),(Join-Path $loc $name),$false) }
     $null=New-Item -Path $key
     $values=@{
-        DisplayName="RadarDesk $Ver"; DisplayVersion=$Ver; Publisher='RadarDesk contributors';
-        InstallLocation=$loc; DisplayIcon=($loc+'\RadarDesk.exe'); UninstallString=('"'+$loc+'\Uninstall.exe"')
+        DisplayName="CanDesk $Ver"; DisplayVersion=$Ver; Publisher='CanDesk contributors';
+        InstallLocation=$loc; DisplayIcon=($loc+'\CanDesk.exe'); UninstallString=('"'+$loc+'\Uninstall.exe"')
     }
     foreach ($name in $values.Keys) { $null=New-ItemProperty -LiteralPath $key -Name $name -PropertyType String -Value $values[$name] }
     foreach ($name in @('NoModify','NoRepair','OptionsPreferenceSchema','DesktopShortcutPreference')) {
@@ -1100,7 +1100,7 @@ try {
 $many=[Collections.Generic.List[string]]::new()
 try {
     foreach ($n in 1..65) {
-        $key=Join-Path $regRoot "RadarDesk-0.0.$n-preview"
+        $key=Join-Path $regRoot "CanDesk-0.0.$n-preview"
         if (Test-Path -LiteralPath $key) { throw "Registry bound fixture collision: $key" }
         $null=New-Item -Path $key
         $many.Add($key)
@@ -1133,7 +1133,7 @@ if ($nextEntry.InstallLocation -ine $priorNew -or
     $nextEntry.OptionsPreferenceSchema -ne 1 -or $nextEntry.DesktopShortcutPreference -ne 0 -or
     (Get-Item -LiteralPath $reg).GetValueKind('DesktopShortcutPreference') -ne [Microsoft.Win32.RegistryValueKind]::DWord -or
     (Test-Path -LiteralPath $desktop) -or
-    [RDWideShortcut]::Read($shortcut).TargetPath -ine (Join-Path $priorNew 'RadarDesk.exe')) {
+    [RDWideShortcut]::Read($shortcut).TargetPath -ine (Join-Path $priorNew 'CanDesk.exe')) {
     throw 'Actual inherited installation did not preserve editable path/desktop selection.'
 }
 Assert-PortableFileSet $priorNew ($owned + @('NSIS-LICENSE.txt','Uninstall.exe','installed.marker'))

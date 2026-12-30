@@ -8,7 +8,6 @@
 #include <QLineEdit>
 #include <QSpinBox>
 #include <QComboBox>
-#include <QCheckBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QPlainTextEdit>
@@ -25,8 +24,8 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     auto *l = new QVBoxLayout(this);
     l->setContentsMargins(7, 7, 7, 7);
     auto *warning = new QLabel(QStringLiteral(
-        "真实串口 · 默认 RX-only。打开端口可能由 OS/驱动改变 RTS/DTR 并复位目标；仅在隔离台架操作。"
-        "最多 8 路，无扫描/自动连接/重连。发送须逐端口显式开放后再解锁；无流控。"));
+        "真实串口 · 连接后可手动发送。打开端口可能由 OS/驱动改变 RTS/DTR 并复位目标。"
+        "最多 8 路，无扫描/自动连接/重连。无流控。"));
     warning->setWordWrap(true);
     warning->setProperty("rdRole", "pill");
     warning->setProperty("rdState", "warning");
@@ -55,10 +54,6 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     p->addWidget(parity_);
     p->addWidget(stop_);
     f->addRow(QStringLiteral("数据位 / 校验 / 停止位"), params);
-    allowTx_ = new QCheckBox(QStringLiteral("本次打开允许 TX（仍需单独解锁）"));
-    allowTx_->setObjectName("serialAllowTx");
-    allowTx_->setChecked(false);
-    f->addRow(QStringLiteral("打开模式"), allowTx_);
     l->addLayout(f);
     auto *bar = new QHBoxLayout;
     open_ = new QPushButton(QStringLiteral("确认新增端口"));
@@ -91,11 +86,8 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
     table_->setMinimumHeight(130);
     l->addWidget(table_, 1);
     auto *txBar = new QHBoxLayout;
-    armTx_ = new QPushButton(QStringLiteral("解锁所选 TX"));
-    armTx_->setObjectName("serialArmTx");
     stopTx_ = new QPushButton(QStringLiteral("停止所选 TX"));
     stopTx_->setObjectName("serialStopTx");
-    txBar->addWidget(armTx_);
     txBar->addWidget(stopTx_);
     txBar->addStretch();
     l->addLayout(txBar);
@@ -145,7 +137,6 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
         close_->setEnabled(registry_.activeSources().contains(selectedSource()));
         refreshTxControls();
     });
-    connect(armTx_, &QPushButton::clicked, this, &SerialPanel::armSelectedTx);
     connect(stopTx_, &QPushButton::clicked, this, [this] { registry_.stopTx(selectedSource()); });
     connect(sendTx_, &QPushButton::clicked, this, &SerialPanel::sendSelectedTx);
     connect(txInput_, &QLineEdit::textChanged, this, &SerialPanel::refreshTxControls);
@@ -165,7 +156,7 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
             row.generation = registry_.generation(source);
             row.bytes = 0;
             row.tx = registry_.txStatus(source);
-            row.status = row.tx.capable ? QStringLiteral("RX / TX 锁定") : QStringLiteral("REAL RX-only");
+            row.status = row.tx.capable ? QStringLiteral("RX / TX 可用") : QStringLiteral("REAL RX-only");
         } else {
             if (registered_.remove(source) && hub_)
                 hub_->endExternalSerial(source);
@@ -187,7 +178,7 @@ SerialPanel::SerialPanel(rd::EventHub *h, QWidget *parent) : QWidget(parent), hu
         const auto old = row.tx;
         row.tx = registry_.txStatus(source);
         refreshTxControls();
-        if (old.armed != row.tx.armed || old.capable != row.tx.capable ||
+        if (old.capable != row.tx.capable ||
             bool(old.pendingBytes || old.inFlightBytes) != bool(row.tx.pendingBytes || row.tx.inFlightBytes))
             emit stateChanged();
     });
@@ -333,17 +324,16 @@ SerialRxConfig SerialPanel::formDraft() const {
     draft.dataBits=bits_->currentText().toInt();
     draft.parity=parity_->currentText().at(0);
     draft.stopBits=stop_->currentText().toInt();
-    // Port identity and physical TX opt-in never belong to the persisted draft.
+    // Port identity and port access mode never belong to the persisted draft.
     draft.allowTx=false;
     return draft;
 }
 void SerialPanel::setFormDraft(const SerialRxConfig &draft){
-    QSignalBlocker baudBlock(baud_),bitsBlock(bits_),parityBlock(parity_),stopBlock(stop_),txBlock(allowTx_);
+    QSignalBlocker baudBlock(baud_),bitsBlock(bits_),parityBlock(parity_),stopBlock(stop_);
     baud_->setValue(draft.baud);
     bits_->setCurrentText(QString::number(draft.dataBits));
     parity_->setCurrentText(QString(draft.parity));
     stop_->setCurrentText(QString::number(draft.stopBits));
-    allowTx_->setChecked(false);
 }
 void SerialPanel::storeFormDraft(){
     if(!workspaceManaged_||!workspaceSources_.contains(workspaceSelection_))return;
@@ -400,8 +390,8 @@ bool SerialPanel::sendWorkspaceBytes(const QString &source, quint64 generation, 
     if(!generation||!registered_.contains(source)||registry_.generation(source)!=generation)
         return reject(QStringLiteral("UART 连接已变化或未连接；请重新确认。"));
     const auto tx=registry_.txStatus(source);
-    if(!tx.capable||!tx.armed)
-        return reject(QStringLiteral("所选真实 UART 尚未显式授权发送。"));
+    if(!tx.capable)
+        return reject(QStringLiteral("所选真实 UART 当前不可发送。"));
     if(!registry_.enqueueTx(source,bytes,error))return false;
     lastMessage_=source+QStringLiteral(" · %1 字节已排队，等待驱动确认").arg(bytes.size());
     refresh();
@@ -424,7 +414,7 @@ void SerialPanel::openPort() {
     c.dataBits = bits_->currentText().toInt();
     c.parity = parity_->currentText().at(0);
     c.stopBits = stop_->currentText().toInt();
-    c.allowTx = allowTx_->isChecked();
+    c.allowTx = true;
     const QString source = SerialRegistry::sourceForPort(c.port);
     const auto workspaceRevision=workspaceRevision_;
     if(workspaceManaged_&&(source.isEmpty()||!workspaceAllows(source)||source!=workspaceSelection_)){
@@ -441,13 +431,10 @@ void SerialPanel::openPort() {
         return;
     }
     if (QMessageBox::question(
-            this, c.allowTx ? QStringLiteral("真实串口 RX/TX 能力") : QStringLiteral("真实串口 RX-only"),
-            QStringLiteral("打开 %1 可能改变 RTS/DTR 并复位设备。确认台架隔离安全、端口正确。%2")
-                .arg(source, c.allowTx ? QStringLiteral("此连接允许后续单独解锁真实 TX；打开不会发送。")
-                                     : QStringLiteral("仅接收，不会发送。")),
+            this, QStringLiteral("打开真实串口"),
+            QStringLiteral("打开 %1 可能改变 RTS/DTR 并复位设备。连接后可手动发送，打开时不会发送。").arg(source),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
-    allowTx_->setChecked(false); // Each new open requires fresh explicit opt-in.
     if (!hub_ || hub_->replayMode() || activeSources().size()>=8 || activeSources().contains(source))
         return;
     if(workspaceManaged_&&(workspaceRevision_!=workspaceRevision||!workspaceAllows(source)||
@@ -489,9 +476,9 @@ void SerialPanel::stopAllSerialTx() {
     registry_.stopAllTx();
     refresh();
 }
-bool SerialPanel::anyTxArmed() const {
+bool SerialPanel::anyTxAvailable() const {
     for (const auto &source : activeSources())
-        if (registry_.txStatus(source).armed)
+        if (registry_.txStatus(source).capable)
             return true;
     return false;
 }
@@ -503,31 +490,10 @@ bool SerialPanel::hasPendingSerialTx() const {
     }
     return false;
 }
-void SerialPanel::armSelectedTx() {
-    const QString source = selectedSource();
-    const auto current = registry_.txStatus(source);
-    const auto generation = registry_.generation(source);
-    const auto workspaceRevision=workspaceRevision_;
-    if (!hub_ || hub_->replayMode() || !workspaceAllows(source) || !generation || !current.capable || current.armed)
-        return;
-    if (QMessageBox::question(this, QStringLiteral("解锁真实串口 TX"),
-                             QStringLiteral("对 %1 解锁真实发送。仅限已确认隔离台架。"
-                                            "写入可能立即影响连接设备；驱动确认不等于设备执行。"
-                                            "确认端口与命令后再手动发送。").arg(source),
-                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-        return;
-    if (!hub_ || hub_->replayMode() || registry_.generation(source) != generation ||
-        selectedSource() != source || workspaceRevision_!=workspaceRevision || !workspaceAllows(source))
-        return;
-    QString error;
-    if (!registry_.armTx(source, &error))
-        lastMessage_ = error;
-    refresh();
-}
 void SerialPanel::sendSelectedTx() {
     if(workspaceManaged_)return; // Managed bytes come only from the bound UART widget.
     const auto source = selectedSource();
-    if (!hub_ || hub_->replayMode() || !registry_.txStatus(source).armed)
+    if (!hub_ || hub_->replayMode() || !registry_.txStatus(source).capable)
         return;
     QByteArray bytes;
     QString error;
@@ -541,22 +507,22 @@ void SerialPanel::sendSelectedTx() {
 }
 void SerialPanel::refreshTxControls() {
     const auto source = selectedSource();
-    const auto status = activeSources().contains(source) ? registry_.txStatus(source) :
-                                                           rows_.value(source).tx;
+    const bool connected = activeSources().contains(source);
+    const auto status = connected ? registry_.txStatus(source) : rows_.value(source).tx;
+    const bool writable = connected && status.capable;
     const bool live = hub_ && !hub_->replayMode();
     QByteArray payload;
     QString error;
     const bool valid = parseSerialPayload(txInput_->text(), txFormat_->currentIndex() == 1,
                                           txSuffix_->currentData().toByteArray(), &payload, &error);
-    armTx_->setEnabled(live && workspaceAllows(source) && status.capable && !status.armed && !status.inFlightBytes);
-    stopTx_->setEnabled(activeSources().contains(source) &&
-                        (status.armed || status.pendingBytes || status.inFlightBytes));
-    sendTx_->setEnabled(!workspaceManaged_ && live && status.armed && valid);
+    stopTx_->setEnabled(connected &&
+                        (status.pendingBytes || status.inFlightBytes));
+    sendTx_->setEnabled(!workspaceManaged_ && live && writable && valid);
     txStatus_->setText(QStringLiteral("%1 · %2 · 排队 %3B / 待确认 %4B / 驱动确认 %5B · %6%7")
                            .arg(source.isEmpty() ? QStringLiteral("未选择端口") : source,
                                 !live ? QStringLiteral("回放禁用") :
-                                status.armed ? QStringLiteral("真实 TX 已解锁") :
-                                status.capable ? QStringLiteral("TX 锁定") : QStringLiteral("RX-only / 未连接"))
+                                writable ? QStringLiteral("真实 TX 可用") :
+                                QStringLiteral("RX-only / 未连接"))
                            .arg(status.pendingBytes)
                            .arg(status.inFlightBytes)
                            .arg(status.bytesWritten)
@@ -573,7 +539,6 @@ void SerialPanel::refresh() {
     const bool configured=!workspaceManaged_||(!workspaceSelection_.isEmpty()&&workspaceAllows(workspaceSelection_)&&
                                                  !active.contains(workspaceSelection_));
     open_->setEnabled(active.size() < 8 && hub_ && !hub_->replayMode() && configured);
-    allowTx_->setEnabled(configured&&hub_&&!hub_->replayMode());
     const bool editable=!workspaceManaged_||(!workspaceSelection_.isEmpty()&&
                                    workspaceAllows(workspaceSelection_)&&!active.contains(workspaceSelection_));
     baud_->setEnabled(editable);
@@ -584,8 +549,8 @@ void SerialPanel::refresh() {
     closeAll_->setEnabled(!active.isEmpty());
     status_->setText(QStringLiteral("%1 · %2/8 路真实串口 · %3")
                          .arg(!hub_ || hub_->replayMode() ? QStringLiteral("回放禁用真实串口")
-                                                          : anyTxArmed() ? QStringLiteral("REAL SERIAL · TX 已解锁")
-                                                                         : QStringLiteral("REAL SERIAL · RX / TX 锁定"))
+                                                          : anyTxAvailable() ? QStringLiteral("REAL SERIAL · TX 可用")
+                                                                         : QStringLiteral("REAL SERIAL · 未连接"))
                          .arg(active.size())
                          .arg(lastMessage_.isEmpty() ? QStringLiteral("显式打开，默认关闭") : lastMessage_));
     QSignalBlocker b(table_);
@@ -597,8 +562,7 @@ void SerialPanel::refresh() {
         if (active.contains(keys[i])) {
             r.bytes = registry_.bytesReceived(keys[i]);
             r.tx = registry_.txStatus(keys[i]);
-            r.status = r.tx.armed ? QStringLiteral("TX 已解锁") :
-                       r.tx.capable ? QStringLiteral("RX / TX 锁定") : QStringLiteral("REAL RX-only");
+            r.status = r.tx.capable ? QStringLiteral("TX 可用") : QStringLiteral("REAL RX-only");
         }
         QStringList cells = {keys[i], r.settings, QString::number(r.generation), QString::number(r.bytes),
                              QString::number(r.tx.bytesWritten), r.status};

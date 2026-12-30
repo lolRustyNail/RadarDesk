@@ -14,14 +14,14 @@ if (!(Test-Path (Join-Path $QtPrefix "lib/cmake/Qt6/Qt6Config.cmake"))) {
 $QtPrefix = (Resolve-Path -LiteralPath $QtPrefix).Path
 $BuildDir = "build-msvc"
 if($DisableZlgRx -and ($EnableZlgRx -or $ZlgSdkRoot)) { throw 'Do not combine -DisableZlgRx with an enable/override option.' }
-$ZlgArgs = @('-DRADARDESK_ENABLE_ZLG_RX=ON', "-DRADARDESK_ZLG_SDK_ROOT=$Root/third_party/zlg/200u-x64")
+$ZlgArgs = @('-DCANDESK_ENABLE_ZLG_RX=ON', "-DCANDESK_ZLG_SDK_ROOT=$Root/third_party/zlg/200u-x64")
 if($DisableZlgRx) {
     $BuildDir = "build-msvc-no-zlg"
-    $ZlgArgs = @('-DRADARDESK_ENABLE_ZLG_RX=OFF')
+    $ZlgArgs = @('-DCANDESK_ENABLE_ZLG_RX=OFF')
 } elseif($ZlgSdkRoot) {
     $ZlgSdkRoot = (Resolve-Path -LiteralPath $ZlgSdkRoot).Path
     $BuildDir = "build-msvc-zlg-rx"
-    $ZlgArgs = @('-DRADARDESK_ENABLE_ZLG_RX=ON', "-DRADARDESK_ZLG_SDK_ROOT=$ZlgSdkRoot")
+    $ZlgArgs = @('-DCANDESK_ENABLE_ZLG_RX=ON', "-DCANDESK_ZLG_SDK_ROOT=$ZlgSdkRoot")
 }
 $PreviousPath = $env:Path
 $PreviousPluginPath = $env:QT_PLUGIN_PATH
@@ -49,10 +49,10 @@ try {
         throw "Tests failed."
     }
     if ($Deploy) {
-        & (Join-Path $QtPrefix "bin/windeployqt.exe") --release "$BuildDir/bin/Release/RadarDesk.exe"
+        & (Join-Path $QtPrefix "bin/windeployqt.exe") --release "$BuildDir/bin/Release/CanDesk.exe"
         if ($LASTEXITCODE -ne 0) { throw "windeployqt failed." }
     }
-    Write-Host "RadarDesk: $BuildDir/bin/Release/RadarDesk.exe"
+    Write-Host "CanDesk: $BuildDir/bin/Release/CanDesk.exe"
     if (!$DisableZlgRx) { Write-Host "Verified app-local 200U runtime staged. Device driver and Microsoft VC++ 2013 x64 remain system prerequisites. No device was opened." }
 } finally {
     $env:Path = $PreviousPath

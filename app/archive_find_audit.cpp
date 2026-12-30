@@ -416,7 +416,7 @@ int runArchiveFindAudit(MainWindow &w, const QString &screens) {
     // fixture genuinely malformed; a structurally valid replacement could
     // legitimately validate as a different archive after explicit open.
     QFile malformed(corrupt);
-    const QByteArray bad = "not a RadarDesk header\n";
+    const QByteArray bad = "not a CanDesk header\n";
     if (!check(malformed.open(QIODevice::WriteOnly|QIODevice::Truncate) && malformed.write(bad)==bad.size(),
                "make only the synthetic damaged fixture invalid for full reopening")) return 1;
     malformed.close();

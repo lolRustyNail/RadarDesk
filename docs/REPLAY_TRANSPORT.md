@@ -13,7 +13,7 @@
 
 ## 真实设备优先工作区回归
 
-`RadarDesk --replay-transport-audit --window-size 1366x768 --theme light` 以及设置 `QT_SCALE_FACTOR=1.25`、`RADARDESK_EXPECT_COMPACT_REPLAY=1` 后的 `--window-size 900x520 --font-size 11 --theme dark` 路径使用临时合成 DBC 与原始 RX 记录。审计覆盖实际窗口/控件矩形，最近 Watch 与历史游标的区分、书签前后定位、拖动和键盘跳转、速度/播放/暂停、经原生控件打开的完整 CSV 保存流程、原始文件哈希及 TX 锁定。可附加 `--screenshot-dir` 保存实际窗口；测试模式使用 Qt 文件对话框而不调用系统外壳。没有真实设备或 TX 写入。
+`CanDesk --replay-transport-audit --window-size 1366x768 --theme light` 以及设置 `QT_SCALE_FACTOR=1.25`、`RADARDESK_EXPECT_COMPACT_REPLAY=1` 后的 `--window-size 900x520 --font-size 11 --theme dark` 路径使用临时合成 DBC 与原始 RX 记录。审计覆盖实际窗口/控件矩形，最近 Watch 与历史游标的区分、书签前后定位、拖动和键盘跳转、速度/播放/暂停、经原生控件打开的完整 CSV 保存流程、原始文件哈希及 TX 锁定。可附加 `--screenshot-dir` 保存实际窗口；测试模式使用 Qt 文件对话框而不调用系统外壳。没有真实设备或 TX 写入。
 
 最终集成实际 1366×768 light **27/27**、900×520 dark 125%/11pt **32/32**（含真实截图验证），均 exit 0。120 个合成 CAN RX 严格回放；历史同帧 #21 解码 25%，最新 Watch 为最后原始 RX 解码 50%，两者保持独立。宽工作区栏 859×34 逻辑 px，所有直接控件可见；同一个最小窗口同时开左资源树和右 Watch 时，栏只有 357×73 px，因此采用完整两行（滑条 245px），不应该强塞一行。仅隐藏资源树时栏 595×39 px 为完整紧凑单行，隐两侧后按原宽态呈现；恢复两侧再回到两行，不动回放精确位置或原 DBC provenance 提示。所有控件通过实际主窗口祖先剪裁和互不覆盖检查，原生菜单/键盘定位均使用同一功能实现。
 

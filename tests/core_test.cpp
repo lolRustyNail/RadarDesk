@@ -183,6 +183,6 @@ int main(int argc, char **argv) {
     CHECK(hub.droppedCount() == 104);
     CHECK(hub.totalCount() == 4200);
     CHECK(hub.snapshot().size() == 4200);
-    qInfo().noquote() << (failures ? "FAIL" : "PASS") << "RadarDesk mock core checks, failures:" << failures;
+    qInfo().noquote() << (failures ? "FAIL" : "PASS") << "CanDesk mock core checks, failures:" << failures;
     return failures ? 1 : 0;
 }

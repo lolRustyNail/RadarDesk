@@ -277,7 +277,7 @@ SessionInfo SessionCatalog::inspect(const QString &input) {
     if (h["type"].toString() != "radardesk" || (s.schema != 1 && s.schema != 2) ||
         !((source == "mock" && (canMode.isEmpty() || canMode == "mock")) ||
           (s.schema == 2 && source == "mixed" && (canMode == "mock" || canMode == "physical-rx" || canMode == "physical-active"))))
-        return status(SessionStatus::Invalid, QStringLiteral("不是当前支持的 RadarDesk 会话格式。"));
+        return status(SessionStatus::Invalid, QStringLiteral("不是当前支持的 CanDesk 会话格式。"));
     if (h.contains("config") &&
         (!h["config"].isObject() ||
          QJsonDocument(h["config"].toObject()).toJson(QJsonDocument::Compact).size() > ConfigLimit))

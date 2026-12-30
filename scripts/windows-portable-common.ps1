@@ -83,7 +83,7 @@ function Assert-PortableManifest([string]$Folder) {
 }
 function Assert-PortableContents([string]$Folder) {
     $files = @(Get-PortableTreeFiles $Folder | Sort-Object)
-    $required = @('RadarDesk.exe','SHA256SUMS.txt') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys) + @($PortableZlgHashes.Keys)
+    $required = @('CanDesk.exe','SHA256SUMS.txt') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys) + @($PortableZlgHashes.Keys)
     foreach ($name in $required) {
         if ($name -cnotin $files) { throw "Missing package file: $name" }
     }
@@ -116,7 +116,7 @@ function Assert-PortableContents([string]$Folder) {
 }
 
 function Assert-PortableTlsEvidence([string]$Text, [string]$Folder) {
-    if ($Text -notmatch 'RADARDESK UPDATE TLS\s+"?schannel"?\s+PASS') {
+    if ($Text -notmatch 'CANDESK UPDATE TLS\s+"?schannel"?\s+PASS') {
         throw "Native Schannel TLS probe did not pass: $Text"
     }
     $expected = [IO.Path]::GetFullPath((Join-Path $Folder 'tls/qschannelbackend.dll')).Replace('\','/')

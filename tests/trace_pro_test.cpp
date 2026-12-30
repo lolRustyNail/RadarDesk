@@ -251,6 +251,16 @@ int main(int argc, char **argv) {
     bulkHub.eventBatch({ev(10002, 10002, 10002, 0x300, QByteArray("B"))});
     check(value(bm, 10002, 9).toULongLong() == 10000 && value(bm, 10002, 8, MaskRole).toULongLong() == 1,
           "incremental aggregate changes and rolling stats");
+    // A delimiter in the source must not shift the channel boundary. BRS and
+    // ESI may change on the latest representative without creating a new group.
+    auto firstKey = ev(10003, 1, 10003, 0x301, "A", "bus|0", "src");
+    auto secondKey = ev(10004, 1, 10004, 0x301, "B", "0", "src|bus");
+    auto nextKey = ev(10005, 2, 10005, 0x301, "C", "bus|0", "src");
+    nextKey.can.brs = nextKey.can.esi = true;
+    bulkHub.eventBatch({firstKey, secondKey, nextKey});
+    check(bm->rowCount() == 3 && value(bm, 10004, 9).toInt() == 1 &&
+              value(bm, 10005, 9).toInt() == 2 && value(bm, 10005, 15).toString() == "2.000",
+          "structured group keys preserve source boundaries and changing FD flags");
     // Opposite arrival and ID order, then a new payload for the earlier ID.
     // A grouped table that still sorts by arrival passes row-count checks but jumps here.
     EventHub monitored;

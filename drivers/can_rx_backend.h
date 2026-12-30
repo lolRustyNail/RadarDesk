@@ -6,7 +6,7 @@
 #include <memory>
 
 namespace rd::drivers {
-// Original RadarDesk boundary: listen-only defaults, explicit ActiveBench mode.
+// Original CanDesk boundary: listen-only defaults, explicit ActiveBench mode.
 // No vendor structs or SDK binaries in this interface.
 enum class CanBusMode { ListenOnly = 0, ActiveBench = 1 };
 enum class RxTermination { Preserve = 0, Disable = 1, Enable = 2 };

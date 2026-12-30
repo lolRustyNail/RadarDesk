@@ -13,7 +13,7 @@
 using namespace rd;
 int main(int argc,char **argv) {
     QCoreApplication app(argc,argv);
-    app.setApplicationName("RadarDeskCaptureContractTest");
+    app.setApplicationName("CanDeskCaptureContractTest");
     int failed=0, passed=0;
     const auto check=[&](bool ok,const char *name) { qInfo().noquote()<<(ok?"PASS":"FAIL")<<name;ok?++passed:++failed; };
     const auto wait=[&](int ms) { QElapsedTimer timer;timer.start();do {app.processEvents();QThread::msleep(1);}while(timer.elapsed()<ms); };

@@ -62,6 +62,8 @@ void check(bool success, const char *msg) {
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     rd::theme::apply(app);
+    check(!QPixmap(":/brand/CanDesk.png").isNull() && app.windowIcon().pixmap(256, 256).width() == 256,
+          "embedded CanDesk application icon is available at desktop resolution");
     auto t = rd::theme::tokens();
     check(contrast(t.text, t.surface) >= 4.5, "main text contrast on white");
     check(contrast(t.secondary,t.chrome)>=4.5,"secondary text contrast on chrome");
@@ -109,7 +111,7 @@ int main(int argc, char **argv) {
     rd::theme::decorate(&action, "play", "Start simulation", rd::theme::Tone::Success);
     check(!action.icon().isNull() && action.toolTip() == "Start simulation", "action icon and tooltip");
     QMainWindow w;
-    w.setWindowTitle("RadarDesk / Theme QA");
+    w.setWindowTitle("CanDesk / Theme QA");
     w.menuBar()->addMenu(QStringLiteral("项目"));
     auto *bar = w.addToolBar("Workbench");
     bar->setObjectName("mainToolbar");

@@ -1,6 +1,6 @@
 # 录制开始时的 DBC 溯源（仅元数据）
 
-回放历史 CAN 原始帧时，当前项目 DBC 的文件名即使完全相同，定义仍可能不同，物理值可能改变。RadarDesk 在新原始记录的既有 schema 2 `config` 中补充可选 `dbcProvenanceAtStart`：
+回放历史 CAN 原始帧时，当前项目 DBC 的文件名即使完全相同，定义仍可能不同，物理值可能改变。CanDesk 在新原始记录的既有 schema 2 `config` 中补充可选 `dbcProvenanceAtStart`：
 
 ```json
 {
@@ -19,7 +19,7 @@
 - 指纹不可用则明确 `unknown`。新版已知没有 DBC 为 `unmapped`。旧会话没有有效指纹、算法未知、字段类型/长度/内容不合法或有歧义则显示“未知/无法比较”，不会猜测旧定义，也不会阻止一个本来有效的原始记录严格回放。两个通道独立处理。
 - 正常回放的 DBC 信号字典、选定精确 CAN 原始事件的 Inspector 和回放工具栏提示提供开始时与当前映射的匹配、不匹配、两者未映射及未知状态。字典/工具栏提示可读完整哈希。只展示差异；仍由用户明确加载当前 DBC，始终以当前映射解码；不能自动加载历史路径/定义。回放保持 TX 锁定。
 - 记录元数据只在开始时取一次快照。若录制进行中有合法 DBC 更换，**旧快照不会被改写，更不会宣称全程使用同一版本**。恢复前缀的源完整性仍未知（原始 metadata 亦非签名）；派生故障片段没有有效开始指纹则保持未知。退出回放即移除比较标签，不改变项目 DBC。
-- 回归入口：`RadarDesk --dbc-provenance-audit --window-size 1366x768 --theme light`；125% 暗色：`QT_SCALE_FACTOR=1.25 RadarDesk --dbc-provenance-audit --window-size 1366x768 --theme dark --font-size 11`。两者均只使用临时、完全合成的 DBC 与 RX 文件。CMake 登记独立 native CTest 两项，另外仍保留原来 `dbc_browser_tests`。可明确指定 `--screenshot-dir <dir>` 获得真实 Qt 差异截图。软件测试不代表真实硬件验证。
+- 回归入口：`CanDesk --dbc-provenance-audit --window-size 1366x768 --theme light`；125% 暗色：`QT_SCALE_FACTOR=1.25 CanDesk --dbc-provenance-audit --window-size 1366x768 --theme dark --font-size 11`。两者均只使用临时、完全合成的 DBC 与 RX 文件。CMake 登记独立 native CTest 两项，另外仍保留原来 `dbc_browser_tests`。可明确指定 `--screenshot-dir <dir>` 获得真实 Qt 差异截图。软件测试不代表真实硬件验证。
 
 ## 本次云端恢复后的实际验证
 

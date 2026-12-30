@@ -236,11 +236,16 @@ void installWorkspaceTitle(QMainWindow *window) {
     if (integrated) window->setWindowFlag(Qt::FramelessWindowHint);
     auto *menu = window->menuBar();
     if (integrated) menu->setNativeMenuBar(false);
-    auto *wordmark = new QLabel(QStringLiteral("RadarDesk"),menu);
+    auto *wordmark = new QLabel(QStringLiteral("CanDesk"),menu);
     wordmark->setObjectName("workbenchWordmark");
     wordmark->setAttribute(Qt::WA_TransparentForMouseEvents);
     theme::setRole(wordmark,"section");
-    wordmark->setContentsMargins(10,0,14,0);
+    wordmark->setMinimumHeight(20);
+    wordmark->setContentsMargins(31,0,10,0);
+    auto *mark = new QLabel(wordmark);
+    mark->setPixmap(theme::appIcon().pixmap(QSize(18,18), window->devicePixelRatioF()));
+    mark->setGeometry(7,0,18,qMax(20,wordmark->sizeHint().height()));
+    mark->setAlignment(Qt::AlignCenter);
     menu->setCornerWidget(wordmark,Qt::TopLeftCorner);
     if (integrated) new WorkspaceFrame(window);
 }

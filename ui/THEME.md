@@ -1,4 +1,4 @@
-# RadarDesk v0.6 native workspace style
+# CanDesk v0.6 native workspace style
 
 An independent light/dark engineering workbench with flat navigation, subtle separators, selectable native tables and compact typography. The neutral surfaces prioritize dense trace data; blue is reserved for selection and a primary action, teal for success, amber for warnings, and red for danger. No third-party visual assets or product logos are included.
 

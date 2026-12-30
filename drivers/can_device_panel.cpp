@@ -53,10 +53,10 @@ QString terminationName(RxTermination term){
     return QStringLiteral("无效");
 }
 QString cleanupRestartAction(){
-    return QStringLiteral("设备资源未释放，请重启 RadarDesk。");
+    return QStringLiteral("设备资源未释放，请重启 CanDesk。");
 }
 QString cleanupRestartHint(){
-    return QStringLiteral("Device resources not released. Restart RadarDesk.");
+    return QStringLiteral("Device resources not released. Restart CanDesk.");
 }
 bool platformSupportsRealCan(){
 #if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
@@ -89,7 +89,6 @@ CanDevicePanel::CanDevicePanel(EventHub *hub,QWidget *parent, CanRxController::B
     mode_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);mode_->setMinimumContentsLength(8);
     devRow->addRow(QStringLiteral("工作模式"),mode_);
     cfg->addLayout(devRow);
-    modeWarning_=textLabel(QString(),configWidget_);modeWarning_->setObjectName("canModeWarning");cfg->addWidget(modeWarning_);
     for(int n=0;n<2;++n){
         auto &ch=channels_[n];auto *card=new QFrame(configWidget_);theme::setRole(card,"card");
         auto *cardLayout=new QVBoxLayout(card);cardLayout->setContentsMargins(8,6,8,6);cardLayout->setSpacing(5);
@@ -357,7 +356,7 @@ void CanDevicePanel::startReceive(){
     clearLocalError();
     QString detail;
     if(!inspectZlgWorkingDirectory(&reason)){
-        localError_=QStringLiteral("工作目录无效，请重新启动 RadarDesk。");
+        localError_=QStringLiteral("工作目录无效，请重新启动 CanDesk。");
     }else if(!inspectZlgDeployment(config.sdkLibraryPath,&detail,&reason)){
         localError_=QStringLiteral("设备文件校验失败，详见诊断信息。");
     }else if(!inspectZlgSystemRuntime(&reason)){
@@ -389,8 +388,6 @@ void CanDevicePanel::refresh(){
     const auto s=controller_->state();
     modeBadge_->setText(stateText());
     theme::setState(modeBadge_,s==CanRxState::Fault?"danger":isReceiving()?(liveActive?"warning":"success"):"info");
-    modeWarning_->setText(QStringLiteral("仅限隔离台架；正常模式可能参与 ACK 和错误处理。"));
-    theme::setState(modeWarning_,"warning");modeWarning_->setVisible(requestedActive);
     start_->setText(requestedActive?QStringLiteral("连接（正常模式）"):QStringLiteral("连接（只听模式）"));
     stop_->setText(s==CanRxState::Opening?QStringLiteral("取消连接"):QStringLiteral("断开"));
     theme::setRole(start_,requestedActive?"danger":"primary");refreshTheme();

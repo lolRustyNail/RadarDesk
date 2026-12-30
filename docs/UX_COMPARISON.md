@@ -1,12 +1,12 @@
-# RadarDesk v0.4 · 专业总线工具对标与交互设计检查单
+# CanDesk v0.4 · 专业总线工具对标与交互设计检查单
 
-**依据**：ZLG ZXDoc 官方产品信息/视频说明；Vector CANoe 官方功能矩阵、教学截图及 Quick Tip；RadarDesk v0.3.0 已发布源码与原生截图。本文区分可核实的竞品事实、自家当前实现和下一步设计建议。不复制竞品界面、图标、品牌或素材。未安装或实测竞品，无真实 ZLG CAN 硬件测试。
+**依据**：ZLG ZXDoc 官方产品信息/视频说明；Vector CANoe 官方功能矩阵、教学截图及 Quick Tip；CanDesk v0.3.0 已发布源码与原生截图。本文区分可核实的竞品事实、自家当前实现和下一步设计建议。不复制竞品界面、图标、品牌或素材。未安装或实测竞品，无真实 ZLG CAN 硬件测试。
 
 ## 1. 对标结论
 
-RadarDesk 已不是简单的两个终端拼屏；基础工程结构、真实串口接收、模拟 CAN、独立控制台和日志、DBC、会话、回放、故障书签均有积累。最值得补的是专业 Trace（报文名称、周期、变化、差异）、清楚的分析及统计视图、信号图的工程单位，以及主次分明的工作区。**不要为了像 CANoe 而把大型整车仿真、标定/刷写等复杂模块塞进首屏。** CAN 仍为 Mock，不把真实总线未测指标展示成实测。
+CanDesk 已不是简单的两个终端拼屏；基础工程结构、真实串口接收、模拟 CAN、独立控制台和日志、DBC、会话、回放、故障书签均有积累。最值得补的是专业 Trace（报文名称、周期、变化、差异）、清楚的分析及统计视图、信号图的工程单位，以及主次分明的工作区。**不要为了像 CANoe 而把大型整车仿真、标定/刷写等复杂模块塞进首屏。** CAN 仍为 Mock，不把真实总线未测指标展示成实测。
 
-| 领域 | ZXDoc 官方可确认 | CANoe 官方可确认 | RadarDesk v0.3.0 现状（源码/截图） | 推荐 v0.4 |
+| 领域 | ZXDoc 官方可确认 | CANoe 官方可确认 | CanDesk v0.3.0 现状（源码/截图） | 推荐 v0.4 |
 |---|---|---|---|---|
 | 报文 Trace | 原始帧、数据库解释，时间/通道/ID/数据筛选 [Z1] | Trace 表中时间、通道、ID、符号名、方向、DLC、数据；事件详情、差异和统计 [V1][V2][V3] | 时间顺序/汇总、ID数值范围和HEX通配、跟随/暂停、列设置、原始CSV；已有 15 列，无符号名和可见周期列 | **P0** 符号名、间隔/周期、变化高亮、参考帧差异；保留原始数据入口 |
 | 周期与变化 | 官方公开功能表确认总线统计及定时发送；**未核实**某版 Trace 的具体周期/变化着色 | 官方差异视图示例比较参考事件、当前事件和差值；Trace 统计视图列于矩阵 [V1][V2] | 汇总 Row 存储 interval，但未出现在列定义或 DisplayRole；key未包含epoch | **P0** 按同来源/通道/ID/格式/方向/epoch统计，计数注明保留窗口；时间差、变化和丢失资格 |
@@ -29,10 +29,10 @@ RadarDesk 已不是简单的两个终端拼屏；基础工程结构、真实串�
 
 审阅文件（不使用竞品素材）：
 
-- `screenshots/RadarDesk_V030_Native_Workbench.png`：上方主控制工具条把采集、录制、书签、授权、全部停止、视图创建混排。Trace 筛选+预设+查询占三行；表可见时间/ID/格式等，但名称和周期缺失，而且来源列需要横向滚动。三个文本终端的真实日志区域各只有约2–5行。
-- `screenshots/RadarDesk_V030_Native_CAN_TX.png`：任务表清晰，安全状态诚实；编辑区 CAN ID输入跨整行、帧格式/计划分散，纵向空隙较多。总线任务调试时与 Trace 的切换成本仍存在。
-- `screenshots/RadarDesk_V030_Native_Signal_Scope.png`：接收历史点、游标、图例和实际值可追溯；每信号独立归一化与单位不一致意味着蓝色枚举在连续曲线上频繁竖直跳变，难以直接读出数值。该图并非物理测量值同坐标。
-- `screenshots/RadarDesk_V030_Native_Health.png`、`...Session_Center.png`、`...Replay.png`：有独立软件健康/录制/会话信息。专业化下一步在于让日常 Trace 与统计、故障现场互相定位，而非重复计数和文字说明。
+- `screenshots/CanDesk_V030_Native_Workbench.png`：上方主控制工具条把采集、录制、书签、授权、全部停止、视图创建混排。Trace 筛选+预设+查询占三行；表可见时间/ID/格式等，但名称和周期缺失，而且来源列需要横向滚动。三个文本终端的真实日志区域各只有约2–5行。
+- `screenshots/CanDesk_V030_Native_CAN_TX.png`：任务表清晰，安全状态诚实；编辑区 CAN ID输入跨整行、帧格式/计划分散，纵向空隙较多。总线任务调试时与 Trace 的切换成本仍存在。
+- `screenshots/CanDesk_V030_Native_Signal_Scope.png`：接收历史点、游标、图例和实际值可追溯；每信号独立归一化与单位不一致意味着蓝色枚举在连续曲线上频繁竖直跳变，难以直接读出数值。该图并非物理测量值同坐标。
+- `screenshots/CanDesk_V030_Native_Health.png`、`...Session_Center.png`、`...Replay.png`：有独立软件健康/录制/会话信息。专业化下一步在于让日常 Trace 与统计、故障现场互相定位，而非重复计数和文字说明。
 
 ## 3. v0.4 优先实现与可验收标准
 
@@ -69,4 +69,4 @@ RadarDesk 已不是简单的两个终端拼屏；基础工程结构、真实串�
 - [V4 · Vector CANoe Quick Tip：统一评估信号/帧记录](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)：离线数据、通道数据库、时间偏移与分析窗的游标联动。
 - [V5 · Vector 官方 Logging Format Overview](https://support.vector.com/sys_attachment.do?sys_id=7b55f1b1972e8b906caef6d3f153aff1#page=2)：不同记录格式、在线/离线和功能级文件支持，不能假定所有格式均可在所有操作下读写。
 
-**注意**：ZXDoc 在线手册入口指向 [ZLG 在线文档](https://manual.zlg.cn/web/)，本次公开抓取没有取得详细交互页，故没有宣称其具体颜色、周期字段或操作键一一存在。所有设计建议为 RadarDesk 自己的实现取舍。
+**注意**：ZXDoc 在线手册入口指向 [ZLG 在线文档](https://manual.zlg.cn/web/)，本次公开抓取没有取得详细交互页，故没有宣称其具体颜色、周期字段或操作键一一存在。所有设计建议为 CanDesk 自己的实现取舍。

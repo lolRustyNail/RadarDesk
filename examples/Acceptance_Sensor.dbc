@@ -1,4 +1,4 @@
-VERSION "RadarDesk generic acceptance fixture; not real device data"
+VERSION "CanDesk generic acceptance fixture; not real device data"
 NS_ :
 BS_:
 BU_: DemoHost DemoNode

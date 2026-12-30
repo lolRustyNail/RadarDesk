@@ -29,7 +29,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: RadarDesk-navigation-linux
+          name: CanDesk-navigation-linux
           if-no-files-found: error
           retention-days: 7
           path: build/navigation-captures/
@@ -59,7 +59,7 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: RadarDesk-navigation-windows
+          name: CanDesk-navigation-windows
           if-no-files-found: error
           retention-days: 7
           path: build-msvc/navigation-captures/
@@ -68,14 +68,14 @@ jobs:
       - name: Stage EXE-only artifact and verify launcher
         shell: pwsh
         run: |
-          $artifact = Join-Path $env:RUNNER_TEMP "radardesk-exe-only"
+          $artifact = Join-Path $env:RUNNER_TEMP "candesk-exe-only"
           ./scripts/stage-windows-exe.ps1 -Output $artifact
-          ./tests/windows_launcher_test.ps1 -Launcher "$artifact/Run-RadarDesk.ps1" -Kit "$env:QT_ROOT_DIR" -Scratch "$env:RUNNER_TEMP/radardesk-launcher-probe"
+          ./tests/windows_launcher_test.ps1 -Launcher "$artifact/Run-CanDesk.ps1" -Kit "$env:QT_ROOT_DIR" -Scratch "$env:RUNNER_TEMP/candesk-launcher-probe"
       - name: Check and run launcher in Windows PowerShell 5.1
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $launcher = Join-Path $env:RUNNER_TEMP "radardesk-exe-only/Run-RadarDesk.ps1"
+          $launcher = Join-Path $env:RUNNER_TEMP "candesk-exe-only/Run-CanDesk.ps1"
           & $launcher -QtPrefix "$env:QT_ROOT_DIR" -CheckOnly
           & $launcher -QtPrefix "$env:QT_ROOT_DIR" -OfflineSmoke
       # Never upload an unreviewed pull-request executable as a release artifact.
@@ -83,10 +83,10 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: RadarDesk-windows-x64-exe-only
+          name: CanDesk-windows-x64-exe-only
           if-no-files-found: error
           retention-days: 7
-          path: ${{ runner.temp }}/radardesk-exe-only/
+          path: ${{ runner.temp }}/candesk-exe-only/
       # Additional portable distribution; the separately tested EXE-only
       # artifact above remains unchanged. Never upload staging output unless
       # source/notice, allowlist, fresh extraction and direct native tests pass.
@@ -96,69 +96,69 @@ jobs:
         run: |
           python ./tests/portable_source_test.py
           if ($LASTEXITCODE -ne 0) { throw 'Portable source helper tests failed.' }
-          ./tests/windows_portable_helpers_test.ps1 -Scratch "$env:RUNNER_TEMP/radardesk-portable-helper-probe"
+          ./tests/windows_portable_helpers_test.ps1 -Scratch "$env:RUNNER_TEMP/candesk-portable-helper-probe"
       - name: Stage portable Windows package and corresponding source
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          ./scripts/stage-windows-portable.ps1 -Output "$env:RUNNER_TEMP/radardesk-portable" -QtPrefix "$env:QT_ROOT_DIR"
+          ./scripts/stage-windows-portable.ps1 -Output "$env:RUNNER_TEMP/candesk-portable" -QtPrefix "$env:QT_ROOT_DIR"
       - name: Verify fresh portable archive with no Qt development environment
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          ./tests/windows_portable_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Scratch "$env:RUNNER_TEMP/radardesk-portable-probe"
+          ./tests/windows_portable_test.ps1 -Package "$env:RUNNER_TEMP/candesk-portable" -Scratch "$env:RUNNER_TEMP/candesk-portable-probe"
       - name: Upload tested Windows portable package and corresponding sources
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: RadarDesk-windows-x64-portable
+          name: CanDesk-windows-x64-portable
           if-no-files-found: error
           compression-level: 1
           retention-days: 7
-          path: ${{ runner.temp }}/radardesk-portable/
+          path: ${{ runner.temp }}/candesk-portable/
       - name: Build version-isolated Windows installer from the verified portable payload
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          ./scripts/stage-windows-installer.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Output "$env:RUNNER_TEMP/radardesk-installer" -Scratch "$env:RUNNER_TEMP/radardesk-installer-build"
+          ./scripts/stage-windows-installer.ps1 -Package "$env:RUNNER_TEMP/candesk-portable" -Output "$env:RUNNER_TEMP/candesk-installer" -Scratch "$env:RUNNER_TEMP/candesk-installer-build"
       - name: Verify real Windows install, direct native startup and uninstall preservation
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
-          ./tests/windows_installer_test.ps1 -Package "$env:RUNNER_TEMP/radardesk-portable" -Installer "$env:RUNNER_TEMP/radardesk-installer" -Scratch "$env:RUNNER_TEMP/radardesk-installer-probe"
+          ./tests/windows_installer_test.ps1 -Package "$env:RUNNER_TEMP/candesk-portable" -Installer "$env:RUNNER_TEMP/candesk-installer" -Scratch "$env:RUNNER_TEMP/candesk-installer-probe"
       - name: Upload verified setup and versioned update manifest
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: RadarDesk-windows-x64-installer
+          name: CanDesk-windows-x64-installer
           retention-days: 7
           if-no-files-found: error
-          path: ${{ runner.temp }}/radardesk-installer/
+          path: ${{ runner.temp }}/candesk-installer/
       - name: Retain exact tested portable ZIP for the versioned release
         if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $manifests = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/radardesk-installer" -Filter '*-windows-x64-update.json' -File)
+          $manifests = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/candesk-installer" -Filter '*-windows-x64-update.json' -File)
           if ($manifests.Count -ne 1) { throw 'Missing exact tested installer manifest.' }
           $version = (Get-Content -LiteralPath $manifests[0].FullName -Raw | ConvertFrom-Json).productVersion
           if ($version -cnotmatch '^\d+\.\d+\.\d+-preview$') { throw 'Invalid version.' }
-          $tested = "$env:RUNNER_TEMP/radardesk-portable-probe/portable-test.zip"
-          $dir = "$env:RUNNER_TEMP/radardesk-release-portable"
+          $tested = "$env:RUNNER_TEMP/candesk-portable-probe/portable-test.zip"
+          $dir = "$env:RUNNER_TEMP/candesk-release-portable"
           if (Test-Path -LiteralPath $dir) { throw 'Versioned release ZIP directory already exists.' }
           $null = New-Item -Path $dir -ItemType Directory
-          $copy = Join-Path $dir "RadarDesk-$version-windows-x64-portable.zip"
+          $copy = Join-Path $dir "CanDesk-$version-windows-x64-portable.zip"
           [IO.File]::Copy($tested, $copy, $false)
           if ((Get-FileHash -LiteralPath $tested).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) { throw 'Tested ZIP changed.' }
       - name: Upload exact tested portable ZIP bytes
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: RadarDesk-windows-x64-release-portable
+          name: CanDesk-windows-x64-release-portable
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-          path: ${{ runner.temp }}/radardesk-release-portable/
+          path: ${{ runner.temp }}/candesk-release-portable/
   release:
     # Explicit owner-authorized automatic release of NEW tested main versions.
     # RC, PR, fork and manual runs never receive this job's write permission.
@@ -169,7 +169,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: radardesk-official-main-release
+      group: candesk-official-main-release
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -177,11 +177,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: RadarDesk-windows-x64-installer
+          name: CanDesk-windows-x64-installer
           path: release-input/installer
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: RadarDesk-windows-x64-release-portable
+          name: CanDesk-windows-x64-release-portable
           path: release-input/portable
       - name: Verify three same-run assets, draft and publish one new preview
         env:

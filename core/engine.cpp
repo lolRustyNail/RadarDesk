@@ -1464,7 +1464,7 @@ bool EventHub::writeRecoveredPrefix(const RecoverySource &chosen, int borrowedFd
         pe.error != QJsonParseError::NoError || !originalDoc.isObject() ||
         original["type"].toString() != "radardesk" || original["schema"].toInt(-1) != 2 ||
         !validTraceHeaderMode(original, 2))
-        return fail(error, "Recovery requires a valid RadarDesk schema2 header");
+        return fail(error, "Recovery requires a valid CanDesk schema2 header");
     if (original.contains("config") &&
         (!original["config"].isObject() ||
          QJsonDocument(original["config"].toObject()).toJson(QJsonDocument::Compact).size() > MaxConfigBytes))
@@ -1957,7 +1957,7 @@ EventHub::ReplayArchivePtr EventHub::prepareReplay(const QString &path, QString 
         (h.contains("config") &&
          (!h["config"].isObject() ||
           QJsonDocument(h["config"].toObject()).toJson(QJsonDocument::Compact).size() > MaxConfigBytes))) {
-        fail(error, "Invalid RadarDesk trace header or oversized metadata");
+        fail(error, "Invalid CanDesk trace header or oversized metadata");
         return {};
     }
     a->config = h["config"].toObject();

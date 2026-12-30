@@ -59,8 +59,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     pass &= check(!rx.open(config, &error), "Duplicate open rejected");
-    pass &= check(!rx.txStatus().capable && !rx.armTx(&error) && !rx.enqueueTx("blocked", &error),
-                  "Default read-only receiver cannot arm or write");
+    pass &= check(!rx.txStatus().capable && !rx.enqueueTx("blocked", &error),
+                  "Default read-only receiver cannot write");
     QByteArray payload;
     for (int i = 0; i < 18000; ++i)
         payload.append(char(i & 255));
@@ -161,10 +161,9 @@ int main(int argc, char **argv) {
     txCfg.allowTx = true;
     auto passive = c2;
     pass &= check(registry.open(txCfg, &error) && registry.open(passive, &error), "Explicit TX-capable and independent RX-only ports");
-    pass &= check(registry.txStatus(s1).capable && !registry.txStatus(s1).armed &&
-                      !registry.txStatus(s2).capable && !registry.enqueueTx(s1, binary, &error) &&
-                      !registry.armTx(s2, &error),
-                  "Open with TX capability still disarmed; other port remains RX-only");
+    pass &= check(registry.txStatus(s1).capable &&
+                      !registry.txStatus(s2).capable && !registry.enqueueTx(s2, binary, &error),
+                  "Writable immediately; other port remains RX-only");
     QHash<QString, QByteArray> confirmed;
     QStringList notices;
     QObject::connect(&registry, &SerialRegistry::txWritten, &app,
@@ -192,9 +191,9 @@ int main(int argc, char **argv) {
     };
     drainFor(40);
     pass &= check(readMaster(master).isEmpty() && readMaster(master2).isEmpty() && confirmed.isEmpty(),
-                  "No hidden bytes on open or disarmed enqueue");
-    pass &= check(registry.armTx(s1, &error) && registry.enqueueTx(s1, binary, &error) &&
-                      registry.enqueueTx(s1, text, &error), "Explicit arm and one-shot queue on selected port");
+                  "No hidden bytes on open");
+    pass &= check(registry.enqueueTx(s1, binary, &error) &&
+                      registry.enqueueTx(s1, text, &error), "Immediate one-shot queue on selected port");
     QByteArray observed;
     timer.restart();
     while (timer.elapsed() < 2000 && (observed.size() < binary.size() + text.size() ||
@@ -217,11 +216,10 @@ int main(int argc, char **argv) {
                   "Byte queue cap enforced atomically");
     registry.stopTx(s1);
     drainFor(40);
-    pass &= check(!registry.txStatus(s1).armed && !registry.txStatus(s1).pendingBytes &&
+    pass &= check(registry.txStatus(s1).capable && !registry.txStatus(s1).pendingBytes &&
                       registry.txStatus(s1).cancelledBytes == 65536 &&
                       confirmed[s1] == previous && readMaster(master).isEmpty() && !notices.isEmpty(),
                   "Stop cancels unsent bytes with no hidden output");
-    pass &= check(registry.armTx(s1, &error), "Fresh explicit re-arm");
     bool admitted = true;
     for (int n = 0; n < 64; ++n)
         admitted &= registry.enqueueTx(s1, "x", &error);
@@ -230,11 +228,11 @@ int main(int argc, char **argv) {
                   "Message queue cap enforced");
     registry.stopAllTx();
     drainFor(40);
-    pass &= check(!registry.txStatus(s1).armed && readMaster(master).isEmpty(),
-                  "Global stop clears unsent queue and disarms all ports");
+    pass &= check(registry.txStatus(s1).capable && readMaster(master).isEmpty(),
+                  "Global stop clears unsent queue without disabling the port");
     // Exercise backpressure from a non-reading PTY. Stop must not submit
     // additional application bytes; already host-driver submitted bytes may finish.
-    pass &= check(registry.armTx(s1, &error) && registry.enqueueTx(s1, limit, &error),
+    pass &= check(registry.enqueueTx(s1, limit, &error),
                   "Bounded large write accepted for chunked transfer");
     drainFor(30);
     const auto beforeStop = registry.txStatus(s1);
@@ -252,15 +250,14 @@ int main(int argc, char **argv) {
     const auto submitted = quint64(limit.size() - beforeStop.pendingBytes);
     pass &= check(afterStop.bytesWritten - quint64(previous.size()) <= submitted &&
                       tailTx.size() <= qsizetype(submitted) &&
-                      tailTx == limit.left(tailTx.size()) && !afterStop.armed && !afterStop.pendingBytes,
+                      tailTx == limit.left(tailTx.size()) && afterStop.capable && !afterStop.pendingBytes,
                   "Stop does not submit additional chunks after driver backpressure");
     registry.close(s1);
     pass &= check(registry.activeSources() == QStringList{s2} &&
                       !registry.enqueueTx(s1, binary, &error),
-                  "Detach disarms TX capability and preserves separate RX source");
-    pass &= check(registry.open(txCfg, &error) && !registry.txStatus(s1).armed &&
-                      !registry.enqueueTx(s1, binary, &error),
-                  "Reopen never re-arms or resumes TX");
+                  "Detach ends TX capability and preserves separate RX source");
+    pass &= check(registry.open(txCfg, &error) && registry.txStatus(s1).capable,
+                  "Reopen is ready without resuming TX");
     drainFor(40);
     pass &= check(readMaster(master).isEmpty(), "No auto-retry bytes after reopen");
     registry.closeAll();
@@ -279,7 +276,7 @@ int main(int argc, char **argv) {
         auto *send = panel.findChild<QPushButton *>("serialSendTx");
         auto *format = panel.findChild<QComboBox *>("serialTxFormat");
         auto *input = panel.findChild<QLineEdit *>("serialTxInput");
-        const bool controls = nameField && allow && open && arm && send && format && input;
+        const bool controls = nameField && !allow && open && !arm && send && format && input;
         pass &= check(controls, "Native SerialPanel controls exist");
         if (controls) {
             auto confirm = [&] {
@@ -289,21 +286,17 @@ int main(int argc, char **argv) {
                         dialog->button(QMessageBox::Yes)->click();
                 });
             };
-            pass &= check(!allow->isChecked() && !arm->isEnabled() && !send->isEnabled() &&
-                              !panel.anyTxArmed(),
-                          "Native panel defaults disconnected/read-only and disarmed");
+            pass &= check(!send->isEnabled() &&
+                              !panel.anyTxAvailable(),
+                          "Native panel defaults disconnected");
             nameField->setText(c1.port);
-            allow->setChecked(true);
             confirm();
             open->click();
-            pass &= check(panel.activeSources() == QStringList{s1} && !allow->isChecked() &&
-                              arm->isEnabled() && !send->isEnabled(),
-                          "Native explicit open grants only selected port capability, clears next-open opt-in");
-            confirm();
-            arm->click();
+            pass &= check(panel.activeSources() == QStringList{s1} && panel.anyTxAvailable() && readMaster(master).isEmpty() && !send->isEnabled(),
+                          "Open enables TX without sending");
             format->setCurrentIndex(1);
             input->setText(QStringLiteral("00 42 FF"));
-            pass &= check(panel.anyTxArmed() && send->isEnabled(), "Native explicit per-port arm + HEX validation");
+            pass &= check(panel.anyTxAvailable() && send->isEnabled(), "Native TX ready + HEX validation");
             QTemporaryDir capture;
             const auto file = capture.filePath("serial-ui-pty.jsonl");
             pass &= check(capture.isValid() && hub.startRecording(file, &error),
@@ -325,7 +318,7 @@ int main(int argc, char **argv) {
                               !panel.hasPendingSerialTx(),
                           "Native Send button writes exact PTY bytes and records confirmed serial TX event");
             panel.stopAllSerialTx();
-            pass &= check(!panel.anyTxArmed() && !send->isEnabled(), "Native global stop disarms TX");
+            pass &= check(panel.anyTxAvailable() && send->isEnabled(), "Native global stop keeps manual TX available");
             hub.stopRecording();
             // UI restoration never opens; entering replay cannot transmit.
             panel.closePort();
@@ -335,14 +328,14 @@ int main(int argc, char **argv) {
             drainFor(30);
             pass &= check(readMaster(master).isEmpty(), "Replay creates no hidden physical output");
             hub.leaveReplay();
-            pass &= check(panel.activeSources().isEmpty() && !panel.anyTxArmed(),
-                          "Leaving replay does not reopen or re-arm SerialPanel");
+            pass &= check(panel.activeSources().isEmpty() && !panel.anyTxAvailable(),
+                          "Leaving replay does not reopen SerialPanel");
             // Transition the isolated legacy panel to managed ownership:
             // use the already authorized virtual PTY only, no hardware.
-            nameField->setText(c1.port);allow->setChecked(false);confirm();open->click();
+            nameField->setText(c1.port);confirm();open->click();
             pass &= check(panel.activeSources()==QStringList{s1},"Explicit legacy PTY RX reopen for ownership test");
             panel.setWorkspaceSources({s1,s2,s1,QStringLiteral("SERIAL:/dev/pts/\tbad")});
-            pass &= check(panel.activeSources().isEmpty()&&!panel.anyTxArmed()&&nameField->isReadOnly()&&
+            pass &= check(panel.activeSources().isEmpty()&&!panel.anyTxAvailable()&&nameField->isReadOnly()&&
                               nameField->text().isEmpty()&&send->isHidden()&&!panel.selectWorkspaceSource(QStringLiteral("SERIAL:/dev/pts/\tbad")),
                           "Entering managed mode closes unmanaged PTY, rejects control characters, no fake source or send composer");
             auto *baudField=panel.findChild<QSpinBox *>();
@@ -352,16 +345,16 @@ int main(int argc, char **argv) {
             bool churn=baudField!=nullptr;
             for(int n=0;n<100&&churn;++n){
                 churn &= panel.applyWorkspaceConfig(s1,wanted1,&error)&&panel.applyWorkspaceConfig(s2,wanted2,&error)&&
-                         panel.selectWorkspaceSource(s1)&&baudField->value()==115200&&!allow->isChecked();
-                baudField->setValue(230400);allow->setChecked(true);
-                churn &= panel.selectWorkspaceSource(s2)&&baudField->value()==57600&&!allow->isChecked()&&
-                         panel.selectWorkspaceSource(s1)&&baudField->value()==230400&&!allow->isChecked();
+                         panel.selectWorkspaceSource(s1)&&baudField->value()==115200;
+                baudField->setValue(230400);
+                churn &= panel.selectWorkspaceSource(s2)&&baudField->value()==57600&&
+                         panel.selectWorkspaceSource(s1)&&baudField->value()==230400;
                 panel.setWorkspaceSources({s2,s2});
                 churn &= panel.workspaceConfig(s1).isEmpty()&&!panel.selectWorkspaceSource(s1)&&
                          !panel.sendWorkspaceBytes(s1,quint64(n+1),"blocked",&error);
                 panel.setWorkspaceSources({s1,s2,s1});
                 churn &= panel.workspaceConfig(s1)==defaults&&panel.selectWorkspaceSource(s1)&&
-                         baudField->value()==115200&&!allow->isChecked()&&!panel.workspaceConfig(s2).contains("armed")&&
+                         baudField->value()==115200&&!panel.workspaceConfig(s2).contains("armed")&&
                          panel.workspaceConfig(s2).value("baud").toInt()==57600&&!panel.isOpen();
             }
             pass &= check(churn,"100 offline UART remove/readd cycles, separate source drafts, dedupe and no inherited TX");
@@ -371,32 +364,29 @@ int main(int argc, char **argv) {
             bad["baud"]=std::numeric_limits<double>::infinity();
             pass &= check(!panel.applyWorkspaceConfig(s1,bad,&error)&&panel.workspaceConfig(s1)==prior,
                           "Nonfinite UART config rejected atomically");
-            pass &= check(panel.selectWorkspaceSource(s1)&&panel.applyWorkspaceConfig(s1,wanted1,&error)&&!allow->isChecked(),
-                          "Managed UART restored malicious TX fields remain locked");
-            allow->setChecked(true);confirm();open->click();
+            pass &= check(panel.selectWorkspaceSource(s1)&&panel.applyWorkspaceConfig(s1,wanted1,&error),
+                          "Managed UART restores settings offline");
+            confirm();open->click();
             const auto generation=panel.sourceGeneration(s1);
-            pass &= check(generation&&panel.sourceTxStatus(s1).capable&&!panel.sourceTxStatus(s1).armed&&
-                              !panel.sendWorkspaceBytes(s1,generation,"blocked",&error)&&
+            pass &= check(generation&&panel.sourceTxStatus(s1).capable&&
                               !panel.applyWorkspaceConfig(s1,wanted2,&error),
-                          "Explicit managed virtual PTY open capability locked; active config cannot restore");
+                          "Explicit managed virtual PTY open ready; active config cannot restore");
             if(baudField){
                 baudField->setValue(230400);
                 pass &= check(baudField->value()==115200&&panel.workspaceConfig(s1).value("baud").toInt()==115200,
                               "Programmatic edit of disabled active UART fields rolls back");
             }
-            confirm();arm->click();
-            pass &= check(panel.sourceTxStatus(s1).armed&&!panel.sendWorkspaceBytes(s1,generation+1,"blocked",&error),
-                          "Managed PTY arm is explicit; stale generation refused");
+            pass &= check(panel.sourceTxStatus(s1).capable&&!panel.sendWorkspaceBytes(s1,generation+1,"blocked",&error),
+                          "Managed PTY ready; stale generation refused");
             panel.setWorkspaceSources({s2});
-            pass &= check(!panel.isOpen()&&!panel.anyTxArmed()&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error),
-                          "Removed active PTY closes/disarms and old binding is denied");
+            pass &= check(!panel.isOpen()&&!panel.anyTxAvailable()&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error),
+                          "Removed active PTY closes and old binding is denied");
             panel.setWorkspaceSources({s1,s2});panel.selectWorkspaceSource(s1);
-            pass &= check(panel.workspaceConfig(s1)==defaults&&!allow->isChecked()&&!panel.isOpen(),
+            pass &= check(panel.workspaceConfig(s1)==defaults&&!panel.isOpen(),
                           "Reusing canonical UART endpoint creates fresh offline draft");
-            allow->setChecked(true);confirm();open->click();const auto newer=panel.sourceGeneration(s1);
-            pass &= check(newer>generation&&!panel.sourceTxStatus(s1).armed,"Reopen generation changed, remains locked");
-            confirm();arm->click();
-            pass &= check(panel.sourceTxStatus(s1).armed&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error)&&
+            confirm();open->click();const auto newer=panel.sourceGeneration(s1);
+            pass &= check(newer>generation&&panel.sourceTxStatus(s1).capable,"Reopen generation changed, ready");
+            pass &= check(panel.sourceTxStatus(s1).capable&&!panel.sendWorkspaceBytes(s1,generation,"blocked",&error)&&
                               panel.sendWorkspaceBytes(s1,newer,QByteArray::fromHex("00ff42"),&error),
                           "Managed current generation only accepts exact synthetic PTY bytes");
             QByteArray managedOutput;timer.restart();

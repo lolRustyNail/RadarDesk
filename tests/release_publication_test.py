@@ -102,9 +102,9 @@ class ReleaseTests(unittest.TestCase):
     def test_installer_exact_schema_and_assets(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            setup = folder / f"RadarDesk-{VERSION}-windows-x64-setup.exe"
+            setup = folder / f"CanDesk-{VERSION}-windows-x64-setup.exe"
             setup.write_bytes(b"synthetic setup")
-            manifest = folder / f"RadarDesk-{VERSION}-windows-x64-update.json"
+            manifest = folder / f"CanDesk-{VERSION}-windows-x64-update.json"
             data = {"schema": 1, "productVersion": VERSION, "tag": TAG,
                     "platform": "windows", "architecture": "x64", "asset": setup.name,
                     "size": setup.stat().st_size, "sha256": digest(setup.read_bytes())}
@@ -130,12 +130,12 @@ class ReleaseTests(unittest.TestCase):
     def test_zip_exact_payload_and_provenance(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            path = folder / f"RadarDesk-{VERSION}-windows-x64-portable.zip"
+            path = folder / f"CanDesk-{VERSION}-windows-x64-portable.zip"
             source = "licenses/qt-source/synthetic.tar.xz"
             payload = {
                 **{name: b"synthetic required payload" for name in PUBLISH["REQUIRED_PORTABLE"]},
-                "RadarDesk.exe": b"synthetic exe",
-                "BUILD-INFO.txt": f"RADARDESK SOURCE\nSource commit: {COMMIT}\n".encode(),
+                "CanDesk.exe": b"synthetic exe",
+                "BUILD-INFO.txt": f"CANDESK SOURCE\nSource commit: {COMMIT}\n".encode(),
                 "PORTABLE-THIRD-PARTY-NOTICES.md": b"synthetic notice",
                 source: b"synthetic source",
                 **{name: b"synthetic vendor/runtime notice" for name in PUBLISH["ZLG_RUNTIME"]},
@@ -153,9 +153,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(PUBLISH["verify_portable"](folder, VERSION, COMMIT, pins, zlg_pins), path)
             with self.assertRaisesRegex(RuntimeError, "provenance"):
                 PUBLISH["verify_portable"](folder, VERSION, "b" * 40, pins, zlg_pins)
-            for altered in ({**payload, "RadarDesk.exe": b"changed"},
+            for altered in ({**payload, "CanDesk.exe": b"changed"},
                             {**payload, "../outside": b"escape"},
-                            {**payload, "radardesk.exe": b"case collision"},
+                            {**payload, "candesk.exe": b"case collision"},
                             {**payload, "unexpected.dll": b"extra"}):
                 make_zip({**altered, "SHA256SUMS.txt": manifest})
                 with self.assertRaises(RuntimeError):
@@ -211,12 +211,12 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_notes_exact_top_section_and_bound(self):
         notes = PUBLISH["release_notes"](
-            f"# RadarDesk {VERSION} — New work\n\n- **New** [guide](docs/file.md)\n\n# RadarDesk 0.10.5-preview — Old\n- OLD ONLY\n", VERSION)
+            f"# CanDesk {VERSION} — New work\n\n- **New** [guide](docs/file.md)\n\n# CanDesk 0.10.5-preview — Old\n- OLD ONLY\n", VERSION)
         self.assertIn("New guide", notes)
         self.assertNotIn("OLD ONLY", notes)
         self.assertNotIn("docs/file.md", notes)
-        self.assertEqual(PUBLISH["release_notes"]("# RadarDesk 0.10.5-preview — Old\n- OLD ONLY", VERSION), PUBLISH["SAFETY_NOTES"])
-        long = PUBLISH["release_notes"](f"# RadarDesk {VERSION} — Long\n" + "😀" * 8000, VERSION)
+        self.assertEqual(PUBLISH["release_notes"]("# CanDesk 0.10.5-preview — Old\n- OLD ONLY", VERSION), PUBLISH["SAFETY_NOTES"])
+        long = PUBLISH["release_notes"](f"# CanDesk {VERSION} — Long\n" + "😀" * 8000, VERSION)
         self.assertLessEqual(len(long.encode("utf-16-le")) // 2, 6000)
         self.assertTrue(long.endswith(PUBLISH["SAFETY_NOTES"]))
 
@@ -225,14 +225,14 @@ class ReleaseTests(unittest.TestCase):
                "GITHUB_REPOSITORY": "lolRustyNail/RadarDesk", "GITHUB_SHA": COMMIT}
         self.assertEqual(PUBLISH["authorized_context"](env), COMMIT)
         for change in ({"GITHUB_EVENT_NAME": "workflow_dispatch"}, {"GITHUB_EVENT_NAME": "pull_request"},
-                       {"GITHUB_REF": "refs/heads/rc-test"}, {"GITHUB_REPOSITORY": "fork/RadarDesk"},
+                       {"GITHUB_REF": "refs/heads/rc-test"}, {"GITHUB_REPOSITORY": "fork/CanDesk"},
                        {"GITHUB_ACTIONS": "false"}, {"GITHUB_SHA": "unknown"}):
             with self.assertRaises(RuntimeError):
                 PUBLISH["authorized_context"]({**env, **change})
 
     def test_product_version_matches_source_expression(self):
         self.assertEqual(PUBLISH["source_version"](
-            'project(RadarDesk VERSION 0.10.6 LANGUAGES CXX)\nset(RADARDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")\n'), VERSION)
+            'project(CanDesk VERSION 0.10.6 LANGUAGES CXX)\nset(CANDESK_PRODUCT_VERSION "${PROJECT_VERSION}-preview")\n'), VERSION)
 
 
 if __name__ == "__main__":

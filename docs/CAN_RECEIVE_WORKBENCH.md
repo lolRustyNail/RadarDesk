@@ -9,7 +9,7 @@
 - “更多 → 清空本窗显示”仅重设这个接收窗口的观察起点，后台记录、原始回放、其他窗口都不变。冻结期间到达的旧帧不会在解冻时重新出现。“恢复保留帧”仅恢复当前来源仍在内存中保留的帧。切换记录、定位重建场景或重新绑定通道时取消清屏边界。
 - 空白视图区区分未绑定、无记录、回放位置无帧、冻结、筛选条件错误及筛选零命中。解除冻结后按当前缓存恢复；精确原始 CSV 在时间顺序视图导出。
 
-交互参考：[致远电子 ZXDoc 官方产品功能](https://www.zlg.cn/carbustools/carbustools/product/id/382.html)、[统计视图说明](https://zlg.cn/index/video/detail/id/383.html)。沿用 RadarDesk 自有 Qt 组件和图标；未复用 ZXDoc 代码、图标、截图或设备 API。不以合成报文与离线回放代替 Windows 实机认证。
+交互参考：[致远电子 ZXDoc 官方产品功能](https://www.zlg.cn/carbustools/carbustools/product/id/382.html)、[统计视图说明](https://zlg.cn/index/video/detail/id/383.html)。沿用 CanDesk 自有 Qt 组件和图标；未复用 ZXDoc 代码、图标、截图或设备 API。不以合成报文与离线回放代替 Windows 实机认证。
 
 验证：`trace_pro_tests`（固定行、冻结、局部清屏/恢复、连续原始记录及隔离）、`trace_compact_view*_tests`（原生紧凑控件和高 DPI）、`workspace_navigation*`（真实顶部入口、合成记录绑定、两主题截图）。在 CI 的 navigation 制品里按 `can-receive-fixed-*.png` 查看真实 Qt 工作台。
 

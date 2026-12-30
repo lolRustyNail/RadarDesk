@@ -29,8 +29,8 @@ inline std::optional<Version> version(const QString &s) {
     if(!m.hasMatch()||m.captured(0)!=s) return {};
     return Version{m.captured(1).toInt(),m.captured(2).toInt(),m.captured(3).toInt(),!m.captured(4).isEmpty(),s};
 }
-inline QString setupName(const Version &v){return QStringLiteral("RadarDesk-%1-windows-x64-setup.exe").arg(v.text);}
-inline QString manifestName(const Version &v){return QStringLiteral("RadarDesk-%1-windows-x64-update.json").arg(v.text);}
+inline QString setupName(const Version &v){return QStringLiteral("CanDesk-%1-windows-x64-setup.exe").arg(v.text);}
+inline QString manifestName(const Version &v){return QStringLiteral("CanDesk-%1-windows-x64-update.json").arg(v.text);}
 inline QUrl assetUrl(const Version &v,const QString &name){return QUrl(QStringLiteral("https://github.com/%1/releases/download/v%2/%3").arg(Repo,v.text,name));}
 inline bool validSha(const QString &s){static const QRegularExpression re(QStringLiteral("^[0-9a-f]{64}$"));return s.size()==64&&re.match(s).hasMatch();}
 inline qint64 boundedSize(const QJsonValue &v,qint64 max){if(!v.isDouble())return -1;const auto n=v.toDouble();if(!std::isfinite(n)||n<1||n>max||std::floor(n)!=n)return -1;return qint64(n);}

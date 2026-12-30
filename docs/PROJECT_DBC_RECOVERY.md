@@ -8,7 +8,7 @@
 
 ## 原生本地验收（Windows/Linux Hosted CI 尚待）
 
-`RadarDesk --project-dbc-recovery-audit --window-size 1366x768 --theme light`；另一档 `QT_SCALE_FACTOR=1.25 RadarDesk --project-dbc-recovery-audit --window-size 900x520 --theme dark --font-size 11`。用临时合成的两份真实 DBC、不同内容同名诱饵、带指纹的离线草稿和观察、缺失文件、损坏字典、显式无映射及旧工程，验证独立通道、真实配置与有效指纹、另存为路径、原始字节、UI 提示和 TX 禁用。新增本地临时目录 alias 负例必须真实建立且指向同一父目录，另存应因原路径占用保护失败、两处缺失文件仍不存在。Windows 若明确禁止/不支持目录 symlink，只报告该附加测试跳过，仍必须通过普通缺失目标保护；Linux 必须真实验证 alias。所有验收均不连接物理设备、不访问网络、不发送。
+`CanDesk --project-dbc-recovery-audit --window-size 1366x768 --theme light`；另一档 `QT_SCALE_FACTOR=1.25 CanDesk --project-dbc-recovery-audit --window-size 900x520 --theme dark --font-size 11`。用临时合成的两份真实 DBC、不同内容同名诱饵、带指纹的离线草稿和观察、缺失文件、损坏字典、显式无映射及旧工程，验证独立通道、真实配置与有效指纹、另存为路径、原始字节、UI 提示和 TX 禁用。新增本地临时目录 alias 负例必须真实建立且指向同一父目录，另存应因原路径占用保护失败、两处缺失文件仍不存在。Windows 若明确禁止/不支持目录 symlink，只报告该附加测试跳过，仍必须通过普通缺失目标保护；Linux 必须真实验证 alias。所有验收均不连接物理设备、不访问网络、不发送。
 
 本地 Qt6.8.2 / GCC14.2 Release 的两档完整定向实际各 **49/49**，CTest 无截图断言各 **46/46**。Linux 两档均真实建立并验证本地目录 alias，非跳过。实际从 TX/CAN1 通过原生工程树可见的待修复项切到 DBC/CAN0，完整路径与原因在提示与可访问描述中。普通窄自由窗口仍可横向滚动，长文件名可能被裁切；使用原有底部 Focus 可完整显示状态和文件名，恢复后几何、配置和 TX 锁定不变。以下是同一真实 900×520 / 125% / 11pt 窗口的自然布局与主动 Focus 实拍，未裁剪或修改界面尺寸。
 

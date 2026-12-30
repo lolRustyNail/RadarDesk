@@ -502,7 +502,7 @@ void SessionManager::chooseFolder() {
 void SessionManager::chooseTrace() {
     const auto p = QFileDialog::getOpenFileName(
         this, QStringLiteral("添加本地会话文件"), m_catalog.directory(),
-        QStringLiteral("可回放会话 (*.jsonl *.asc);;外部 ASC (*.asc);;RadarDesk 会话 (*.jsonl)"), nullptr,
+        QStringLiteral("可回放会话 (*.jsonl *.asc);;外部 ASC (*.asc);;CanDesk 会话 (*.jsonl)"), nullptr,
         QFileDialog::DontResolveSymlinks);
     if (!p.isEmpty())
         addSessionPath(p);
@@ -517,7 +517,7 @@ void SessionManager::chooseNewTrace() {
                   .filePath(QStringLiteral("session-") +
                             QDateTime::currentDateTime().toString("yyyyMMdd-hhmmss") + ".jsonl");
     auto p = QFileDialog::getSaveFileName(
-        this, QStringLiteral("选择新录制文件（不能覆盖）"), base, QStringLiteral("RadarDesk 会话 (*.jsonl)"),
+        this, QStringLiteral("选择新录制文件（不能覆盖）"), base, QStringLiteral("CanDesk 会话 (*.jsonl)"),
         nullptr, QFileDialog::DontConfirmOverwrite | QFileDialog::DontResolveSymlinks);
     if (p.isEmpty())
         return;

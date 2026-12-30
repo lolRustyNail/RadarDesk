@@ -68,7 +68,7 @@ public:
     explicit UpdateDialog(QWidget *parent,std::function<bool()> idle,std::function<bool(QWidget *)> saveProject,
                           std::unique_ptr<Transport> transport={},bool autoCheck=true)
         :QDialog(parent),idle_(std::move(idle)),saveProject_(std::move(saveProject)),fetch_(transport?std::move(transport):std::make_unique<Fetch>()){
-        setWindowTitle(QStringLiteral("RadarDesk · 软件更新"));resize(540,390);
+        setWindowTitle(QStringLiteral("CanDesk · 软件更新"));resize(540,390);
         auto *layout=new QVBoxLayout(this);
         state_=new QLabel(QStringLiteral("当前版本：%1").arg(qApp->applicationVersion()),this);
         state_->setObjectName("updateStatus");state_->setWordWrap(true);state_->setTextFormat(Qt::PlainText);layout->addWidget(state_);
@@ -133,7 +133,7 @@ private:
             confirm.setDefaultButton(QMessageBox::Cancel);confirm.setEscapeButton(QMessageBox::Cancel);
             if(confirm.exec()!=QMessageBox::Discard||closing_)return;
         }
-        release_.reset();ready_=false;folder_.reset();notes_->clear();state_->setText(QStringLiteral("正在检查 GitHub RadarDesk 发布…"));busy(true);
+        release_.reset();ready_=false;folder_.reset();notes_->clear();state_->setText(QStringLiteral("正在检查 GitHub CanDesk 发布…"));busy(true);
         releases_->hide();
         const UpdateMenuCheck menuCheck(menuAction_.data());
         fetch_->metadata(qApp->applicationVersion(),[this,menuCheck](Check result){
@@ -160,7 +160,7 @@ private:
         const auto r=*release_;busy(true);state_->setText(QStringLiteral("下载更新清单并检查 SHA-256…"));
         fetch_->manifest(r,[this,r](bool ok,QByteArray b,QString e){
             if(!ok){failed(e);return;}if(!validateManifest(b,r)){failed(QStringLiteral("清单与发布资产不匹配"));return;}
-            folder_=std::make_unique<QTemporaryDir>(QDir::tempPath()+QStringLiteral("/RadarDesk-update-XXXXXX"));
+            folder_=std::make_unique<QTemporaryDir>(QDir::tempPath()+QStringLiteral("/CanDesk-update-XXXXXX"));
             if(!folder_->isValid()){failed(QStringLiteral("无法建立独立临时目录"));return;}
             const auto target=folder_->filePath(r.installer.name);state_->setText(QStringLiteral("正在下载安装包并流式校验（可取消）…"));
             fetch_->installer(r,target,[this,r](bool success,QByteArray,QString err){
@@ -237,7 +237,7 @@ inline void launchPendingInstaller(){
     struct AttachmentHold{IAttachmentExecute *p;~AttachmentHold(){p->Release();}} attachmentHold{attachment};
     const GUID clientId={0x2ba91852,0x6f50,0x4b42,{0xb1,0x66,0x7c,0x71,0x68,0x42,0x03,0x6e}};
     const auto source=p->release.installer.url.toString(QUrl::FullyEncoded).toStdWString();
-    if(FAILED(attachment->SetClientGuid(clientId))||FAILED(attachment->SetClientTitle(L"RadarDesk software update"))||
+    if(FAILED(attachment->SetClientGuid(clientId))||FAILED(attachment->SetClientTitle(L"CanDesk software update"))||
        FAILED(attachment->SetSource(source.c_str()))||FAILED(attachment->SetLocalPath(path.c_str()))||FAILED(attachment->Save())){
         failed(QStringLiteral("Windows 拒绝或未完成下载附件安全检查，不执行。"));return;
     }
@@ -272,14 +272,14 @@ inline void launchPendingInstaller(){
 inline void addStartupCheck(QAction *entry){
     if(qApp->property("radarTestMode").toBool()||qApp->property("radardeskUpdateScheduled").toBool())return;
     QFile marker(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("installed.marker")));
-    if(!marker.open(QIODevice::ReadOnly)||marker.read(128)!=QByteArray("RadarDesk windows-x64 installed\n"))return;
-    const qint64 now=QDateTime::currentSecsSinceEpoch();QSettings s(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("RadarDesk"),QStringLiteral("RadarDeskUpdates"));
+    if(!marker.open(QIODevice::ReadOnly)||marker.read(128)!=QByteArray("CanDesk windows-x64 installed\n"))return;
+    const qint64 now=QDateTime::currentSecsSinceEpoch();QSettings s(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("CanDesk"),QStringLiteral("CanDeskUpdates"));
     const qint64 last=s.value(QStringLiteral("lastAutomaticCheck"),0).toLongLong();if(last>0&&now>=last&&now-last<86400)return;
     qApp->setProperty("radardeskUpdateScheduled",true);
     const UpdateMenuCheck menuCheck(entry);
     QTimer::singleShot(2000,entry,[entry,menuCheck]{
         if(!menuCheck.current())return;
-        QSettings(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("RadarDesk"),QStringLiteral("RadarDeskUpdates")).setValue(QStringLiteral("lastAutomaticCheck"),QDateTime::currentSecsSinceEpoch());
+        QSettings(QSettings::IniFormat,QSettings::UserScope,QStringLiteral("CanDesk"),QStringLiteral("CanDeskUpdates")).setValue(QStringLiteral("lastAutomaticCheck"),QDateTime::currentSecsSinceEpoch());
         auto *f=new Fetch(entry);f->metadata(qApp->applicationVersion(),[f,menuCheck](Check result){
             menuCheck.present(result);
             f->deleteLater();

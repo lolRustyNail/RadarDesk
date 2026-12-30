@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QListWidget>
+#include <QLabel>
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -106,6 +107,55 @@ bool chooseCopy(QListWidget *list,int row,const QString &label,const QString &ex
     poll.stop(); watchdog.stop();
     return seen&&triggered&&QApplication::clipboard()->text()==expected&&!QApplication::activePopupWidget();
 }
+void checkBatchRetention(const QString &path) {
+    EventHub hub;
+    hub.setMockAllowed(false);
+    TerminalPanel panel(&hub, TerminalPanel::Kind::Uart);
+    panel.setWorkspaceBinding(Channel, false, 0, true);
+    auto cfg = panel.config();
+    cfg["framing"] = 1;
+    cfg["hex"] = false;
+    cfg["timeoutMs"] = 0;
+    cfg["filter"] = "row-4999";
+    panel.applyConfig(cfg);
+    auto *list = panel.findChild<QListWidget *>("terminalLines");
+    auto *status = panel.findChild<QLabel *>("terminalPending");
+    QByteArray data;
+    for (int i = 0; i < 5000; ++i)
+        data += "row-" + QByteArray::number(i) + "\n";
+    QString error;
+    if (!check(list && status && writeTrace(path, {data}) && hub.loadReplay(path, &error),
+               "load 5000 lines from one UART event")) return;
+    int inserted = 0, triggered = 0;
+    QObject::connect(list->model(), &QAbstractItemModel::rowsInserted, &panel,
+                     [&](const QModelIndex &, int first, int last) { inserted += last - first + 1; });
+    QObject::connect(&panel, &TerminalPanel::textLineReady, &panel, [&](const TerminalLine &) { ++triggered; });
+    panel.applyConfig(cfg);
+    check(inserted == 2000 && list->count() == 2000 && triggered == 0 &&
+          status->toolTip().contains(QStringLiteral("裁剪 3000")) &&
+          list->item(0)->text().endsWith("row-3000") && list->item(0)->isHidden() &&
+          list->item(1999)->text().endsWith("row-4999") && !list->item(1999)->isHidden() &&
+          list->item(1999)->data(Qt::UserRole).toULongLong() == 1,
+          "rebuild materializes only retained rows with filters, refs and rollover counts intact");
+
+    const QByteArray large = (QByteArray(1024, 'Z') + "\n").repeated(60);
+    const auto largePath = path + ".large";
+    if (!check(writeTrace(largePath, QVector<QByteArray>(10, large)) && hub.loadReplay(largePath, &error),
+               "load 600 long rows for byte-budget eviction")) return;
+    // Loading replay delivers eventBatch; only the following configuration
+    // rebuild must be silent, even for rows outside the display budget.
+    check(triggered == 600, "replay delivery reports all completed lines before display eviction");
+    inserted = triggered = 0;
+    panel.applyConfig(cfg);
+    qint64 used = 0;
+    for (int i = 0; i < list->count(); ++i)
+        used += list->item(i)->data(Qt::UserRole + 2).toLongLong();
+    constexpr qint64 budget = 4 * 1024 * 1024;
+    check(inserted == list->count() && inserted > 0 && inserted < 600 &&
+          used <= budget && used + list->item(0)->data(Qt::UserRole + 2).toLongLong() > budget &&
+          list->item(inserted - 1)->data(Qt::UserRole).toULongLong() == 10 && triggered == 0,
+          "byte limit retains the newest fitting suffix without materializing discarded rows");
+}
 void runCase(const Case &c,const QString &path) {
     const auto say=[&](const QString &p){return c.name+QStringLiteral(": ")+p;};
     if (!check(writeTrace(path,c.raw),say("write legal native schema2 UART fixture")))return;
@@ -195,8 +245,11 @@ int main(int argc,char **argv) {
     theme::apply(app,theme::Density::Compact,theme::Appearance::Light);
     QTemporaryDir dir;
     if (!dir.isValid())return 1;
+    checkBatchRetention(dir.filePath("batch.jsonl"));
     const QByteArray a(Limit/2,'A'),b(Limit/2,'B'),shortB(Limit/2-1,'B');
     const QVector<Case> cases{
+        {"CRLF across small fragments and multiple rows",true,{"x","y","\r","\na\r\nb\r","\n"},
+         {{"xy",{1,2,3,4},true},{"a",{4},true},{"b",{4,5},true}}},
         {"LF exact cap then overflow",false,{a,b,"tail","\nnext\n"},
          {{a+b,{1,2},false},{"tail",{3,4},true},{"next",{4},true}},true},
         {"CRLF exact cap then overflow",true,{a,b,"tail\r","\nnext\r\n"},

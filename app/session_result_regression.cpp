@@ -399,7 +399,7 @@ int runSessionResultRegression(MainWindow &w, const QString &screens) {
             }
         }
     }
-    qInfo() << (pass ? "RADARDESK SESSION RESULT PASS" : "RADARDESK SESSION RESULT FAIL") << checks;
+    qInfo() << (pass ? "CANDESK SESSION RESULT PASS" : "CANDESK SESSION RESULT FAIL") << checks;
     return pass ? 0 : 1;
 }
 } // namespace rd

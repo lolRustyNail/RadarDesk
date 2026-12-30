@@ -162,7 +162,7 @@ bool MainWindow::startAcceptanceStory(const QString &parentFolder, QString *erro
     if (storySteps_.isEmpty())
         return reject(QStringLiteral("合成验收夹具无有效步骤"));
     const QString sub =
-        QStringLiteral("RadarDesk_Acceptance_%1_%2")
+        QStringLiteral("CanDesk_Acceptance_%1_%2")
             .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"), storyToken_.left(8));
     QDir root(base);
     if (!root.mkdir(sub))

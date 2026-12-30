@@ -58,7 +58,7 @@ quint64 physicalAttemptOwner() {
     static std::atomic<quint64> next{quint64(1) << 63};
     return next.fetch_add(1, std::memory_order_relaxed);
 }
-const QString demoDbc = QStringLiteral("VERSION \"RadarDesk synthetic demo\"\n"
+const QString demoDbc = QStringLiteral("VERSION \"CanDesk synthetic demo\"\n"
                                        "NS_ :\nBS_:\nBU_: Demo\n"
                                        "BO_ 801 Demo_Status: 12 Demo\n"
                                        " SG_ DemoLevel : 0|8@1+ (0.5,0) [0|100] \"%\" Demo\n"
@@ -2151,7 +2151,7 @@ void TxPanel::importDraftFile(const QString &sourcePath) {
     }
     const quint64 revision=draftRevision_, binding=bindingRevision_;
     const auto path=sourcePath.isEmpty()?QFileDialog::getOpenFileName(this,QStringLiteral("导入发送草稿"),{},
-                                QStringLiteral("RadarDesk 草稿 (*.rdtx.json);;JSON (*.json)")):sourcePath;
+                                QStringLiteral("CanDesk 草稿 (*.rdtx.json);;JSON (*.json)")):sourcePath;
     if (path.isEmpty()) return;
     if (revision!=draftRevision_ || binding!=bindingRevision_ || !draftExchangeIdle()) {
         exchangeFailed(QStringLiteral("工程或工作台状态已变化；未读取或添加草稿。"));
@@ -2316,7 +2316,7 @@ void TxPanel::exportDraftFile(bool selected,const QString &destinationPath) {
         return;
     }
     auto path=destinationPath.isEmpty()?QFileDialog::getSaveFileName(this,QStringLiteral("导出为新草稿文件"),
-                    QStringLiteral("RadarDesk-TX.rdtx.json"),QStringLiteral("RadarDesk 草稿 (*.rdtx.json)"),
+                    QStringLiteral("CanDesk-TX.rdtx.json"),QStringLiteral("CanDesk 草稿 (*.rdtx.json)"),
                     nullptr,QFileDialog::DontConfirmOverwrite):destinationPath;
     if (path.isEmpty()) return;
     if (!path.endsWith(QStringLiteral(".rdtx.json"),Qt::CaseInsensitive)) path+=QStringLiteral(".rdtx.json");

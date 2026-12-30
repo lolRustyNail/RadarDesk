@@ -221,7 +221,7 @@ bool decode(const QByteArray &bytes,QVector<Record> *out,QString *error) {
     int schema=0;
     if (root.size()!=3 || !root.value("format").isString() || root.value("format").toString()!=Format ||
         !boundedInt(root.value("schema"),1,1,&schema) || !root.value("drafts").isArray())
-        return fail(error,QStringLiteral("不支持的 RadarDesk 草稿格式或版本"));
+        return fail(error,QStringLiteral("不支持的 CanDesk 草稿格式或版本"));
     const auto rows=root.value("drafts").toArray();
     if (rows.isEmpty() || rows.size()>MaxRows)
         return fail(error,QStringLiteral("草稿文件须包含 1 至 64 条记录"));

@@ -248,8 +248,8 @@ void MainWindow::initializeDeviceWorkspace() {
     updateWorkspaceTree();
 }
 void MainWindow::chooseOpenProject() {
-    const auto p = QFileDialog::getOpenFileName(this, QStringLiteral("打开 RadarDesk 工程"), {},
-                                               QStringLiteral("RadarDesk project (*.rdp);;JSON (*.json)"));
+    const auto p = QFileDialog::getOpenFileName(this, QStringLiteral("打开 CanDesk 工程"), {},
+                                               QStringLiteral("CanDesk project (*.rdp);;JSON (*.json)"));
     if (p.isEmpty()) return;
     QString e;
     if (!openProject(p,&e)) QMessageBox::warning(this,QStringLiteral("打开失败"),warnText(e));
@@ -257,9 +257,9 @@ void MainWindow::chooseOpenProject() {
 bool MainWindow::chooseSaveProject(bool as, QWidget *dialogParent) {
     auto *parent=dialogParent?dialogParent:this;
     const auto path = as || projectPath_.isEmpty()
-        ? QFileDialog::getSaveFileName(parent,QStringLiteral("保存 RadarDesk 工程"),
-                projectPath_.isEmpty()?QStringLiteral("RadarDesk.rdp"):projectPath_,
-                QStringLiteral("RadarDesk project (*.rdp)"))
+        ? QFileDialog::getSaveFileName(parent,QStringLiteral("保存 CanDesk 工程"),
+                projectPath_.isEmpty()?QStringLiteral("CanDesk.rdp"):projectPath_,
+                QStringLiteral("CanDesk project (*.rdp)"))
         : projectPath_;
     if(path.isEmpty())return false;
     QString e;
@@ -270,7 +270,7 @@ void MainWindow::openLegacyDemo() {
     // This is a separate synthetic-only top-level window, not a mode switch.
     auto *w = new MainWindow(nullptr,false,true);
     w->setAttribute(Qt::WA_DeleteOnClose);
-    w->setWindowTitle(QStringLiteral("RadarDesk · 独立 Mock 示例工作区"));
+    w->setWindowTitle(QStringLiteral("CanDesk · 独立 Mock 示例工作区"));
     w->resize(size());
     w->show();
 }
@@ -408,8 +408,8 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *demo=help->addAction(QStringLiteral("独立验收演示…"),this,&MainWindow::launchAcceptanceWindow);
     demo->setObjectName("acceptanceLauncher");demo->setShortcut(QKeySequence("Ctrl+Shift+A"));
     help->addAction(QStringLiteral("独立 Mock 示例"),this,&MainWindow::openLegacyDemo);
-    help->addAction(QStringLiteral("关于 RadarDesk"),this,[this]{
-        QMessageBox::information(this,QStringLiteral("RadarDesk %1").arg(qApp->applicationVersion()),
+    help->addAction(QStringLiteral("关于 CanDesk"),this,[this]{
+        QMessageBox::information(this,QStringLiteral("CanDesk %1").arg(qApp->applicationVersion()),
               QStringLiteral("真实设备 / 独立控件工作台\n\n设备先配置、控件独立绑定。不自动连接、合成数据或授权。"
               "\n支持 ZLG 200U（Windows x64）和串口；以太网尚不支持采集。"));
     });
@@ -490,7 +490,7 @@ void MainWindow::buildDeviceMenusAndToolbar() {
     auto *stop=new QAction(theme::icon("stop",theme::Tone::Danger),QStringLiteral("停止 TX"),bar);
     connect(stop,&QAction::triggered,this,&MainWindow::stopTx);
     stop->setObjectName("stopAllTx");stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
-    theme::decorate(stop,"stop",QStringLiteral("取消待发报文并撤销串口授权；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
+    theme::decorate(stop,"stop",QStringLiteral("取消待发报文；已经交给驱动的字节不可撤回"),theme::Tone::Danger);
     // QToolBar overflows from the end. Keep the safety group first, rather
     // than relying on a particular screen font to expose the last button.
     viewCommands[ViewKind::Tx]->setIconText(QStringLiteral("报文发送"));
@@ -1121,7 +1121,7 @@ bool MainWindow::createWorkspaceViewUi(const ViewProfile &p) {
             auto *sender=new QWidget(uart);sender->setObjectName("workspaceUartCommandRow");
             auto *row=new QHBoxLayout(sender);row->setContentsMargins(4,0,4,3);
             m.uartInput=new QLineEdit(uart);m.uartInput->setPlaceholderText(QStringLiteral("真实串口发送"));
-            m.uartInput->setToolTip(QStringLiteral("需先在设备页授权真实串口发送"));m.uartInput->setMaxLength(8192);
+            m.uartInput->setToolTip(QStringLiteral("连接串口后可手动发送"));m.uartInput->setMaxLength(8192);
             m.uartInput->setObjectName("workspaceUartInput");
             m.uartHex=new QCheckBox(QStringLiteral("HEX"),uart);
             m.uartSuffix=new QComboBox(uart);m.uartSuffix->addItems({QStringLiteral("无结尾"),"LF","CRLF"});
@@ -1289,7 +1289,7 @@ void MainWindow::refreshWorkspaceBindings() {
             if(ep->kind==DeviceKind::Serial&&serialPanel_){
                 online=serialPanel_->activeSources().contains(channel);
                 gen=online?serialPanel_->sourceGeneration(channel):0;
-                armed=online&&gen&&serialPanel_->sourceTxStatus(channel).armed;
+                armed=online&&gen&&serialPanel_->sourceTxStatus(channel).capable;
             }
 #endif
         }
@@ -1347,7 +1347,7 @@ void MainWindow::sendWorkspaceUart(const QString &id) {
     QPointer<QComboBox> originalSuffix=m.uartSuffix;
     const auto source=ep->channel, binding=p->binding, input=m.uartInput->text();
     const auto generation=serialPanel_->sourceGeneration(source);
-    if(!generation||!serialPanel_->sourceTxStatus(source).armed)return;
+    if(!generation||!serialPanel_->sourceTxStatus(source).capable)return;
     const auto suffix=m.uartSuffix->currentIndex()==1?QByteArray("\n"):m.uartSuffix->currentIndex()==2?QByteArray("\r\n"):QByteArray();
     const bool hex=m.uartHex->isChecked();QByteArray bytes;QString error;
     if(!drivers::parseSerialPayload(input,hex,suffix,&bytes,&error)){statusBar()->showMessage(error,4000);return;}
@@ -1356,7 +1356,7 @@ void MainWindow::sendWorkspaceUart(const QString &id) {
         QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
     const auto current=registry_.view(id);
     if(!current||current->binding!=binding||!workspaceViews_.contains(id)||hub_->replayMode()||
-       serialPanel_->sourceGeneration(source)!=generation||!serialPanel_->sourceTxStatus(source).armed){
+       serialPanel_->sourceGeneration(source)!=generation||!serialPanel_->sourceTxStatus(source).capable){
         statusBar()->showMessage(QStringLiteral("端口状态已变化，本次未发送"),4500);return;
     }
     auto &now=workspaceViews_[id];

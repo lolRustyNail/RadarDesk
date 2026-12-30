@@ -641,7 +641,7 @@ int runReplayTransportRegression(MainWindow &w, const QString &screens) {
             }
         }
     }
-    qInfo() << (ok ? "RADARDESK REPLAY TRANSPORT PASS" : "RADARDESK REPLAY TRANSPORT FAIL") << checks;
+    qInfo() << (ok ? "CANDESK REPLAY TRANSPORT PASS" : "CANDESK REPLAY TRANSPORT FAIL") << checks;
     return ok ? 0 : 1;
 }
 } // namespace rd

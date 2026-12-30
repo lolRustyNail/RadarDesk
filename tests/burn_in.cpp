@@ -38,7 +38,7 @@ void waitFor(int ms) {
 } // namespace
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
-    app.setApplicationName("RadarDeskBurnIn");
+    app.setApplicationName("CanDeskBurnIn");
     rd::theme::apply(app);
     const QStringList args = app.arguments();
     // Accounting and display-quality are intentionally separate: the
@@ -193,14 +193,14 @@ int main(int argc, char **argv) {
             replayTimer.restart();
             if (!screenshots.isEmpty()) {
                 QDir().mkpath(screenshots);
-                w.grab().save(QDir(screenshots).filePath("RadarDesk_V080_Long_Replay_End.png"));
+                w.grab().save(QDir(screenshots).filePath("CanDesk_V080_Long_Replay_End.png"));
             }
             const bool seekOkay = w.seekReplayAt(hub->replayDurationNs() / 2, &err);
             qInfo() << "REPLAY midpoint seek ms" << replayTimer.elapsed() << "cursor count"
                     << hub->totalCount() << "TX armed" << hub->txArmed();
             okay = okay && seekOkay && !hub->txArmed() && hub->totalCount() < loadedCount;
             if (!screenshots.isEmpty())
-                w.grab().save(QDir(screenshots).filePath("RadarDesk_V080_Long_Replay_Midpoint.png"));
+                w.grab().save(QDir(screenshots).filePath("CanDesk_V080_Long_Replay_Midpoint.png"));
             hub->leaveReplay();
         }
         qInfo() << (okay && loaded ? "BURN-IN PASS" : "BURN-IN FAIL");

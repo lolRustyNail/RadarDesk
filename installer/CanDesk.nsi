@@ -5,7 +5,7 @@ Unicode true
 RequestExecutionLevel user
 ManifestSupportedOS Win10
 SetCompressor /SOLID zlib
-Name "RadarDesk ${PRODUCT_VERSION}"
+Name "CanDesk ${PRODUCT_VERSION}"
 OutFile "${SETUP_FILE}"
 ; /D= selects the base directory, not an unversioned payload target.
 InstallDir "$LOCALAPPDATA\Programs"
@@ -14,15 +14,17 @@ SilentUnInstall normal
 ShowInstDetails show
 ShowUninstDetails show
 VIProductVersion "${PRODUCT_VERSION_NUM}.0"
-VIAddVersionKey "ProductName" "RadarDesk"
+VIAddVersionKey "ProductName" "CanDesk"
 VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey "FileDescription" "RadarDesk Windows x64 Setup"
-VIAddVersionKey "CompanyName" "RadarDesk contributors"
-VIAddVersionKey "OriginalFilename" "RadarDesk-${PRODUCT_VERSION}-windows-x64-setup.exe"
-VIAddVersionKey "InternalName" "RadarDesk Setup"
+VIAddVersionKey "FileDescription" "CanDesk Windows x64 Setup"
+VIAddVersionKey "CompanyName" "CanDesk contributors"
+VIAddVersionKey "OriginalFilename" "CanDesk-${PRODUCT_VERSION}-windows-x64-setup.exe"
+VIAddVersionKey "InternalName" "CanDesk Setup"
 VIAddVersionKey "FileVersion" "${PRODUCT_VERSION_NUM}.0"
-VIAddVersionKey "LegalCopyright" "RadarDesk contributors"
+VIAddVersionKey "LegalCopyright" "CanDesk contributors"
 
+!define MUI_ICON "..\assets\CanDesk.ico"
+!define MUI_UNICON "..\assets\CanDesk.ico"
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
@@ -57,6 +59,7 @@ Var InheritedNumeric
 Var InheritedDesktop
 Var CandidateIndex
 Var CandidateCount
+Var CandidateBrand
 Var CandidateKey
 Var CandidateVersion
 Var CandidateNumeric
@@ -65,9 +68,9 @@ Var CandidateBase
 Var CandidateDesktop
 Var CandidateValid
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "RadarDesk ${PRODUCT_VERSION}"
+!define MUI_WELCOMEPAGE_TITLE "CanDesk ${PRODUCT_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Install this version for the current Windows user only. Previous versions, project files and settings are retained. No administrator permission is required."
-!define MUI_FINISHPAGE_TEXT "RadarDesk is installed. Open this version from the Start menu, or use its desktop shortcut if selected. Its uninstall entry is available in Windows Settings. Other versions and your project files are unchanged."
+!define MUI_FINISHPAGE_TEXT "CanDesk is installed. Open this version from the Start menu, or use its desktop shortcut if selected. Its uninstall entry is available in Windows Settings. Other versions and your project files are unchanged."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${PORTABLE_NOTICE}"
 Page custom DirectoryOptions ReadDirectoryOptions
@@ -79,9 +82,9 @@ Page custom DirectoryOptions ReadDirectoryOptions
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 !define RD_UNINSTALL_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
-!define RD_KEY "${RD_UNINSTALL_ROOT}\RadarDesk-${PRODUCT_VERSION}"
-!define RD_SHORTCUT "$SMPROGRAMS\RadarDesk\RadarDesk ${PRODUCT_VERSION}.lnk"
-!define RD_DESKTOP "$DESKTOP\RadarDesk ${PRODUCT_VERSION}.lnk"
+!define RD_KEY "${RD_UNINSTALL_ROOT}\CanDesk-${PRODUCT_VERSION}"
+!define RD_SHORTCUT "$SMPROGRAMS\CanDesk\CanDesk ${PRODUCT_VERSION}.lnk"
+!define RD_DESKTOP "$DESKTOP\CanDesk ${PRODUCT_VERSION}.lnk"
 
 ; Only enumerate the explicit ordinary executable by name, using the system's
 ; tasklist. No arbitrary user process is terminated, ever. Any unexpected
@@ -89,7 +92,7 @@ Page custom DirectoryOptions ReadDirectoryOptions
 !macro DefineStoppedCheck NAME
 Function ${NAME}
   check:
-    nsExec::ExecToStack /TIMEOUT=5000 '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq RadarDesk.exe" /FO CSV /NH'
+    nsExec::ExecToStack /TIMEOUT=5000 '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq CanDesk.exe" /FO CSV /NH'
     Pop $0
     Pop $1
     StrCmp $0 "0" 0 blocked
@@ -97,18 +100,18 @@ Function ${NAME}
     ; The filtered CSV output begins with the process image field when there
     ; is a match. No-match output is a localized informational message.
     StrCpy $2 $1 15
-    StrCmp $2 '"RadarDesk.exe"' blocked
+    StrCmp $2 '"CanDesk.exe"' blocked
     Return
   blocked:
     IfSilent refused
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close all running RadarDesk windows before continuing. If process checking failed, cancel and retry later." IDRETRY check
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close all running CanDesk windows before continuing. If process checking failed, cancel and retry later." IDRETRY check
   refused:
     SetErrorLevel 2
     Abort
 FunctionEnd
 !macroend
-!insertmacro DefineStoppedCheck CheckRadarDeskStopped
-!insertmacro DefineStoppedCheck un.CheckRadarDeskStopped
+!insertmacro DefineStoppedCheck CheckCanDeskStopped
+!insertmacro DefineStoppedCheck un.CheckCanDeskStopped
 
 ; A version-specific directory is never reused. Reject non-ordinary parents
 ; (file or reparse point) rather than following a link outside our own paths.
@@ -137,7 +140,7 @@ FunctionEnd
 
 
 ; BaseDir is deliberately separate from INSTDIR: the latter is always a fresh
-; RadarDesk\<version> leaf, even if a user types an existing workspace.
+; CanDesk\<version> leaf, even if a user types an existing workspace.
 LangString OptionsTitle ${LANG_ENGLISH} "Installation options"
 LangString OptionsTitle ${LANG_SIMPCHINESE} "安装选项"
 LangString OptionsSubtitle ${LANG_ENGLISH} "Choose a location and shortcuts for this version."
@@ -150,16 +153,16 @@ LangString OptionsFinal ${LANG_ENGLISH} "Version folder:"
 LangString OptionsFinal ${LANG_SIMPCHINESE} "本版本的实际安装目录："
 LangString OptionsDesktop ${LANG_ENGLISH} "Create a desktop shortcut (current user)"
 LangString OptionsDesktop ${LANG_SIMPCHINESE} "创建桌面快捷方式（当前用户）"
-LangString OptionsInvalid ${LANG_ENGLISH} "Choose a normal folder on a local fixed disk, outside system folders. Do not use a drive root, link, or existing RadarDesk version folder."
-LangString OptionsInvalid ${LANG_SIMPCHINESE} "请选择本地固定磁盘上的普通文件夹，不能使用盘符根目录、系统目录、链接或已有 RadarDesk 版本目录。"
-LangString OptionsInherited ${LANG_ENGLISH} "Suggested folder from installed RadarDesk $InheritedVersion. You may change both options."
-LangString OptionsInherited ${LANG_SIMPCHINESE} "参考已安装的 RadarDesk $InheritedVersion 的目录。两项均可修改。"
-LangString OptionsInheritedUnknown ${LANG_ENGLISH} "Suggested folder from RadarDesk $InheritedVersion. Its desktop choice was not recorded; choose it above."
-LangString OptionsInheritedUnknown ${LANG_SIMPCHINESE} "参考 RadarDesk $InheritedVersion 的安装目录。其桌面快捷方式偏好未记录，请自行选择。"
+LangString OptionsInvalid ${LANG_ENGLISH} "Choose a normal folder on a local fixed disk, outside system folders. Do not use a drive root, link, or existing CanDesk version folder."
+LangString OptionsInvalid ${LANG_SIMPCHINESE} "请选择本地固定磁盘上的普通文件夹，不能使用盘符根目录、系统目录、链接或已有 CanDesk 版本目录。"
+LangString OptionsInherited ${LANG_ENGLISH} "Suggested folder from installed $InheritedVersion. You may change both options."
+LangString OptionsInherited ${LANG_SIMPCHINESE} "参考已安装的 $InheritedVersion 的目录。两项均可修改。"
+LangString OptionsInheritedUnknown ${LANG_ENGLISH} "Suggested folder from $InheritedVersion. Its desktop choice was not recorded; choose it above."
+LangString OptionsInheritedUnknown ${LANG_SIMPCHINESE} "参考 $InheritedVersion 的安装目录。其桌面快捷方式偏好未记录，请自行选择。"
 
 Function PreviewDirectory
   ${NSD_GetText} $BaseEdit $BaseDir
-  ${NSD_SetText} $BaseLabel "$(OptionsFinal)$\r$\n$BaseDir\RadarDesk\${PRODUCT_VERSION}"
+  ${NSD_SetText} $BaseLabel "$(OptionsFinal)$\r$\n$BaseDir\CanDesk\${PRODUCT_VERSION}"
 FunctionEnd
 
 Function DirectoryChanged
@@ -375,7 +378,7 @@ Function ${PREFIX}ValidateSelection
   ; A user cannot install directly in the profile container (C:\Users).
   ${GetParent} "$PROFILE" $0
   StrCmp $BaseDir $0 done
-  ; No installing inside any previous RadarDesk installation. This checks
+  ; No installing inside any previous CanDesk installation. This checks
   ; ancestor markers, not their contents, and performs no writes.
   StrCpy $0 $BaseDir
   marker_loop:
@@ -386,7 +389,7 @@ Function ${PREFIX}ValidateSelection
     StrCpy $0 $1
     Goto marker_loop
   marker_end:
-  StrCpy $WalkPath "$BaseDir\RadarDesk\${PRODUCT_VERSION}"
+  StrCpy $WalkPath "$BaseDir\CanDesk\${PRODUCT_VERSION}"
   Call ${PREFIX}ValidateWalk
   done:
 FunctionEnd
@@ -432,9 +435,18 @@ FunctionEnd
 ; applications, or use a registry-provided command line as an instruction.
 Function ParsePriorVersion
   StrCpy $CandidateNumeric ""
-  StrCpy $0 $CandidateKey 10
-  StrCmpS $0 "RadarDesk-" 0 invalid
-  StrCpy $CandidateVersion $CandidateKey "" 10
+  ; Only accept these two literal product identities, never an arbitrary
+  ; registry prefix. Legacy installs suggest preferences, never destinations.
+  StrCpy $CandidateBrand "CanDesk"
+  StrLen $1 "$CandidateBrand-"
+  StrCpy $0 $CandidateKey $1
+  StrCmpS $0 "$CandidateBrand-" known_brand
+  StrCpy $CandidateBrand "RadarDesk"
+  StrLen $1 "$CandidateBrand-"
+  StrCpy $0 $CandidateKey $1
+  StrCmpS $0 "$CandidateBrand-" 0 invalid
+  known_brand:
+  StrCpy $CandidateVersion $CandidateKey "" $1
   StrLen $0 $CandidateVersion
   IntCmp $0 13 +1 invalid +1
   IntCmp $0 25 +1 +1 invalid
@@ -524,11 +536,11 @@ Function ValidatePriorRegistration
   StrCpy $CandidateValid "0"
   StrCpy $CandidateDesktop ""
   !insertmacro ReadPriorString $0 "DisplayName"
-  StrCmpS $0 "RadarDesk $CandidateVersion" 0 invalid
+  StrCmpS $0 "$CandidateBrand $CandidateVersion" 0 invalid
   !insertmacro ReadPriorString $0 "DisplayVersion"
   StrCmpS $0 $CandidateVersion 0 invalid
   !insertmacro ReadPriorString $0 "Publisher"
-  StrCmpS $0 "RadarDesk contributors" 0 invalid
+  StrCmpS $0 "$CandidateBrand contributors" 0 invalid
   !insertmacro ReadPriorDword $0 "NoModify"
   StrCmp $0 1 0 invalid
   !insertmacro ReadPriorDword $0 "NoRepair"
@@ -541,9 +553,9 @@ Function ValidatePriorRegistration
   ${GetParent} "$CandidateLocation" $0
   ${GetParent} "$0" $CandidateBase
   StrCmp $CandidateBase "" invalid
-  StrCmp $CandidateLocation "$CandidateBase\RadarDesk\$CandidateVersion" 0 invalid
+  StrCmp $CandidateLocation "$CandidateBase\$CandidateBrand\$CandidateVersion" 0 invalid
   !insertmacro ReadPriorString $0 "DisplayIcon"
-  StrCmp $0 "$CandidateLocation\RadarDesk.exe" 0 invalid
+  StrCmp $0 "$CandidateLocation\$CandidateBrand.exe" 0 invalid
   !insertmacro ReadPriorString $0 "UninstallString"
   StrCmp $0 '"$CandidateLocation\Uninstall.exe"' 0 invalid
   ; Top-down ordinary directory checks avoid traversing an inherited link
@@ -553,11 +565,11 @@ Function ValidatePriorRegistration
   Call ValidateWalk
   StrCpy $WalkExisting ""
   StrCmp $PathError "" 0 invalid
-  System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\RadarDesk.exe")i .r0'
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\$CandidateBrand.exe")i .r0'
   StrCmp $0 -1 invalid
   IntOp $0 $0 & 0x410
   StrCmp $0 0 0 invalid
-  System::Call 'kernel32::GetBinaryTypeW(w "$CandidateLocation\RadarDesk.exe",*i .r1)i .r0'
+  System::Call 'kernel32::GetBinaryTypeW(w "$CandidateLocation\$CandidateBrand.exe",*i .r1)i .r0'
   StrCmp $0 0 invalid
   StrCmp $1 6 0 invalid ; SCS_64BIT_BINARY
   System::Call 'kernel32::GetFileAttributesW(w "$CandidateLocation\Uninstall.exe")i .r0'
@@ -581,7 +593,7 @@ Function ValidatePriorRegistration
   IfErrors invalid
   FileRead $0 $1
   IfErrors marker_invalid
-  StrCmp $1 "RadarDesk windows-x64 installed$\n" 0 marker_invalid
+  StrCmp $1 "$CandidateBrand windows-x64 installed$\n" 0 marker_invalid
   ClearErrors
   FileReadByte $0 $2
   IfErrors marker_eof
@@ -595,7 +607,7 @@ Function ValidatePriorRegistration
   StrCpy $BaseDir $CandidateBase
   Call ValidateSelection
   StrCmp $PathError "" 0 invalid
-  System::Call 'kernel32::GetFileAttributesW(w "$CandidateBase\RadarDesk\${PRODUCT_VERSION}")i .r0 ?e'
+  System::Call 'kernel32::GetFileAttributesW(w "$CandidateBase\CanDesk\${PRODUCT_VERSION}")i .r0 ?e'
   Pop $1
   StrCmp $0 -1 0 invalid
   StrCmp $1 2 good
@@ -648,7 +660,7 @@ Function ReadInstalledDefaults
     Call ValidatePriorRegistration
     StrCmp $CandidateValid "1" 0 enumerate
     StrCpy $InheritedBase $CandidateBase
-    StrCpy $InheritedVersion $CandidateVersion
+    StrCpy $InheritedVersion "$CandidateBrand $CandidateVersion"
     StrCpy $InheritedNumeric $CandidateNumeric
     StrCpy $InheritedDesktop $CandidateDesktop
     Goto enumerate
@@ -734,18 +746,18 @@ Function .onInit
   SetRegView 64
   ${IfNot} ${RunningX64}
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "RadarDesk requires 64-bit Windows."
+    MessageBox MB_OK|MB_ICONSTOP "CanDesk requires 64-bit Windows."
     SetErrorLevel 3
     Abort
   ${EndIf}
   ${IfNot} ${AtLeastWin10}
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "RadarDesk requires Windows 10 or newer."
+    MessageBox MB_OK|MB_ICONSTOP "CanDesk requires Windows 10 or newer."
     SetErrorLevel 3
     Abort
   ${EndIf}
   ; Serialize this user-session/version while the options page is open.
-  System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\RadarDesk-Setup-${PRODUCT_VERSION}")p .r1 ?e'
+  System::Call 'kernel32::CreateMutexW(p 0,i 0,w "Local\CanDesk-Setup-${PRODUCT_VERSION}")p .r1 ?e'
   Pop $0
   StrCmp $1 0 already_installed
   StrCmp $0 183 already_installed
@@ -759,7 +771,7 @@ Function .onInit
   Goto already_installed
   registration_free:
   Call ReadInstalledDefaults
-  Call CheckRadarDeskStopped
+  Call CheckCanDeskStopped
   Return
   already_installed:
     IfSilent +2
@@ -768,14 +780,14 @@ Function .onInit
     Abort
 FunctionEnd
 
-Section "RadarDesk" SEC_MAIN
+Section "CanDesk" SEC_MAIN
   SetOverwrite off
   ; Recheck immediately before the only writes to the version directory.
-  Call CheckRadarDeskStopped
+  Call CheckCanDeskStopped
   Call ValidateSelection
   StrCmp $PathError "" 0 invalid_path
-  StrCpy $INSTDIR "$BaseDir\RadarDesk\${PRODUCT_VERSION}"
-  StrCpy $WalkPath "$SMPROGRAMS\RadarDesk"
+  StrCpy $INSTDIR "$BaseDir\CanDesk\${PRODUCT_VERSION}"
+  StrCpy $WalkPath "$SMPROGRAMS\CanDesk"
   Call ValidateWalk
   StrCmp $PathError "" 0 invalid_path
   StrCmp $WantDesktop ${BST_CHECKED} 0 checked_paths
@@ -792,7 +804,7 @@ Section "RadarDesk" SEC_MAIN
   StrCmp $0 -1 0 existing_target
   create_parent:
   ClearErrors
-  CreateDirectory "$BaseDir\RadarDesk"
+  CreateDirectory "$BaseDir\CanDesk"
   IfErrors payload_failed
   ; Atomically claim a brand new leaf; never adopt even an empty old folder.
   System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR",p 0)i .r0'
@@ -802,13 +814,13 @@ Section "RadarDesk" SEC_MAIN
   ClearErrors
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors payload_failed
-  CreateDirectory "$SMPROGRAMS\RadarDesk"
+  CreateDirectory "$SMPROGRAMS\CanDesk"
   IfErrors payload_failed
   InitPluginsDir
-  CreateShortcut "$PLUGINSDIR\RadarDesk.lnk" "$INSTDIR\RadarDesk.exe" "" "$INSTDIR\RadarDesk.exe" 0
+  CreateShortcut "$PLUGINSDIR\CanDesk.lnk" "$INSTDIR\CanDesk.exe" "" "$INSTDIR\CanDesk.exe" 0
   IfErrors payload_failed
   ; CopyFile's fail-if-exists flag protects even a concurrent shortcut creator.
-  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_SHORTCUT}",i 1)i .r0'
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\CanDesk.lnk",w "${RD_SHORTCUT}",i 1)i .r0'
   StrCmp $0 0 payload_failed
   ; Fingerprint the destination file, rather than the temporary source.
   Push "${RD_SHORTCUT}"
@@ -822,7 +834,7 @@ Section "RadarDesk" SEC_MAIN
   StrCmp $WantDesktop ${BST_CHECKED} 0 shortcuts_done
   CreateDirectory "$DESKTOP"
   IfErrors payload_failed
-  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\RadarDesk.lnk",w "${RD_DESKTOP}",i 1)i .r0'
+  System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\CanDesk.lnk",w "${RD_DESKTOP}",i 1)i .r0'
   StrCmp $0 0 payload_failed
   Push "${RD_DESKTOP}"
   Call ShortcutFingerprint
@@ -833,15 +845,15 @@ Section "RadarDesk" SEC_MAIN
   WriteRegStr HKCU "${RD_KEY}" "DesktopShortcutHash" "$7"
   IfErrors payload_failed
   shortcuts_done:
-  WriteRegStr HKCU "${RD_KEY}" "DisplayName" "RadarDesk ${PRODUCT_VERSION}"
+  WriteRegStr HKCU "${RD_KEY}" "DisplayName" "CanDesk ${PRODUCT_VERSION}"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   IfErrors payload_failed
-  WriteRegStr HKCU "${RD_KEY}" "Publisher" "RadarDesk contributors"
+  WriteRegStr HKCU "${RD_KEY}" "Publisher" "CanDesk contributors"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "InstallLocation" "$INSTDIR"
   IfErrors payload_failed
-  WriteRegStr HKCU "${RD_KEY}" "DisplayIcon" "$INSTDIR\RadarDesk.exe"
+  WriteRegStr HKCU "${RD_KEY}" "DisplayIcon" "$INSTDIR\CanDesk.exe"
   IfErrors payload_failed
   WriteRegStr HKCU "${RD_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   IfErrors payload_failed
@@ -866,7 +878,7 @@ Section "RadarDesk" SEC_MAIN
   IfFileExists "$INSTDIR\installed.marker" payload_failed
   FileOpen $0 "$INSTDIR\installed.marker" w
   IfErrors payload_failed
-  FileWrite $0 "RadarDesk windows-x64 installed$\n"
+  FileWrite $0 "CanDesk windows-x64 installed$\n"
   IfErrors marker_failed
   FileClose $0
   IfErrors payload_failed
@@ -897,7 +909,7 @@ Function un.onInit
   SetShellVarContext current
   SetRegView 64
   Call un.ValidateRegisteredTarget
-  Call un.CheckRadarDeskStopped
+  Call un.CheckCanDeskStopped
 FunctionEnd
 
 Function un.ValidateRegisteredTarget
@@ -906,7 +918,7 @@ Function un.ValidateRegisteredTarget
   StrCmp $PathError "" 0 bad_uninstall
   ${GetParent} "$INSTDIR" $0
   ${GetParent} "$0" $BaseDir
-  StrCmp $INSTDIR "$BaseDir\RadarDesk\${PRODUCT_VERSION}" 0 bad_uninstall
+  StrCmp $INSTDIR "$BaseDir\CanDesk\${PRODUCT_VERSION}" 0 bad_uninstall
   Call un.ValidateSelection
   StrCmp $PathError "" 0 bad_uninstall
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\installed.marker")i .r0'
@@ -927,13 +939,13 @@ Function un.ValidateRegisteredTarget
   Goto bad_uninstall
   marker_eof:
   FileClose $0
-  StrCmp $1 "RadarDesk windows-x64 installed$\n" marker_ok
-  StrCmp $1 "RadarDesk windows-x64 installed" 0 bad_uninstall
+  StrCmp $1 "CanDesk windows-x64 installed$\n" marker_ok
+  StrCmp $1 "CanDesk windows-x64 installed" 0 bad_uninstall
   marker_ok:
   Return
   bad_uninstall:
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "This is not the registered RadarDesk version directory. Nothing was removed."
+    MessageBox MB_OK|MB_ICONSTOP "This is not the registered CanDesk version directory. Nothing was removed."
     SetErrorLevel 5
     Abort
 FunctionEnd
@@ -1004,7 +1016,7 @@ Function un.RemoveOwnedShortcut
     ; path. Hosted tests can retrieve this even for a silent uninstaller.
     WriteRegStr HKCU "${RD_KEY}" "ShortcutCleanupFailure" "$ShortcutPath: $ShortcutReason after $ShortcutRetries attempts"
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "Could not safely remove the registered RadarDesk shortcut. Close Explorer windows and retry. The installed version and its registration were retained."
+    MessageBox MB_OK|MB_ICONSTOP "Could not safely remove the registered CanDesk shortcut. Close Explorer windows and retry. The installed version and its registration were retained."
     SetErrorLevel 7
     Abort
   done:
@@ -1023,10 +1035,10 @@ Section "Uninstall"
   ; The confirmation page can be left open. Recheck ownership and ancestry
   ; again immediately before touching any payload, not only during startup.
   Call un.ValidateRegisteredTarget
-  Call un.CheckRadarDeskStopped
+  Call un.CheckCanDeskStopped
   ; Inspect the exact registered links while their target executable still
   ; exists, before the shell can update tracking for a missing target.
-  !insertmacro DeleteOwnedShortcut "$SMPROGRAMS\RadarDesk" "${RD_SHORTCUT}" StartShortcut
+  !insertmacro DeleteOwnedShortcut "$SMPROGRAMS\CanDesk" "${RD_SHORTCUT}" StartShortcut
   !insertmacro DeleteOwnedShortcut "$DESKTOP" "${RD_DESKTOP}" DesktopShortcut
   ; Exactly the generated owned files, no recursive delete of any directory.
   !include "${UNINSTALL_INCLUDE}"
@@ -1043,7 +1055,7 @@ Section "Uninstall"
   Goto uninstall_done
   uninstall_failed:
     IfSilent +2
-    MessageBox MB_OK|MB_ICONSTOP "A RadarDesk installation file could not be removed. Close the app and retry. Other files and versions were not deleted."
+    MessageBox MB_OK|MB_ICONSTOP "A CanDesk installation file could not be removed. Close the app and retry. Other files and versions were not deleted."
     SetErrorLevel 6
     Abort
   uninstall_done:

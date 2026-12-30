@@ -1,6 +1,6 @@
 # 测量统计：观测窗口与完整历史档案不是同一件事
 
-RadarDesk 的统计按来源及2/5/10秒滚动窗显示已分发给本分析窗的观测事件。它不是硬件总线负载仪，也不是将现场整个会话全量重扫的记录分析器。在离线回放中，打开/定位只加载有界尾部（最多25000条且24 MiB）；即使完整档案严格校验且原始记录无丢失，某个统计窗口也可能未获全部原始事件。此前 UI 不足以明确说明这一区别。
+CanDesk 的统计按来源及2/5/10秒滚动窗显示已分发给本分析窗的观测事件。它不是硬件总线负载仪，也不是将现场整个会话全量重扫的记录分析器。在离线回放中，打开/定位只加载有界尾部（最多25000条且24 MiB）；即使完整档案严格校验且原始记录无丢失，某个统计窗口也可能未获全部原始事件。此前 UI 不足以明确说明这一区别。
 
 ## 范围和计算
 
@@ -15,7 +15,7 @@ RadarDesk 的统计按来源及2/5/10秒滚动窗显示已分发给本分析窗�
 
 `stats_coverage_tests`（正常及125%新增独立 CTest）写入严格 schema2/事件行 SHA-256：30,000 条合成RX、每250µs（<10秒）、前5,000为CAN0、后25,000为CAN1、global seq有意不连续。EOF观测25,000 / 档案前缀30,000；10秒窗只能得到25,000/2500.0事件/s，提示覆盖未知且累计非全档；同位置2秒窗8,000/4000.0事件/s，前缀在此窗之外、累计仍非全档。完整档案来源保持CAN0与CAN1。手动清空、前缀<及>25k的重新定位、相等时标的保守边界、来源上限独立性、高速播放批次追赶/暂停、验证定位重新确认、离开/失效回放、非回放显示丢弃，以及390×64KiB UART合成档案触及24MiB字节上限（远未达到25k条）均应有断言，两个捕获原始文件SHA-256不变；不用实际硬件或任何发送接口。窄原生组件覆盖标签以真实字宽、换行和完整可见矩形验证，不增加最小宽度。
 
-此迭代的工作流启发来源：[ZLG ZXDoc 官方统计视图/变量第六期](https://zlg.cn/index/video/detail/id/383.html) 演示单/多通道现场健康统计；[Vector CANoe 官方 Quick Tip：提前筛选分析事件](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-boost-performance-through-early-filtering-of-events/) 将在线分析与完整记录分开；[Vector 官方离线评估](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/) 介绍共同时间基的离线分析工作流。以上是产品工作流参考，不声称 RadarDesk 已获得真实 bus load/error frame 或 CANoe 同一算法/格式。
+此迭代的工作流启发来源：[ZLG ZXDoc 官方统计视图/变量第六期](https://zlg.cn/index/video/detail/id/383.html) 演示单/多通道现场健康统计；[Vector CANoe 官方 Quick Tip：提前筛选分析事件](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-boost-performance-through-early-filtering-of-events/) 将在线分析与完整记录分开；[Vector 官方离线评估](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/) 介绍共同时间基的离线分析工作流。以上是产品工作流参考，不声称 CanDesk 已获得真实 bus load/error frame 或 CANoe 同一算法/格式。
 
 ## Native component verification
 

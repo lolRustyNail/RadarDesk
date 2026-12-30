@@ -15,10 +15,10 @@ struct SerialRxConfig {
     int dataBits = 8;
     QChar parity = QLatin1Char('N');
     int stopBits = 1;
-    bool allowTx = false; // explicit open-mode opt-in; never arms TX by itself
+    bool allowTx = false; // Read-only clients can omit write access.
 };
 struct SerialTxStatus {
-    bool capable = false, armed = false;
+    bool capable = false;
     qint64 pendingBytes = 0, inFlightBytes = 0;
     int pendingMessages = 0;
     quint64 bytesWritten = 0, cancelledBytes = 0, uncertainBytes = 0;
@@ -36,7 +36,6 @@ class SerialReceiver final : public QObject {
     bool isOpen() const;
     QString portName() const;
     SerialTxStatus txStatus() const;
-    bool armTx(QString *error = nullptr);
     void stopTx();
     bool enqueueTx(const QByteArray &bytes, QString *error = nullptr);
     quint64 bytesReceived() const {
@@ -55,7 +54,8 @@ class SerialReceiver final : public QObject {
     QSerialPort port_;
     quint64 bytes_ = 0;
     bool opening_ = false, drainScheduled_ = false;
-    bool txCapable_ = false, txArmed_ = false, pumpScheduled_ = false, closing_ = false, writing_ = false;
+    quint64 stopRevision_ = 0;
+    bool txCapable_ = false, pumpScheduled_ = false, closing_ = false, writing_ = false;
     QQueue<QByteArray> txPending_;
     QByteArray inFlight_;
     qint64 pendingBytes_ = 0;
@@ -67,7 +67,7 @@ class SerialReceiver final : public QObject {
     void onBytesWritten(qint64 count);
     void onError(QSerialPort::SerialPortError);
 };
-// Owns at most eight explicitly opened ports; each defaults RX-only with independent TX opt-in/arm.
+// Owns at most eight explicitly opened ports; the caller requests read-only or read/write access.
 class SerialRegistry final : public QObject {
     Q_OBJECT
   public:
@@ -82,7 +82,6 @@ class SerialRegistry final : public QObject {
     quint64 bytesReceived(const QString &source) const;
     quint64 generation(const QString &source) const;
     SerialTxStatus txStatus(const QString &source) const;
-    bool armTx(const QString &source, QString *error = nullptr);
     void stopTx(const QString &source);
     void stopAllTx();
     bool enqueueTx(const QString &source, const QByteArray &bytes, QString *error = nullptr);

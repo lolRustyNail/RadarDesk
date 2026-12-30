@@ -590,9 +590,9 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     : QMainWindow(parent), hub_(new EventHub(this)), acceptanceOnly_(acceptanceOnly),
       deviceFirst_(!acceptanceOnly && !demoWorkspace) {
     hub_->setMockAllowed(!deviceFirst_);
-    setWindowTitle((acceptanceOnly_ ? QStringLiteral("RadarDesk · 独立合成验收 · v%1")
-                                    : QStringLiteral("RadarDesk · 车载雷达联合调试 · v%1")).arg(qApp->applicationVersion()));
-    setObjectName("RadarDeskMainWindow");
+    setWindowTitle((acceptanceOnly_ ? QStringLiteral("CanDesk · 独立合成验收 · v%1")
+                                    : QStringLiteral("CanDesk · 汽车总线调试工作台 · v%1")).arg(qApp->applicationVersion()));
+    setObjectName("CanDeskMainWindow");
     setMinimumSize(deviceFirst_ ? QSize(900, 520) : QSize(1080, 610));
     QSize preferred(1720, 1000);
     if (deviceFirst_ && screen()) {
@@ -627,7 +627,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     theme::setState(modeChip_, "warning");
 
     auto *banner =
-        new ElidedLabel(QStringLiteral("合成总线 · 默认虚拟TX；物理串口默认只收。"), modeRow, 520);
+        new ElidedLabel(QStringLiteral("合成总线 · 默认虚拟TX；物理串口连接后可手动发送。"), modeRow, 520);
     banner->setObjectName("simulationBanner");
     banner->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     banner->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -857,7 +857,7 @@ MainWindow::MainWindow(QWidget *parent, bool acceptanceOnly, bool demoWorkspace)
     }
 #ifdef RADARDESK_HAVE_SERIALPORT
     if (!acceptanceOnly_ && (deviceFirst_ || qApp->property("radarTestMode").toBool())) {
-        serialDock_ = new QDockWidget(QStringLiteral("真实串口 · 默认只收 / 可授权发送"), this);
+        serialDock_ = new QDockWidget(QStringLiteral("真实串口 · 连接后可发送"), this);
         serialDock_->setObjectName("serialRxDock");
         serialPanel_ = new drivers::SerialPanel(hub_, serialDock_);
         serialDock_->setWidget(serialPanel_);
@@ -1212,7 +1212,7 @@ void MainWindow::addConsoleWindow() {
 }
 void MainWindow::buildMenusAndToolbar() {
     if (deviceFirst_) { buildDeviceMenusAndToolbar(); return; }
-    auto *title = new QLabel(QStringLiteral("RadarDesk"), menuBar());
+    auto *title = new QLabel(QStringLiteral("CanDesk"), menuBar());
     title->setObjectName("workbenchWordmark");
     theme::setRole(title, "title");
     title->setContentsMargins(13, 0, 16, 0);
@@ -1224,8 +1224,8 @@ void MainWindow::buildMenusAndToolbar() {
     auto *file = menuBar()->addMenu(QStringLiteral("项目"));
     auto *a = file->addAction(QStringLiteral("打开项目…"), this, [this] {
         const auto p =
-            QFileDialog::getOpenFileName(this, QStringLiteral("打开 RadarDesk 项目"), {},
-                                         QStringLiteral("RadarDesk project (*.rdp);;JSON (*.json)"));
+            QFileDialog::getOpenFileName(this, QStringLiteral("打开 CanDesk 项目"), {},
+                                         QStringLiteral("CanDesk project (*.rdp);;JSON (*.json)"));
         if (p.isEmpty())
             return;
         QString e;
@@ -1236,9 +1236,9 @@ void MainWindow::buildMenusAndToolbar() {
     a = file->addAction(QStringLiteral("保存项目…"), this, [this] {
         auto p = projectPath_;
         if (p.isEmpty())
-            p = QFileDialog::getSaveFileName(this, QStringLiteral("保存 RadarDesk 项目"),
-                                             "RadarDesk_Demo.rdp",
-                                             QStringLiteral("RadarDesk project (*.rdp)"));
+            p = QFileDialog::getSaveFileName(this, QStringLiteral("保存 CanDesk 项目"),
+                                             "CanDesk_Demo.rdp",
+                                             QStringLiteral("CanDesk project (*.rdp)"));
         if (p.isEmpty())
             return;
         QString e;
@@ -1248,9 +1248,9 @@ void MainWindow::buildMenusAndToolbar() {
     a->setShortcut(QKeySequence::Save);
     auto *saveAs = file->addAction(QStringLiteral("另存为…"), this, [this] {
         const auto p = QFileDialog::getSaveFileName(
-            this, QStringLiteral("另存 RadarDesk 项目"),
-            projectPath_.isEmpty() ? QStringLiteral("RadarDesk_Demo.rdp") : projectPath_,
-            QStringLiteral("RadarDesk project (*.rdp)"));
+            this, QStringLiteral("另存 CanDesk 项目"),
+            projectPath_.isEmpty() ? QStringLiteral("CanDesk_Demo.rdp") : projectPath_,
+            QStringLiteral("CanDesk project (*.rdp)"));
         if (p.isEmpty())
             return;
         QString error;
@@ -1347,11 +1347,11 @@ void MainWindow::buildMenusAndToolbar() {
         review->setEnabled(hub_->replayMode() && bool(hub_->replayArchive()) && !bookmarks_.isEmpty());
     });
     auto *help = menuBar()->addMenu(QStringLiteral("帮助"));
-    help->addAction(QStringLiteral("关于 RadarDesk"), this, [this] {
+    help->addAction(QStringLiteral("关于 CanDesk"), this, [this] {
         QMessageBox::information(
-            this, QStringLiteral("RadarDesk %1").arg(qApp->applicationVersion()),
+            this, QStringLiteral("CanDesk %1").arg(qApp->applicationVersion()),
             QStringLiteral("C++17 / Qt Widgets  原生联合调试工作台\n\nMock CAN；可选经校验 Win64 ZLG 200U "
-                           "新设备默认只听；隔离台架可手动连接正常模式。可选最多8路独立串口，默认只收。\n专业 Trace、DBC "
+                           "新设备默认只听；可手动连接正常模式。可选最多8路独立串口，连接后可手动发送。\n专业 Trace、DBC "
                            "字典/趋势、被动规则书签、原始会话和恢复前缀。"
                            "\nPC 单调时钟定位，非硬件同步；Windows 和物理设备须独立验证。"));
     });
@@ -1417,7 +1417,7 @@ void MainWindow::buildMenusAndToolbar() {
     auto *stop = toolbar->addAction(theme::icon("stop", theme::Tone::Danger), QStringLiteral("停止 TX"), this,
                                     &MainWindow::stopTx);
     stop->setObjectName("stopAllTx");
-    theme::decorate(stop, "stop", QStringLiteral("停止 CAN/UART 待发任务并撤销串口授权；已交付驱动字节不可撤回"), theme::Tone::Danger);
+    theme::decorate(stop, "stop", QStringLiteral("停止 CAN/UART 待发任务；已交付驱动字节不可撤回"), theme::Tone::Danger);
     stop->setShortcut(QKeySequence("Ctrl+Shift+X"));
     toolbar->addSeparator();
     theme::decorate(timelineAction_, "timeline", QStringLiteral("显示/隐藏统一时间轴"));
@@ -2890,7 +2890,7 @@ void MainWindow::refreshState() {
     replayAction_->setText(hub_->replayMode() ? QStringLiteral("退出回放") : QStringLiteral("回放"));
     bool uartArmed = false;
 #ifdef RADARDESK_HAVE_SERIALPORT
-    uartArmed = serialPanel_ && serialPanel_->anyTxArmed();
+    uartArmed = serialPanel_ && serialPanel_->anyTxAvailable();
 #endif
     const auto hs = hub_->health();
     QString drops;
@@ -3060,8 +3060,8 @@ void MainWindow::chooseRecord() {
         return;
     const QString p = QFileDialog::getSaveFileName(
         this, QStringLiteral("保存原始 JSONL 会话"),
-        QStringLiteral("RadarDesk_%1.jsonl").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
-        QStringLiteral("RadarDesk trace (*.jsonl)"), nullptr, QFileDialog::DontConfirmOverwrite);
+        QStringLiteral("CanDesk_%1.jsonl").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+        QStringLiteral("CanDesk trace (*.jsonl)"), nullptr, QFileDialog::DontConfirmOverwrite);
     if (p.isEmpty())
         return;
     QString error;
@@ -3613,7 +3613,7 @@ void MainWindow::chooseReplay() {
     const auto p = QFileDialog::getOpenFileName(
         this, QStringLiteral("打开离线会话"), {},
         QStringLiteral(
-            "可回放会话 (*.jsonl *.asc);;外部 ASC（只读） (*.asc);;RadarDesk (*.jsonl);;所有文件 (*)"));
+            "可回放会话 (*.jsonl *.asc);;外部 ASC（只读） (*.asc);;CanDesk (*.jsonl);;所有文件 (*)"));
     if (p.isEmpty())
         return;
     if (QFileInfo(p).suffix().compare("asc", Qt::CaseInsensitive) == 0) {
@@ -3675,7 +3675,7 @@ void MainWindow::chooseRecoverTrace() {
                            saving ? suggestion.absolutePath() : QString());
         if (qApp->property("radarTestMode").toBool())
             picker.setOption(QFileDialog::DontUseNativeDialog);
-        picker.setNameFilter(QStringLiteral("RadarDesk trace (*.jsonl)"));
+        picker.setNameFilter(QStringLiteral("CanDesk trace (*.jsonl)"));
         picker.setFileMode(saving ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
         picker.setAcceptMode(saving ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
         if (saving) {
@@ -4483,7 +4483,7 @@ void MainWindow::exportSession() {
         picker.setOption(QFileDialog::DontConfirmOverwrite); // no overwrite operation exists
         picker.setAcceptMode(QFileDialog::AcceptSave);
         picker.setNameFilter(QStringLiteral("CSV (*.csv)"));
-        picker.selectFile(QStringLiteral("RadarDesk_trace.csv"));
+        picker.selectFile(QStringLiteral("CanDesk_trace.csv"));
         makeTransient(picker, this);
         guard.picker = &picker;
         if (picker.exec() == QDialog::Accepted && !picker.selectedFiles().isEmpty())
@@ -4556,7 +4556,7 @@ QJsonObject MainWindow::recordingMetadata() const {
         {"trace", trace_->config()},
         {"txPermissionPersisted", false}};
     if (acceptanceOnly_ && !storyToken_.isEmpty())
-        metadata["acceptance"] = QJsonObject{{"fixture", "RadarDesk synthetic evidence walkthrough"},
+        metadata["acceptance"] = QJsonObject{{"fixture", "CanDesk synthetic evidence walkthrough"},
                                              {"run", storyToken_},
                                              {"hardware", false}};
     return metadata;
@@ -4639,9 +4639,9 @@ void MainWindow::exportFaultWindow() {
     faultExportPending_ = true;
     const auto path =
         QFileDialog::getSaveFileName(this, QStringLiteral("导出原始故障片段（前5s/后3s，可用历史范围）"),
-                                     QStringLiteral("RadarDesk_fault_%1.jsonl")
+                                     QStringLiteral("CanDesk_fault_%1.jsonl")
                                          .arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
-                                     QStringLiteral("RadarDesk trace (*.jsonl)"));
+                                     QStringLiteral("CanDesk trace (*.jsonl)"));
     if (path.isEmpty() || !sameScene()) {
         faultExportPending_ = false;
         if (!path.isEmpty()) cancelChanged();
@@ -4743,8 +4743,8 @@ void MainWindow::exportReplayFaultWindow(qint64 center) {
         if (qApp->property("radarTestMode").toBool()) picker.setOption(QFileDialog::DontUseNativeDialog);
         picker.setOption(QFileDialog::DontConfirmOverwrite); // never offers replacement
         picker.setAcceptMode(QFileDialog::AcceptSave);
-        picker.setNameFilter(QStringLiteral("RadarDesk trace (*.jsonl)"));
-        picker.selectFile(QStringLiteral("RadarDesk_fault_%1.jsonl").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")));
+        picker.setNameFilter(QStringLiteral("CanDesk trace (*.jsonl)"));
+        picker.selectFile(QStringLiteral("CanDesk_fault_%1.jsonl").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")));
         makeTransient(picker, this);
         guard.picker = &picker;
         if (picker.exec() == QDialog::Accepted && !picker.selectedFiles().isEmpty())
@@ -5571,7 +5571,7 @@ void MainWindow::updateModeBanner() {
     bool serialOpen = false, serialTx = false;
 #ifdef RADARDESK_HAVE_SERIALPORT
     serialOpen = serialPanel_ && serialPanel_->isOpen();
-    serialTx = serialPanel_ && serialPanel_->anyTxArmed();
+    serialTx = serialPanel_ && serialPanel_->anyTxAvailable();
 #endif
     auto *banner = findChild<QLabel *>("simulationBanner");
     if (!banner)
@@ -5617,8 +5617,8 @@ void MainWindow::updateModeBanner() {
     } else if (serialOpen) {
         mode = hub_->isMockRunning() ? QStringLiteral("MOCK CAN / UART") : QStringLiteral("SERIAL");
         description = (hub_->isMockRunning() ? QStringLiteral("CAN仍模拟") : QStringLiteral("CAN离线")) +
-                      (serialTx ? QStringLiteral(" · 真实串口TX已授权（驱动确认≠线上成功）") : QStringLiteral(" · 真实串口只收"));
-        status = serialTx ? QStringLiteral("UART真实TX授权") : QStringLiteral("UART 只收");
+                      (serialTx ? QStringLiteral(" · 真实串口TX可用（驱动确认≠线上成功）") : QStringLiteral(" · 真实串口只收"));
+        status = serialTx ? QStringLiteral("UART 可发送") : QStringLiteral("UART 只收");
         state = "warning";
     } else if (deviceFirst_) {
         mode = QStringLiteral("OFFLINE");
@@ -5637,7 +5637,7 @@ void MainWindow::updateModeBanner() {
         state = "warning";
     }
     if (hub_->externalCanActive() && serialTx)
-        description += QStringLiteral(" · UART真实TX授权");
+        description += QStringLiteral(" · UART 可发送");
     // Reserve the extra row for replay provenance and live-device warnings.
     modeChip_->parentWidget()->setVisible(!deviceFirst_ || !description.isEmpty());
     if (auto *elided=dynamic_cast<ElidedLabel*>(banner))elided->setFullText(description);

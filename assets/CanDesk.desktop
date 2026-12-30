@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CanDesk
+Comment=Automotive bus workbench
+Comment[zh_CN]=汽车总线调试工作台
+Exec=CanDesk
+Icon=CanDesk
+Terminal=false
+Categories=Development;Engineering;

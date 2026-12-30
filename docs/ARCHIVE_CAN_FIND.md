@@ -19,11 +19,11 @@
 ## Verification entry points / 验收入口
 
 - `ctest --test-dir <build> -R 'replay_archive_find_tests|archive_find_gui|archive_find_hidpi' --output-on-failure`。新核心测试含 33,017 条严格 schema2 合成事件（30,000 同时间戳，跨过有界历史）：前后边界、跳号序列、精确标准/扩展、同名 UART 与跨通道干扰、最大 64B CAN FD、零 DLC、取消、空范围、原始 SHA 不变、legacy、同大小/mtime 单独损坏文件及旧档案 token。真实 Qt Session 菜单键盘、预览/取消、旧条件及场景、双 Trace 的独立冻结/汇总/选择/筛选、实际失败保持 TX 锁，均为软件测试。
-- `RadarDesk --archive-find-audit --window-size 1366x768 --theme light`，以及 `QT_SCALE_FACTOR=1.25 RadarDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11`（可加 `--screenshot-dir <new directory>`）。使用实际 Qt 对话框；不访问真实 CAN/串口或网络。Windows 原生结果需独立 CI 确认。
+- `CanDesk --archive-find-audit --window-size 1366x768 --theme light`，以及 `QT_SCALE_FACTOR=1.25 CanDesk --archive-find-audit --window-size 900x520 --theme dark --font-size 11`（可加 `--screenshot-dir <new directory>`）。使用实际 Qt 对话框；不访问真实 CAN/串口或网络。Windows 原生结果需独立 CI 确认。
 
 ## 公开工作流参考 / Public workflow references
 
-Vector 的 [Trace 功能比较官方资料](https://support.vector.com/kb/sys_attachment.do?sys_id=3aada43b1b6a58548e9a535c2e4bcbed#page=12) 展示暂停/停止时的 Trace 搜索与条件搜索；[CANoe 离线模式公开介绍](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/) 说明读取离线记录进行分析。ZLG [ZXDoc 官方说明](https://www.zlg.cn/carbustools/carbustools/product/id/382.html) 说明报文在线/离线回放、速率和时间范围。这里实现的是 RadarDesk 自身完整档案的只读搜索预览，不宣称复制竞品或具备其全部功能。
+Vector 的 [Trace 功能比较官方资料](https://support.vector.com/kb/sys_attachment.do?sys_id=3aada43b1b6a58548e9a535c2e4bcbed#page=12) 展示暂停/停止时的 Trace 搜索与条件搜索；[CANoe 离线模式公开介绍](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/) 说明读取离线记录进行分析。ZLG [ZXDoc 官方说明](https://www.zlg.cn/carbustools/carbustools/product/id/382.html) 说明报文在线/离线回放、速率和时间范围。这里实现的是 CanDesk 自身完整档案的只读搜索预览，不宣称复制竞品或具备其全部功能。
 
 ## 本地实际验证 / Local verification of this independent feature
 

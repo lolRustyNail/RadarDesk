@@ -302,6 +302,33 @@ int main(int argc, char **argv) {
     check(isolated.findChild<QLabel *>("terminalPending")->text().contains(QStringLiteral("源间断 1")),
           "Source continuity uncertainty is visible independently of raw recorder loss");
 
+    // A completed stream must not displace an older partial line at the 32-stream cap.
+    isolated.applyConfig(isolatedCfg);
+    QVector<rd::RawEvent> burst;
+    for (int i = 0; i < 33; ++i) {
+        auto e = fragment(300 + i, 1, 0x312, i == 1 ? "done\r\n" : "head");
+        e.sourceKey = QStringLiteral("test-stream-%1").arg(i);
+        burst.append(e);
+    }
+    auto tail = fragment(333, 2, 0x312, "tail\r\n");
+    tail.sourceKey = burst.first().sourceKey;
+    burst.append(tail);
+    hub.eventBatch(burst);
+    check(isolatedLines->count() == 2 && isolatedLines->item(0)->text().contains("done") &&
+              isolatedLines->item(1)->text().contains("headtail"),
+          "Stream eviction prefers completed rows over pending data");
+    isolated.applyConfig(isolatedCfg);
+    burst.clear();
+    for (int i = 0; i < 33; ++i) {
+        auto e = fragment(400 + i, 1, 0x312, QByteArray::number(i));
+        e.sourceKey = QStringLiteral("busy-stream-%1").arg(i);
+        burst.append(e);
+    }
+    hub.eventBatch(burst);
+    check(isolatedLines->count() == 1 &&
+              isolatedLines->item(0)->data(Qt::UserRole).toULongLong() == 400,
+          "When all streams are pending, evict by original event order");
+
     // Professional Trace: numeric filters, strict whole-byte match, preset restore and safe raw CSV.
     rd::TracePanel pro(&hub);
     auto *pt = pro.findChild<QTableView *>("traceTable");
@@ -456,5 +483,29 @@ int main(int argc, char **argv) {
           "passive text signal retains immutable fragment refs and times");
     signalLog.applyConfig(signalLog.config());
     check(received.size() == 1, "history rebuild emits no completed text signal");
+    auto *liveRows = signalLog.findChild<QListWidget *>("terminalLines");
+    int removals = 0;
+    QObject::connect(liveRows->model(), &QAbstractItemModel::rowsRemoved, &signalLog,
+                     [&](const QModelIndex &, int, int) { ++removals; });
+    QVector<rd::RawEvent> packets;
+    for (int i = 0; i < 2500; ++i)
+        packets.append(frame(1000 + i, 0x100, "ok\r\n"));
+    hub.eventBatch(packets);
+    check(liveRows->count() == 2000 && received.size() == 2501 &&
+          liveRows->item(0)->data(Qt::UserRole).toULongLong() == 1500,
+          "live triggers receive every row including those rolled out before display");
+    liveRows->setCurrentRow(100);
+    auto *selected = liveRows->currentItem();
+    removals = 0;
+    for (int i = 0; i < 50; ++i)
+        packets[i].seq = 3500 + i;
+    hub.eventBatch(packets.mid(0, 50));
+    check(removals == 1 && liveRows->currentItem() == selected && liveRows->currentRow() == 50,
+          "single batch removal preserves surviving selection");
+    for (int i = 0; i < 60; ++i)
+        packets[i].seq = 3550 + i;
+    hub.eventBatch(packets.mid(0, 60));
+    check(removals == 2 && !liveRows->currentItem() && liveRows->count() == 2000,
+          "evicted selection is cleared without selecting a replacement");
     return fail ? 1 : 0;
 }

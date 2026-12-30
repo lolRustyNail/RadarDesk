@@ -5,7 +5,7 @@
 namespace rd {
 // Classify the archive's declaration, not the operator's name, and not the
 // authenticity/completeness of the interrupted original. Only schema 2 can
-// contain a RadarDesk-recovered stream. The native writer since v0.8 uses
+// contain a CanDesk-recovered stream. The native writer since v0.8 uses
 // metadataKind="recovery-prefix"; "recovered-prefix" is a legacy spelling.
 inline bool declaresRecoveredPrefix(const QJsonObject &header) {
     if (header.value("schema").toInt(-1) != 2)

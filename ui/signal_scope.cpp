@@ -572,7 +572,7 @@ SignalScope::SignalScope(QWidget *parent) : QWidget(parent) {
     });
     connect(exportButton_, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getSaveFileName(
-            this, QStringLiteral("导出保留原始趋势样本"), QStringLiteral("RadarDesk_scope.csv"),
+            this, QStringLiteral("导出保留原始趋势样本"), QStringLiteral("CanDesk_scope.csv"),
             QStringLiteral("CSV (*.csv)"), nullptr, QFileDialog::DontConfirmOverwrite);
         if (path.isEmpty())
             return;

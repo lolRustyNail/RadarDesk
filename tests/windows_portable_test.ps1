@@ -25,8 +25,8 @@ $extracted = Join-Path $Scratch 'fresh extracted package'
 Assert-PortableContents $extracted
 if ((Get-PortableHash (Join-Path $Package 'SHA256SUMS.txt')) -cne
     (Get-PortableHash (Join-Path $extracted 'SHA256SUMS.txt'))) { throw 'ZIP round-trip manifest changed.' }
-$exe = Join-Path $extracted 'RadarDesk.exe'
-if ((Get-PortableHash $exe) -cne (Get-PortableHash (Join-Path $repo 'build-msvc/bin/Release/RadarDesk.exe'))) {
+$exe = Join-Path $extracted 'CanDesk.exe'
+if ((Get-PortableHash $exe) -cne (Get-PortableHash (Join-Path $repo 'build-msvc/bin/Release/CanDesk.exe'))) {
     throw 'Extracted EXE is not the tested build.'
 }
 Write-Host 'PASS: complete portable ZIP round trip and exact tested executable'
@@ -78,15 +78,15 @@ function Invoke-PortableProbe([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout
     }
 }
 $cmake = Get-Content -LiteralPath (Join-Path $repo 'CMakeLists.txt') -Raw
-$versionMatch = [regex]::Match($cmake, '(?m)^project\(RadarDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)')
-$productMatch = [regex]::Match($cmake, '(?m)^set\(RADARDESK_PRODUCT_VERSION "([^"]+)"\)')
+$versionMatch = [regex]::Match($cmake, '(?m)^project\(CanDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)')
+$productMatch = [regex]::Match($cmake, '(?m)^set\(CANDESK_PRODUCT_VERSION "([^"]+)"\)')
 if (!$versionMatch.Success -or !$productMatch.Success) { throw 'Cannot determine expected product version.' }
-$expectedVersion = 'RadarDesk ' + $productMatch.Groups[1].Value.Replace('${PROJECT_VERSION}', $versionMatch.Groups[1].Value)
+$expectedVersion = 'CanDesk ' + $productMatch.Groups[1].Value.Replace('${PROJECT_VERSION}', $versionMatch.Groups[1].Value)
 $versionResult = Invoke-PortableProbe (New-PortableProbe '--version' (Join-Path $Scratch 'version-profile')) 30000
 if ($versionResult.Out -cne $expectedVersion) { throw "Unexpected portable version: $($versionResult.Out); $($versionResult.Err)" }
 Write-Host "PASS: direct portable version via native qwindows: $($versionResult.Out)"
 $zlg = Invoke-PortableProbe (New-PortableProbe '--zlg-package-check' (Join-Path $Scratch 'zlg-profile')) 30000
-if (($zlg.Out + ' ' + $zlg.Err) -notmatch 'RADARDESK ZLG PACKAGE PASS') { throw 'App-local 200U probe failed.' }
+if (($zlg.Out + ' ' + $zlg.Err) -notmatch 'CANDESK ZLG PACKAGE PASS') { throw 'App-local 200U probe failed.' }
 Write-Host ('PASS: exact 200U files from the extracted portable package, no hardware; ' + $zlg.Err)
 # Regression through the actual extracted, native executable. Every invocation
 # is a separate process from an unrelated cwd. Only the disposable extraction
@@ -99,10 +99,10 @@ function Test-PortableZlgRuntime([string]$Label, [string]$ExpectedError = '') {
     $result = Invoke-PortableProbe (New-PortableProbe '--zlg-package-check' (Join-Path $Scratch ($Label + '-profile'))) 30000 $expected
     $combined = $result.Out + "`n" + $result.Err
     if ($ExpectedError) {
-        if ($combined -notmatch 'RADARDESK ZLG PACKAGE FAIL' -or !$combined.Contains($ExpectedError)) {
+        if ($combined -notmatch 'CANDESK ZLG PACKAGE FAIL' -or !$combined.Contains($ExpectedError)) {
             throw "Expected runtime rejection at $Label ($ExpectedError): $combined"
         }
-    } elseif ($combined -notmatch 'RADARDESK ZLG PACKAGE PASS') {
+    } elseif ($combined -notmatch 'CANDESK ZLG PACKAGE PASS') {
         throw "Expected runtime preflight success at $Label : $combined"
     }
     Write-Host "PASS: actual portable file-only runtime fixture $Label (exit $expected)"

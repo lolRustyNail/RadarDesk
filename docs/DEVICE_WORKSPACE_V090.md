@@ -1,8 +1,8 @@
-# RadarDesk v0.9 — 设备工作区设计与验收流程
+# CanDesk v0.9 — 设备工作区设计与验收流程
 
 ## 设计原则
 
-成熟车载工具把硬件通道配置与分析/发送窗口分开。参考 ZLG 官方 [USBCANFD-200U 产品页](https://www.zlg.cn/can/can/product/id/223.html)、[100U/200U 用户手册](https://www.zlg.cn/data/upload/software/Can/USBCANFD-100U_200U_um_V.pdf)，和 Vector 官方 [CANoe 帧/信号测量分析](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)；吸收设备设置、独立逻辑视图和对齐测量的工作流，不复制任何产品视觉素材或专有软件。RadarDesk 仍是面向嵌入式通用调试、低摩擦联合观察的工具，不冒充完整 CANoe。
+成熟车载工具把硬件通道配置与分析/发送窗口分开。参考 ZLG 官方 [USBCANFD-200U 产品页](https://www.zlg.cn/can/can/product/id/223.html)、[100U/200U 用户手册](https://www.zlg.cn/data/upload/software/Can/USBCANFD-100U_200U_um_V.pdf)，和 Vector 官方 [CANoe 帧/信号测量分析](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/)；吸收设备设置、独立逻辑视图和对齐测量的工作流，不复制任何产品视觉素材或专有软件。CanDesk 仍是面向嵌入式通用调试、低摩擦联合观察的工具，不冒充完整 CANoe。
 
 ```
 工程（v5，仅配置）

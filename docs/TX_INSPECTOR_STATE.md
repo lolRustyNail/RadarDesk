@@ -19,7 +19,7 @@
 ## 验证入口
 
 - `ctest --test-dir <build> -R "^(tx_inspector_state_tests|tx_inspector_gui|tx_panel_tests)$" --output-on-failure`：4096 种优先级/绑定事实组合，另有明确状态用例；原 TX 纯软件夹具验证未绑定/离线、错通道、授权撤销、当前世代与同名过期世代。
-- `RadarDesk --tx-inspector-audit --window-size 1366x768 --theme light --screenshot-dir <folder>`：通过真实菜单打开 TX/检查器，配置离线设备、选择绑定、进入合成 Hub 占用、加载显式合成记录和退出回放、打开独立 Mock 并停止。真实 QWidget 截图不是设计稿。
+- `CanDesk --tx-inspector-audit --window-size 1366x768 --theme light --screenshot-dir <folder>`：通过真实菜单打开 TX/检查器，配置离线设备、选择绑定、进入合成 Hub 占用、加载显式合成记录和退出回放、打开独立 Mock 并停止。真实 QWidget 截图不是设计稿。
 - 所谓合成占用只在测试的 EventHub 中构造状态，不创建或打开物理控制器，不调用实际设备发送。实体只听/主动/授权及矛盾状态完全由纯状态矩阵和既有模拟控制器测试验证，不代表实物测试。
 
 ## v0.9.9 合并后真实截图

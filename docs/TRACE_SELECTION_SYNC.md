@@ -19,7 +19,7 @@
 
 共享光标是当前场景内短生命周期的原始事件号，不跨记录/设备会话复用，不是硬件时间同步或因果判断。普通选择不影响设备、发送权限、采集或录制。软件测试使用独立合成 RX 记录和只读回放，不使用真实 CAN/串口设备。
 
-参考：Vector [Trace 比较资料](https://support.vector.com/sys_attachment.do?sys_id=3aada43b1b6a58548e9a535c2e4bcbed#page=9) 区分测量过滤和显示过滤；[离线帧/信号分析](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/) 说明共享时间基准的工作流理念。ZXDoc [官方第四期视频](https://www.zlg.cn/index/video/detail/id/381.html) 的主题包含窗口同步。此修订为 RadarDesk 自己的实现，不复制竞品素材或推断其同步算法。
+参考：Vector [Trace 比较资料](https://support.vector.com/sys_attachment.do?sys_id=3aada43b1b6a58548e9a535c2e4bcbed#page=9) 区分测量过滤和显示过滤；[离线帧/信号分析](https://www.vector.com/en/business-unit/testing-validation-diagnostics/resources/canoe-quick-tip-evaluate-signal-and-frame-based-logging-data/) 说明共享时间基准的工作流理念。ZXDoc [官方第四期视频](https://www.zlg.cn/index/video/detail/id/381.html) 的主题包含窗口同步。此修订为 CanDesk 自己的实现，不复制竞品素材或推断其同步算法。
 
 ### 早期独立修订验证（Linux 原生 Qt 6.8.2，ZLG SDK 禁用）
 

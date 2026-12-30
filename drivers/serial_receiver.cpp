@@ -82,7 +82,7 @@ bool SerialReceiver::open(const SerialRxConfig &c, QString *error) {
     ++epoch_;
     bytes_ = 0;
     txCapable_ = c.allowTx;
-    txArmed_ = pumpScheduled_ = writing_ = false;
+    pumpScheduled_ = writing_ = false;
     txPending_.clear();
     inFlight_.clear();
     pendingBytes_ = 0;
@@ -136,35 +136,20 @@ void SerialReceiver::close() {
     emit stateChanged(false);
 }
 SerialTxStatus SerialReceiver::txStatus() const {
-    return {txCapable_ && isOpen(), txArmed_ && isOpen(), pendingBytes_,
+    return {txCapable_ && isOpen(), pendingBytes_,
             inFlight_.size(), int(txPending_.size()), bytesWritten_,
             cancelledBytes_, uncertainBytes_};
-}
-bool SerialReceiver::armTx(QString *error) {
-    Q_ASSERT(QThread::currentThread() == thread());
-    if (error)
-        error->clear();
-    if (!port_.isOpen() || !txCapable_ || closing_)
-        return fail(error, QStringLiteral("Port was not explicitly opened with TX capability"));
-    if (!inFlight_.isEmpty() && !txArmed_)
-        return fail(error, QStringLiteral("Previously submitted bytes await confirmation; wait or close"));
-    if (!txArmed_) {
-        txArmed_ = true;
-        emit txStateChanged();
-    }
-    return true;
 }
 void SerialReceiver::stopTx() {
     Q_ASSERT(QThread::currentThread() == thread());
     const auto cancelled = pendingBytes_;
-    const bool changed = txArmed_ || cancelled;
-    txArmed_ = false;
+    ++stopRevision_;
     txPending_.clear();
     pendingBytes_ = 0;
     cancelledBytes_ += quint64(cancelled);
     // Qt/OS-accepted in-flight bytes are NOT cleared: some may already be on
     // the wire. Report only subsequent bytesWritten confirmations, never retry.
-    if (changed)
+    if (cancelled)
         emit txStateChanged();
     if (cancelled || !inFlight_.isEmpty())
         emit txNotice(QStringLiteral("Stopped: %1 app-queued bytes cancelled; %2 submitted bytes may still complete")
@@ -174,8 +159,8 @@ bool SerialReceiver::enqueueTx(const QByteArray &data, QString *error) {
     Q_ASSERT(QThread::currentThread() == thread());
     if (error)
         error->clear();
-    if (!isOpen() || !txCapable_ || !txArmed_ || closing_)
-        return fail(error, QStringLiteral("Serial TX is not armed"));
+    if (!isOpen() || !txCapable_ || closing_)
+        return fail(error, QStringLiteral("Serial port is not writable"));
     if (data.isEmpty() || data.size() > TxByteLimit ||
         txPending_.size() + (!inFlight_.isEmpty() ? 1 : 0) >= TxMessageLimit ||
         data.size() > TxByteLimit - pendingBytes_ - inFlight_.size())
@@ -187,7 +172,7 @@ bool SerialReceiver::enqueueTx(const QByteArray &data, QString *error) {
     return true;
 }
 void SerialReceiver::schedulePump() {
-    if (pumpScheduled_ || writing_ || !txArmed_ || !isOpen() || closing_ ||
+    if (pumpScheduled_ || writing_ || !txCapable_ || !isOpen() || closing_ ||
         !inFlight_.isEmpty() || txPending_.isEmpty())
         return;
     pumpScheduled_ = true;
@@ -200,7 +185,7 @@ void SerialReceiver::schedulePump() {
     });
 }
 void SerialReceiver::pump() {
-    if (!txArmed_ || !isOpen() || closing_ || !inFlight_.isEmpty() || txPending_.isEmpty())
+    if (!txCapable_ || !isOpen() || closing_ || !inFlight_.isEmpty() || txPending_.isEmpty())
         return;
     const auto generation = epoch_;
     const QByteArray chunk = txPending_.head().left(TxChunkLimit);
@@ -214,6 +199,7 @@ void SerialReceiver::pump() {
         txPending_.dequeue();
     inFlight_ = chunk;
     writing_ = true;
+    const auto stopRevision = stopRevision_;
     const qint64 accepted = port_.write(chunk);
     writing_ = false;
     if (generation != epoch_ || !isOpen())
@@ -227,10 +213,10 @@ void SerialReceiver::pump() {
     }
     if (accepted < chunk.size()) {
         // Qt accepted only a prefix. Requeue exactly the unaccepted suffix
-        // ahead of other application bytes, unless Stop disarmed during write.
+        // ahead of other application bytes, unless Stop was requested during write.
         const auto remaining = chunk.mid(accepted);
         inFlight_.chop(remaining.size());
-        if (txArmed_) {
+        if (stopRevision == stopRevision_) {
             if (sameMessageRemainder && !txPending_.isEmpty())
                 txPending_.head().prepend(remaining);
             else
@@ -399,10 +385,6 @@ quint64 SerialRegistry::generation(const QString &source) const {
 SerialTxStatus SerialRegistry::txStatus(const QString &source) const {
     auto *rx = sessions_.value(source).rx;
     return rx ? rx->txStatus() : SerialTxStatus{};
-}
-bool SerialRegistry::armTx(const QString &source, QString *error) {
-    auto *rx = sessions_.value(source).rx;
-    return rx ? rx->armTx(error) : fail(error, QStringLiteral("Unknown serial source"));
 }
 void SerialRegistry::stopTx(const QString &source) {
     if (auto *rx = sessions_.value(source).rx)

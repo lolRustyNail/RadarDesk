@@ -9,7 +9,6 @@
 class QLineEdit;
 class QSpinBox;
 class QComboBox;
-class QCheckBox;
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -25,7 +24,7 @@ class SerialPanel final : public QWidget {
     void closePort();
     void closeSource(const QString &source);
     void stopAllSerialTx();
-    bool anyTxArmed() const;
+    bool anyTxAvailable() const;
     bool hasPendingSerialTx() const;
     // A managed panel only opens explicitly registered canonical workspace ports.
     // Assigning/selecting a source never opens a port or inherits TX authorization.
@@ -67,8 +66,7 @@ class SerialPanel final : public QWidget {
     QLineEdit *port_;
     QSpinBox *baud_;
     QComboBox *bits_, *parity_, *stop_;
-    QPushButton *open_, *close_, *closeAll_, *armTx_, *stopTx_, *sendTx_;
-    QCheckBox *allowTx_;
+    QPushButton *open_, *close_, *closeAll_, *stopTx_, *sendTx_;
     QLineEdit *txInput_;
     QComboBox *txFormat_, *txSuffix_;
     QLabel *txStatus_;
@@ -77,7 +75,6 @@ class SerialPanel final : public QWidget {
     QPlainTextEdit *preview_;
     QString lastMessage_;
     void openPort();
-    void armSelectedTx();
     void sendSelectedTx();
     void refreshTxControls();
     void refresh();

@@ -21,8 +21,8 @@ $null = New-Item -Path $Output -ItemType Directory
 $Scratch = (Resolve-Path -LiteralPath $Scratch).Path
 $Output = (Resolve-Path -LiteralPath $Output).Path
 $cmake = Get-Content -LiteralPath (Join-Path $repo 'CMakeLists.txt') -Raw
-$num = [regex]::Match($cmake, '(?m)^project\(RadarDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)')
-$product = [regex]::Match($cmake, '(?m)^set\(RADARDESK_PRODUCT_VERSION "([^"]+)"\)')
+$num = [regex]::Match($cmake, '(?m)^project\(CanDesk VERSION (\d+\.\d+\.\d+) LANGUAGES CXX\)')
+$product = [regex]::Match($cmake, '(?m)^set\(CANDESK_PRODUCT_VERSION "([^"]+)"\)')
 if (!$num.Success -or !$product.Success) { throw 'Cannot identify source version.' }
 $numericVersion = $num.Groups[1].Value
 $version = $product.Groups[1].Value.Replace('${PROJECT_VERSION}', $numericVersion)
@@ -107,15 +107,15 @@ $checkInclude = Join-Path $Scratch 'uninstall-check-paths.nsh'
 [IO.File]::WriteAllLines($installInclude, $installLines, $utf8)
 [IO.File]::WriteAllLines($removeInclude, $removeLines, $utf8)
 [IO.File]::WriteAllLines($checkInclude, $checkLines, $utf8)
-$asset = "RadarDesk-$version-windows-x64-setup.exe"
+$asset = "CanDesk-$version-windows-x64-setup.exe"
 $setup = Join-Path $Output $asset
-$manifestName = "RadarDesk-$version-windows-x64-update.json"
+$manifestName = "CanDesk-$version-windows-x64-update.json"
 $estimated = [math]::Ceiling($bytes / 1024)
 # Keep even the longest approved payload filename below legacy Win32 limits.
 $longest = (($owned + @('installed.marker','Uninstall.exe')) | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
-$maxBaseChars = 240 - ("\RadarDesk\$version\").Length - $longest
+$maxBaseChars = 240 - ("\CanDesk\$version\").Length - $longest
 if ($maxBaseChars -lt 32) { throw 'Installer payload leaves insufficient space for a per-user base path.' }
-& $compiler /V3 /WX /INPUTCHARSET UTF8 "/DMAX_BASE_CHARS=$maxBaseChars" "/DPRODUCT_VERSION=$version" "/DPRODUCT_VERSION_NUM=$numericVersion" "/DSETUP_FILE=$setup" "/DESTIMATED_KIB=$estimated" "/DINSTALL_INCLUDE=$installInclude" "/DUNINSTALL_INCLUDE=$removeInclude" "/DUNINSTALL_CHECK_INCLUDE=$checkInclude" "/DPORTABLE_NOTICE=$(Join-Path $Package 'PORTABLE-THIRD-PARTY-NOTICES.md')" (Join-Path $repo 'installer/RadarDesk.nsi')
+& $compiler /V3 /WX /INPUTCHARSET UTF8 "/DMAX_BASE_CHARS=$maxBaseChars" "/DPRODUCT_VERSION=$version" "/DPRODUCT_VERSION_NUM=$numericVersion" "/DSETUP_FILE=$setup" "/DESTIMATED_KIB=$estimated" "/DINSTALL_INCLUDE=$installInclude" "/DUNINSTALL_INCLUDE=$removeInclude" "/DUNINSTALL_CHECK_INCLUDE=$checkInclude" "/DPORTABLE_NOTICE=$(Join-Path $Package 'PORTABLE-THIRD-PARTY-NOTICES.md')" (Join-Path $repo 'installer/CanDesk.nsi')
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'NSIS compilation failed.' }
 # Stable strict update schema shared with the application. It binds this
 # exact setup filename, byte count, hash, platform, architecture and tag.

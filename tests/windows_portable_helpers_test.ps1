@@ -15,7 +15,7 @@ function Expect-PortableFailure([scriptblock]$Action, [string]$Pattern) {
 }
 # The names are fake plain text, not actual runtime/license files. Replace
 # expected source hashes only in this helper test scope.
-$files = @('RadarDesk.exe') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys) + @($PortableZlgHashes.Keys)
+$files = @('CanDesk.exe') + @($PortableQtOriginals.Keys) + $PortableCrtRequired + $PortableDocs + @($PortableSourceHashes.Keys) + @($PortableZlgHashes.Keys)
 foreach ($module in @('qtbase','qtserialport')) {
     $files += @("licenses/qt-notices/$module/LICENSES/LGPL-3.0-only.txt", "licenses/qt-notices/$module/LICENSES/GPL-3.0-only.txt")
 }
@@ -39,10 +39,10 @@ $source = Join-Path $Scratch $sourceName
 [IO.File]::AppendAllText($source, 'changed')
 Expect-PortableFailure { Assert-PortableContents $Scratch } 'source hash mismatch'
 [IO.File]::WriteAllText($source, "synthetic $sourceName")
-$exe = Join-Path $Scratch 'RadarDesk.exe'
+$exe = Join-Path $Scratch 'CanDesk.exe'
 [IO.File]::AppendAllText($exe, 'changed')
 Expect-PortableFailure { Assert-PortableContents $Scratch } 'altered manifest file'
-[IO.File]::WriteAllText($exe, 'synthetic RadarDesk.exe')
+[IO.File]::WriteAllText($exe, 'synthetic CanDesk.exe')
 $extra = Join-Path $Scratch 'unexpected.dll'
 [IO.File]::WriteAllText($extra, 'not executable')
 Expect-PortableFailure { Assert-PortableContents $Scratch } 'Unexpected portable package file'
@@ -57,11 +57,11 @@ Write-Host 'PASS: source/EXE alteration, unexpected DLL, missing license rejecte
 # Only genuine loaded-library diagnostic (not merely found metadata), exact
 # staged path, and successful Schannel capability qualify for the gate.
 $pluginPath = (Join-Path $Scratch 'tls/qschannelbackend.dll').Replace('\','/')
-$syntheticPass = "RADARDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"$pluginPath`" loaded library"
+$syntheticPass = "CANDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"$pluginPath`" loaded library"
 Assert-PortableTlsEvidence $syntheticPass $Scratch
-Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"schannel`" PASS`n found metadata in $pluginPath") $Scratch } 'Missing real Qt Schannel'
-Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"C:/other/tls/qschannelbackend.dll`" loaded library") $Scratch } 'outside the tested'
-Expect-PortableFailure { Assert-PortableTlsEvidence ("RADARDESK UPDATE TLS `"openssl`" PASS`nqt.core.library: `"$pluginPath`" loaded library") $Scratch } 'probe did not pass'
+Expect-PortableFailure { Assert-PortableTlsEvidence ("CANDESK UPDATE TLS `"schannel`" PASS`n found metadata in $pluginPath") $Scratch } 'Missing real Qt Schannel'
+Expect-PortableFailure { Assert-PortableTlsEvidence ("CANDESK UPDATE TLS `"schannel`" PASS`nqt.core.library: `"C:/other/tls/qschannelbackend.dll`" loaded library") $Scratch } 'outside the tested'
+Expect-PortableFailure { Assert-PortableTlsEvidence ("CANDESK UPDATE TLS `"openssl`" PASS`nqt.core.library: `"$pluginPath`" loaded library") $Scratch } 'probe did not pass'
 Write-Host 'PASS: exact synthetic TLS loaded-library evidence and three rejection paths'
 
 # A real smoke gains assertions over time; keep evidence and count in sync.

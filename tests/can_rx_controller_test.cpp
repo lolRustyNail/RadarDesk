@@ -176,7 +176,7 @@ class Fake final : public ICanRxBackend {
 CanRxConfig config() {
     CanRxConfig c;
     // Fake backend never opens this file. Config is syntactically valid.
-    c.sdkLibraryPath = QDir::temp().filePath(QStringLiteral("RadarDesk-isolated-test/zlgcan.dll"));
+    c.sdkLibraryPath = QDir::temp().filePath(QStringLiteral("CanDesk-isolated-test/zlgcan.dll"));
     c.channels = {{0, 500000, 2000000, false, RxTermination::Preserve},
                   {1, 500000, 2000000, false, RxTermination::Preserve}};
     return c;
